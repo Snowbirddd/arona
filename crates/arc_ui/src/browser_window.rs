@@ -308,7 +308,9 @@ impl BrowserWindow {
                     } else {
                         ctrl.engine.set_window_hidden(minimized);
                     }
-                    ctrl.engine.set_background_power_mode(minimized || !active);
+                    // A floated PiP keeps playing; process-wide EcoQoS would make it stutter.
+                    ctrl.engine
+                        .set_background_power_mode((minimized || !active) && ctrl.pip.is_none());
                 });
             }
             if !minimized {
@@ -350,7 +352,8 @@ impl BrowserWindow {
                 } else {
                     ctrl.engine.set_window_hidden(min);
                 }
-                ctrl.engine.set_background_power_mode(!active || min);
+                ctrl.engine
+                    .set_background_power_mode((!active || min) && ctrl.pip.is_none());
                 min
             });
             this.window_minimized = minimized;
