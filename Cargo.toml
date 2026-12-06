@@ -6,7 +6,6 @@ members = [
     "crates/arc_engine",
     "crates/arc_ui",
     "crates/arc_app",
-    "crates/arona_ffi",
     "crates/arona_sync_server",
 ]
 

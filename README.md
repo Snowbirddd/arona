@@ -4,7 +4,7 @@ A fast, zero-AI, zero-telemetry desktop browser for Windows, inspired by Arc. Wr
 [GPUI](https://www.gpui.rs/) for the interface and spring-physics animation, and
 [Chromium Embedded Framework (CEF)](https://bitbucket.org/chromiumembedded/cef) for web pages.
 
-> Work in progress (v0.1). Windows only for the desktop app; an Android client lives in `android/`.
+> Work in progress (v0.1). Windows only. The Android client is parked on the `android` branch.
 
 ## Features
 
@@ -17,7 +17,7 @@ A fast, zero-AI, zero-telemetry desktop browser for Windows, inspired by Arc. Wr
 - **Passwords**: encrypted local vault (Windows DPAPI) with autofill, password generator, and import from
   Chromium browsers, Firefox and Zen.
 - **Media**: mini player in the sidebar for tabs playing in the background, picture-in-picture, auto-PiP.
-- **Self-hosted sync**: end-to-end encrypted sync between desktop and Android with your own server
+- **Self-hosted sync**: end-to-end encrypted sync between your devices with your own server
   (`arona_sync_server`).
 - **Extensions**: Chrome Web Store extensions through CEF.
 - **First-run setup** and a reorganised Settings page.
@@ -34,14 +34,13 @@ No AI features, no telemetry, and Chromium's background services are switched of
 | `crates/arc_ui` | GPUI window, sidebar, settings, popups |
 | `crates/arc_app` | The `arona` executable and bundled assets (icon, first-run setup page) |
 | `crates/arona_sync_server` | Self-hosted sync server |
-| `crates/arona_ffi` | JNI bindings that expose `arc_core` to Android |
-| `android/` | Android app sources |
 | `installer/` | Self-extracting Windows installer scripts |
 | `docs/`, `PLAN.md` | Design notes and the feature plan |
 
 ## Building (Windows)
 
-You need a recent stable Rust toolchain (edition 2024), the MSVC build tools, and CMake.
+You need a recent stable Rust toolchain (edition 2024), the MSVC build tools, and CMake plus Ninja on your `PATH` (the CEF wrapper is built with them; Visual
+Studio's C++ CMake tools include both).
 
 1. **CEF runtime.** Put the CEF **150.0.14** Windows 64-bit *minimal* distribution
    (`cef_binary_150.0.14+gabc1ece+chromium-150.0.7871.287_windows64_minimal`) into a `.cef/` folder in the
@@ -89,7 +88,12 @@ browser capabilities (it does not change your default browser by itself).
 
 Everything the browser stores about you lives outside the repository, in `%LOCALAPPDATA%\arona`
 (state, password vault, sync settings, cache, CEF profile). Nothing there belongs in version control, and
-`.gitignore` keeps `target/`, `dist/`, `.cef/`, Android build output and any state/vault files out of git.
+`.gitignore` keeps `target/`, `dist/`, `.cef/` and any state/vault files out of git.
+
+## Android
+
+The Android app (`android/`), its JNI bridge crate (`arona_ffi`) and the design notes were moved out of
+`main` for now. They are all still on the `android` branch.
 
 ## Notes
 
