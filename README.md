@@ -1,5 +1,7 @@
 # Arona
 
+Fully Vibecoded dont know coding for shit, beware.
+
 A fast, zero-AI, zero-telemetry desktop browser for Windows, inspired by Arc. Written in Rust with
 [GPUI](https://www.gpui.rs/) for the interface and spring-physics animation, and
 [Chromium Embedded Framework (CEF)](https://bitbucket.org/chromiumembedded/cef) for web pages.
