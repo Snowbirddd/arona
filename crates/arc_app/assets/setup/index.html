@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Welcome to Arona</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden;
+    background: radial-gradient(ellipse at 30% 20%, #1b2140 0%, #0b0d14 60%, #06070a 100%);
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: #F5F6FA; }
+  body.retard { font-family: "Comic Sans MS", "Comic Sans", cursive; }
+  #bg { position: fixed; inset: -40px; width: calc(100% + 80px); height: calc(100% + 80px);
+    object-fit: cover; filter: blur(22px) brightness(0.55) saturate(1.2); z-index: 0;
+    opacity: 0; transition: opacity 700ms ease; pointer-events: none; }
+  #bg.on { opacity: 1; }
+  main { position: relative; z-index: 1; height: 100%; display: flex; align-items: center; justify-content: center; }
+  .card { width: min(560px, calc(100vw - 48px)); padding: 30px 32px; border-radius: 18px;
+    background: rgba(13, 15, 20, 0.66); border: 1px solid rgba(255,255,255,0.12);
+    backdrop-filter: blur(8px); box-shadow: 0 24px 60px rgba(0,0,0,0.5); }
+  .step { display: none; }
+  .step.on { display: block; animation: in 220ms ease-out; }
+  @keyframes in { from { opacity: 0; transform: translateY(8px); } }
+  .dots { display: flex; gap: 5px; margin-bottom: 18px; }
+  .dot { flex: 1; height: 4px; border-radius: 2px; background: rgba(255,255,255,0.16); transition: background 200ms; }
+  .dot.on { background: #34D399; }
+  h1 { margin: 0 0 6px; font-size: 23px; font-weight: 650; }
+  p { margin: 0 0 18px; color: #C9CDD6; font-size: 14px; line-height: 1.5; }
+  .row { display: flex; gap: 10px; justify-content: flex-end; margin-top: 18px; }
+  button { font: inherit; font-size: 14px; font-weight: 550; border-radius: 10px; padding: 10px 18px;
+    cursor: pointer; border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.06); color: #F5F6FA; }
+  button:hover { background: rgba(255,255,255,0.12); }
+  button.primary { background: #10B981; border-color: #10B981; color: #04140D; }
+  button.primary:hover { background: #34D399; }
+  .choice { display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 12px 0; border-bottom: 1px solid rgba(255,255,255,0.08); }
+  .choice:last-of-type { border-bottom: 0; }
+  .choice b { display: block; font-size: 14px; font-weight: 600; }
+  .choice span { font-size: 12.5px; color: #9CA3AF; }
+  .choice.sub { padding-left: 18px; }
+  .choice.off { opacity: 0.4; }
+  input[type=checkbox] { width: 20px; height: 20px; accent-color: #10B981; flex: none; cursor: pointer; margin: 0; }
+  .options { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+  .opt { text-align: left; padding: 11px 13px; font-weight: 500; }
+  .opt.sel { border-color: #34D399; background: rgba(52, 211, 153, 0.14); }
+  .swatches { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .swatch { display: flex; align-items: center; gap: 10px; padding: 9px 10px; font-size: 12.5px; font-weight: 500; }
+  .swatch i { width: 26px; height: 26px; border-radius: 7px; flex: none; border: 1px solid rgba(255,255,255,0.2); }
+  .swatch.sel { border-color: #34D399; background: rgba(52, 211, 153, 0.14); }
+  .icon-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .icon-card { display: flex; flex-direction: column; align-items: center; gap: 7px; padding: 11px 8px; font-size: 12px; font-weight: 500; text-align: center; }
+  .icon-card img { width: 48px; height: 48px; border-radius: 11px; object-fit: cover; border: 1px solid rgba(255,255,255,0.14); }
+  .icon-card.sel { border-color: #34D399; background: rgba(52, 211, 153, 0.14); }
+  .jumpy { transition: transform 110ms ease-out; position: relative; }
+  body.retard .card { animation: retard-wobble 2.8s ease-in-out infinite; }
+  body.retard .step.flip .row { flex-direction: row-reverse; justify-content: flex-start; }
+  @keyframes retard-wobble { 0%,100% { transform: rotate(-0.4deg); } 50% { transform: rotate(0.45deg); } }
+  #nag { position: fixed; top: 18px; left: 50%; transform: translateX(-50%) translateY(-8px); z-index: 10;
+    padding: 7px 14px; border-radius: 999px; background: rgba(16, 185, 129, 0.22);
+    border: 1px solid rgba(52, 211, 153, 0.55); color: #F5F6FA; font-size: 12.5px; font-weight: 600;
+    opacity: 0; pointer-events: none; transition: opacity 150ms, transform 150ms; }
+  #nag.on { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .summary { margin: 0; padding: 0; list-style: none; font-size: 13.5px; color: #D1D5DB; }
+  .summary li { padding: 5px 0; border-bottom: 1px solid rgba(255,255,255,0.06); display: flex; justify-content: space-between; gap: 12px; }
+  .summary li b { font-weight: 600; color: #F5F6FA; }
+</style>
+</head>
+<body>
+<video id="bg" src="setup-bg.webm" loop playsinline preload="auto"></video>
+<main>
+  <div id="nag"></div>
+  <div class="card">
+    <div class="dots" id="dots"></div>
+
+    <section class="step on">
+      <h1>Welcome to Arona</h1>
+      <p>Before anything else: do you want to start in <b>retard-mode</b>?</p>
+      <div class="row">
+        <button id="mode-no">No thanks</button>
+        <button id="mode-yes" class="primary">Yes, do it</button>
+      </div>
+    </section>
+
+    <section class="step">
+      <h1>Search</h1>
+      <p>Which search engine should the address bar use?</p>
+      <div class="options" id="engines"></div>
+      <div class="choice" style="margin-top:10px">
+        <div><b>Search suggestions</b><span>Show suggestions from your search engine while typing</span></div>
+        <input type="checkbox" class="jumpy" id="search_suggestions" checked>
+      </div>
+      <div class="row"><button class="back">Back</button><button class="next jumpy primary">Continue</button></div>
+    </section>
+
+    <section class="step flip">
+      <h1>Look</h1>
+      <p>Pick a color theme for your first space. Every space can have its own.</p>
+      <div class="swatches" id="themes"></div>
+      <div class="row"><button class="back">Back</button><button class="next jumpy primary">Continue</button></div>
+    </section>
+
+    <section class="step">
+      <h1>Browser icon</h1>
+      <p>Pick the icon Arona uses in the window and taskbar.</p>
+      <div class="icon-grid" id="icons"></div>
+      <div class="row"><button class="back">Back</button><button class="next jumpy primary">Continue</button></div>
+    </section>
+
+    <section class="step flip">
+      <h1>Ad blocking</h1>
+      <p>Arona has a built-in blocker, no extension needed.</p>
+      <div class="choice">
+        <div><b>Ad Blocker</b><span>Block ads, trackers and malicious domains</span></div>
+        <input type="checkbox" class="jumpy" id="adblock" checked>
+      </div>
+      <div class="choice sub" data-needs="adblock">
+        <div><b>Hide ad elements</b><span>Cosmetic filtering: hide leftover ad boxes and banners</span></div>
+        <input type="checkbox" class="jumpy" id="cosmetic_filtering" checked>
+      </div>
+      <div class="choice sub" data-needs="adblock">
+        <div><b>Block ad pop-ups</b><span>Stop pop-under and spam windows</span></div>
+        <input type="checkbox" class="jumpy" id="block_popups" checked>
+      </div>
+      <div class="choice sub" data-needs="adblock">
+        <div><b>YouTube ad blocking</b><span>Skip and hide YouTube ads</span></div>
+        <input type="checkbox" class="jumpy" id="youtube_ad_blocking" checked>
+      </div>
+      <div class="row"><button class="back">Back</button><button class="next jumpy primary">Continue</button></div>
+    </section>
+
+    <section class="step">
+      <h1>Browsing</h1>
+      <p>A few conveniences.</p>
+      <div class="choice">
+        <div><b>Automatic Picture-in-Picture</b><span>Float a playing video when you switch away from its tab</span></div>
+        <input type="checkbox" class="jumpy" id="auto_pip">
+      </div>
+      <div class="choice">
+        <div><b>Spell check</b><span>Underline typos in text fields</span></div>
+        <input type="checkbox" class="jumpy" id="spellcheck" checked>
+      </div>
+      <div class="row"><button class="back">Back</button><button class="next jumpy primary">Continue</button></div>
+    </section>
+
+    <section class="step flip">
+      <h1>Bring your stuff</h1>
+      <p>Arona can import bookmarks, history and passwords from Chrome, Edge, Brave, Firefox and others.</p>
+      <div class="choice">
+        <div><b>Open the importer after setup</b><span>You can also do this later in Settings → Import</span></div>
+        <input type="checkbox" class="jumpy" id="open_import">
+      </div>
+      <div class="row"><button class="back">Back</button><button class="next jumpy primary">Continue</button></div>
+    </section>
+
+    <section class="step">
+      <h1>You're all set</h1>
+      <p>Here's what you picked. Everything can be changed in Settings.</p>
+      <ul class="summary" id="summary"></ul>
+      <div class="row"><button class="back">Back</button><button id="finish" class="jumpy primary">Start browsing</button></div>
+    </section>
+  </div>
+</main>
+<script>
+(() => {
+  // Keep in sync with SearchEngine::presets() / SpaceTheme::presets() (matched by label/name).
+  const ENGINES = ['DuckDuckGo', 'Brave Search', 'Kagi', 'Google', 'Startpage'];
+  const THEMES = [
+    ['Midnight Indigo', '#101324', '#6c8cff'], ['Obsidian Violet', '#161124', '#b17cff'],
+    ['Deep Ocean', '#0d1b24', '#38bdf8'], ['Forest Pine', '#0f1e19', '#34d399'],
+    ['Warm Terracotta', '#231411', '#f97352'], ['Slate Rose', '#21131d', '#f472b6'],
+    ['Amber Dusk', '#1f1910', '#fbbf24'], ['Pure OLED', '#070709', '#94a3b8'],
+    ['Obsidian Black', '#000000', '#6c8cff'],
+  ];
+  const ICONS = [
+    ['default', 'Classic Arona'],
+    ['halo_ribbon', 'Halo Ribbon'],
+    ['monolith_a', 'Monolith A'],
+    ['minimal_silhouette', 'Minimal Silhouette'],
+    ['pure_halo_orb', 'Pure Halo Orb'],
+  ];
+  const $ = (id) => document.getElementById(id);
+  const video = $('bg');
+  let retardMode = false;
+  let engine = ENGINES[0];
+  let theme = THEMES[0][0];
+  let appIcon = ICONS[0][0];
+
+  // --- option pickers ---
+  const pickOne = (container, btn) => {
+    container.querySelectorAll('.sel').forEach((b) => b.classList.remove('sel'));
+    btn.classList.add('sel');
+  };
+  ENGINES.forEach((name, i) => {
+    const b = document.createElement('button');
+    b.className = 'opt jumpy' + (i === 0 ? ' sel' : '');
+    b.textContent = name;
+    b.onclick = () => { engine = name; pickOne($('engines'), b); };
+    $('engines').append(b);
+  });
+  THEMES.forEach(([name, bg, accent], i) => {
+    const b = document.createElement('button');
+    b.className = 'swatch jumpy' + (i === 0 ? ' sel' : '');
+    const sw = document.createElement('i');
+    sw.style.background = `linear-gradient(135deg, ${bg} 50%, ${accent} 50%)`;
+    b.append(sw, document.createTextNode(name));
+    b.onclick = () => { theme = name; pickOne($('themes'), b); };
+    $('themes').append(b);
+  });
+  ICONS.forEach(([id, label], i) => {
+    const b = document.createElement('button');
+    b.className = 'icon-card jumpy' + (i === 0 ? ' sel' : '');
+    const img = document.createElement('img');
+    img.src = `icons/${id}.png`;
+    img.alt = label;
+    const sp = document.createElement('span');
+    sp.textContent = label;
+    b.append(img, sp);
+    b.onclick = () => { appIcon = id; pickOne($('icons'), b); };
+    $('icons').append(b);
+  });
+
+  // Sub-options follow the Ad Blocker master switch.
+  const syncNeeds = () => document.querySelectorAll('[data-needs]').forEach((row) => {
+    const on = $(row.dataset.needs).checked;
+    row.classList.toggle('off', !on);
+    row.querySelector('input').disabled = !on;
+  });
+  $('adblock').addEventListener('change', syncNeeds);
+
+  // --- retard-mode chaos: selectable things dodge the cursor (each gives up after a few
+  // dodges so it stays clickable; the keyboard always works) ---
+  const MAX_DODGES = 7;
+  const TAUNTS = ['Nice try', 'Too slow', 'Almost had it', 'Skill issue', 'Missed!', 'Why are you like this'];
+  let nagTimer = 0;
+  const showNag = (text) => {
+    const nag = $('nag');
+    nag.textContent = text;
+    nag.classList.add('on');
+    clearTimeout(nagTimer);
+    nagTimer = setTimeout(() => nag.classList.remove('on'), 1100);
+  };
+  const jumpEl = (el) => {
+    const dx = Math.round((Math.random() - 0.5) * 340);
+    const dy = Math.round((Math.random() - 0.5) * 150);
+    el.style.transform = `translate(${dx}px, ${dy}px) rotate(${Math.round((Math.random() - 0.5) * 35)}deg)`;
+  };
+  document.querySelectorAll('.jumpy').forEach((el) => {
+    el.dataset.dodges = '0';
+    el.addEventListener('pointerenter', () => {
+      if (!retardMode) return;
+      const n = Number(el.dataset.dodges);
+      if (n >= MAX_DODGES || Math.random() > 0.9) return;
+      el.dataset.dodges = String(n + 1);
+      jumpEl(el);
+      showNag(TAUNTS[Math.floor(Math.random() * TAUNTS.length)]);
+    });
+  });
+  let finishStage = 0;
+  const resetJumpy = () => {
+    finishStage = 0;
+    $('finish').textContent = 'Start browsing';
+    document.querySelectorAll('.jumpy').forEach((el) => {
+      el.dataset.dodges = '0';
+      el.style.transform = '';
+    });
+  };
+
+  // --- steps ---
+  const steps = [...document.querySelectorAll('.step')];
+  steps.forEach(() => $('dots').append(Object.assign(document.createElement('div'), { className: 'dot' })));
+  const dots = [...$('dots').children];
+  let cur = 0;
+  const show = (i) => {
+    cur = Math.max(0, Math.min(steps.length - 1, i));
+    steps.forEach((s, k) => s.classList.toggle('on', k === cur));
+    dots.forEach((d, k) => d.classList.toggle('on', k <= cur));
+    resetJumpy();
+    if (cur === steps.length - 1) renderSummary();
+  };
+  document.querySelectorAll('.next').forEach((b) => (b.onclick = () => show(cur + 1)));
+  document.querySelectorAll('.back').forEach((b) => (b.onclick = () => show(cur - 1)));
+
+  const setMode = (on) => {
+    retardMode = on;
+    document.body.classList.toggle('retard', on);
+    if (on) {
+      // This click is the user gesture Chromium needs for audible playback.
+      video.muted = false;
+      video.volume = 0.25;
+      video.play().catch(() => {});
+      video.classList.add('on');
+    } else {
+      video.pause();
+      video.classList.remove('on');
+    }
+    show(1);
+  };
+  $('mode-yes').onclick = () => setMode(true);
+  $('mode-no').onclick = () => setMode(false);
+
+  const choices = () => ({
+    type: 'setup_done',
+    retard_mode: retardMode,
+    search_engine: engine,
+    search_suggestions: $('search_suggestions').checked,
+    theme,
+    app_icon: appIcon,
+    adblock: $('adblock').checked,
+    cosmetic_filtering: $('cosmetic_filtering').checked,
+    block_popups: $('block_popups').checked,
+    youtube_ad_blocking: $('youtube_ad_blocking').checked,
+    auto_pip: $('auto_pip').checked,
+    spellcheck: $('spellcheck').checked,
+    open_import: $('open_import').checked,
+  });
+  const onOff = (v) => (v ? 'On' : 'Off');
+  const renderSummary = () => {
+    const c = choices();
+    const iconLabel = (ICONS.find(([id]) => id === c.app_icon) || ICONS[0])[1];
+    const rows = [
+      ['Retard-mode', onOff(c.retard_mode)],
+      ['Search engine', c.search_engine],
+      ['Search suggestions', onOff(c.search_suggestions)],
+      ['Theme', c.theme],
+      ['Browser icon', iconLabel],
+      ['Ad Blocker', c.adblock
+        ? `On (${[c.cosmetic_filtering && 'elements', c.block_popups && 'pop-ups', c.youtube_ad_blocking && 'YouTube'].filter(Boolean).join(', ') || 'network only'})`
+        : 'Off'],
+      ['Auto Picture-in-Picture', onOff(c.auto_pip)],
+      ['Spell check', onOff(c.spellcheck)],
+      ['Open importer', c.open_import ? 'Yes' : 'No'],
+    ];
+    $('summary').replaceChildren(...rows.map(([k, v]) => {
+      const li = document.createElement('li');
+      const b = document.createElement('b');
+      b.textContent = v;
+      li.append(document.createTextNode(k), b);
+      return li;
+    }));
+  };
+
+  $('finish').onclick = () => {
+    if (retardMode && finishStage < 2) {
+      finishStage += 1;
+      $('finish').textContent = finishStage === 1 ? 'Are you sure?' : 'Pinky promise?';
+      jumpEl($('finish'));
+      showNag(finishStage === 1 ? 'Second thoughts?' : 'One more click...');
+      return;
+    }
+    try { window.chrome.webview.postMessage(JSON.stringify(choices())); } catch (_) {}
+  };
+  syncNeeds();
+})();
+</script>
+</body>
+</html>

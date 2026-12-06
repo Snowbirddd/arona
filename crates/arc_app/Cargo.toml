@@ -1,0 +1,24 @@
+[package]
+name = "arc_app"
+description = "Arona — fast, zero-AI Arc-inspired browser in Rust + GPUI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "arona"
+path = "src/main.rs"
+
+[dependencies]
+arc_core = { path = "../arc_core" }
+arc_engine = { path = "../arc_engine" }
+arc_ui = { path = "../arc_ui" }
+gpui.workspace = true
+gpui_platform.workspace = true
+flume.workspace = true
+uuid.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

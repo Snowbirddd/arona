@@ -1,0 +1,75 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/arc_motion",
+    "crates/arc_core",
+    "crates/arc_engine",
+    "crates/arc_ui",
+    "crates/arc_app",
+    "crates/arona_ffi",
+    "crates/arona_sync_server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+# Pinned to the locked commit: zed `main` moves fast and `cargo update` would break the build.
+gpui = { git = "https://github.com/zed-industries/zed", rev = "bbde02be430d018f2c590671d22f89304be03d8b" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "bbde02be430d018f2c590671d22f89304be03d8b" }
+unicode-segmentation = "1"
+cef = { version = "150.2.1", default-features = false }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_Xps",
+    "Win32_Security_Cryptography",
+    "Win32_Networking_WinHttp",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+] }
+windows-core = "0.62"
+raw-window-handle = "0.6"
+
+rusqlite = { version = "0.32", features = ["bundled"] }
+aes-gcm = "0.10"
+aes = "0.8"
+cbc = "0.1"
+des = "0.8"
+pbkdf2 = "0.12"
+hmac = "0.12"
+sha1 = "0.10"
+sha2 = "0.10"
+base64 = "0.22"
+flate2 = "1"
+rfd = "0.17"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+adblock = { version = "0.13.6", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+parking_lot = "0.12"
+flume = "0.11"
+tracing = "0.1"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 16
+strip = true

@@ -1,0 +1,23 @@
+[package]
+name = "arc_ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+arc_motion = { path = "../arc_motion" }
+arc_core = { path = "../arc_core" }
+arc_engine = { path = "../arc_engine" }
+gpui.workspace = true
+unicode-segmentation.workspace = true
+raw-window-handle.workspace = true
+parking_lot.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+rfd.workspace = true
+flume.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

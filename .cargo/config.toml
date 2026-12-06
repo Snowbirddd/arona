@@ -1,0 +1,5 @@
+[build]
+jobs = 12
+
+[env]
+CEF_PATH = { value = ".cef", relative = true }

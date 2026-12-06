@@ -1,0 +1,35 @@
+/target
+/dist
+/.cef
+/.claude
+/.unslop-anything
+**/*.rs.bk
+**/*.running-old.exe
+**/*.prev.exe
+*.log
+.DS_Store
+# Signing private keys must never be committed
+*.signing.key
+*.pem
+
+
+# --- keep personal/local and generated stuff out of the repo ---
+# Android build output + Gradle caches (contain local paths, ~100 MB)
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+# generated code-knowledge graphs
+/graphify-out/
+# session notes with local folder paths
+/handoff.md
+# app data a dev run may leave behind
+state.json
+*.vault.json
+*.corrupt*
+instance.info
+sync-endpoint.*

@@ -1,0 +1,4292 @@
+//! Core Arc browser domain model: Profiles, Spaces, Favorites, Pinned Folders,
+//! Today Tabs + Auto-Archive, Split View, Boosts, Userscripts, and History.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::adblock::AdblockEngine;
+use crate::boosts::host_matches_pattern;
+use crate::extensions::InstalledExtension;
+use crate::url_util::display_host;
+
+macro_rules! define_id {
+    ($name:ident) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(pub Uuid);
+
+        impl $name {
+            pub fn new() -> Self {
+                Self(Uuid::new_v4())
+            }
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+    };
+}
+
+define_id!(ProfileId);
+define_id!(SpaceId);
+define_id!(TabId);
+define_id!(FolderId);
+define_id!(BoostId);
+define_id!(UserscriptId);
+
+pub type EaselId = Uuid;
+pub type EaselCardId = Uuid;
+pub type AirTrafficRuleId = Uuid;
+
+const fn default_card_color() -> u32 {
+    0x15171C
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+const fn default_live_folder_refresh() -> u32 {
+    30
+}
+
+/// Visual card kind placed inside an Arc Easel board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum EaselCardKind {
+    #[default]
+    Text,
+    Link,
+    Image,
+}
+
+/// Individual card item on an Easel board.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EaselCard {
+    pub id: EaselCardId,
+    pub kind: EaselCardKind,
+    pub title: String,
+    pub content: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub image_path: Option<String>,
+    #[serde(default = "default_card_color")]
+    pub color_hex: u32,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Freeform visual board / moodboard stored locally in workspace state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EaselBoard {
+    pub id: EaselId,
+    pub title: String,
+    #[serde(default)]
+    pub cards: Vec<EaselCard>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Air Traffic Control rule routing matching URLs into a target Space.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AirTrafficRule {
+    pub id: AirTrafficRuleId,
+    pub pattern: String,
+    pub target_space_id: SpaceId,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+/// Feed subscription attached to a Pinned folder to sync live items.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveFolderFeed {
+    pub folder_id: FolderId,
+    pub feed_url: String,
+    #[serde(default = "default_live_folder_refresh")]
+    pub refresh_minutes: u32,
+    #[serde(default)]
+    pub last_synced_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+/// Per-origin browser permission categories surfaced in Site Info.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SitePermissionKind {
+    Camera,
+    Microphone,
+    Notifications,
+    Geolocation,
+    Clipboard,
+    AutoPip,
+}
+
+impl SitePermissionKind {
+    pub const ALL: &'static [Self] = &[
+        Self::Camera,
+        Self::Microphone,
+        Self::Notifications,
+        Self::Geolocation,
+        Self::Clipboard,
+        Self::AutoPip,
+    ];
+
+    pub fn all() -> &'static [Self] {
+        Self::ALL
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Camera => "Camera",
+            Self::Microphone => "Microphone",
+            Self::Notifications => "Notifications",
+            Self::Geolocation => "Location",
+            Self::Clipboard => "Clipboard",
+            Self::AutoPip => "Auto Picture-in-Picture",
+        }
+    }
+}
+
+/// Decision state for a site permission category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PermissionDecision {
+    #[default]
+    Ask,
+    Allow,
+    Block,
+}
+
+impl PermissionDecision {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ask => "Ask",
+            Self::Allow => "Allow",
+            Self::Block => "Block",
+        }
+    }
+}
+
+/// Search engine configured per Profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SearchEngine {
+    #[default]
+    DuckDuckGo,
+    Brave,
+    Kagi,
+    Google,
+    Startpage,
+    Custom(String),
+}
+
+impl SearchEngine {
+    pub fn presets() -> Vec<Self> {
+        vec![
+            Self::DuckDuckGo,
+            Self::Brave,
+            Self::Kagi,
+            Self::Google,
+            Self::Startpage,
+        ]
+    }
+
+    pub fn label(&self) -> &str {
+        match self {
+            Self::DuckDuckGo => "DuckDuckGo",
+            Self::Brave => "Brave Search",
+            Self::Kagi => "Kagi",
+            Self::Google => "Google",
+            Self::Startpage => "Startpage",
+            Self::Custom(_) => "Custom",
+        }
+    }
+
+    pub fn search_url(&self, query: &str) -> String {
+        let encoded = crate::url_util::percent_encode_query(query);
+        match self {
+            Self::DuckDuckGo => format!("https://duckduckgo.com/?q={encoded}"),
+            Self::Brave => format!("https://search.brave.com/search?q={encoded}"),
+            Self::Kagi => format!("https://kagi.com/search?q={encoded}"),
+            Self::Google => format!("https://www.google.com/search?q={encoded}"),
+            Self::Startpage => format!("https://www.startpage.com/do/search?q={encoded}"),
+            Self::Custom(tmpl) => {
+                if tmpl.contains("{query}") {
+                    tmpl.replace("{query}", &encoded)
+                } else {
+                    format!("{tmpl}{encoded}")
+                }
+            }
+        }
+    }
+}
+
+/// Isolated browsing profile with its own WebView2 profile store, cookies, and archive policy.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Profile {
+    pub id: ProfileId,
+    pub name: String,
+    pub webview_profile: String,
+    pub incognito: bool,
+    pub search_engine: SearchEngine,
+    pub adblock_enabled: bool,
+    /// Hours before inactive Today tabs are auto-archived (`0` = Never).
+    pub auto_archive_hours: u32,
+}
+
+/// Arc-style Space color palette (animated smoothly via `ColorSpring` on Space switch).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceTheme {
+    pub name: String,
+    pub frame_bg: u32,
+    pub sidebar_bg: u32,
+    pub surface_bg: u32,
+    pub accent: u32,
+    pub text_primary: u32,
+    pub text_muted: u32,
+    pub border: u32,
+}
+
+impl SpaceTheme {
+    pub fn presets() -> Vec<Self> {
+        vec![
+            Self {
+                name: "Midnight Indigo".to_owned(),
+                frame_bg: 0x101324,
+                sidebar_bg: 0x151930,
+                surface_bg: 0x1e2444,
+                accent: 0x6c8cff,
+                text_primary: 0xf1f5ff,
+                text_muted: 0x94a3c8,
+                border: 0x2c345c,
+            },
+            Self {
+                name: "Obsidian Violet".to_owned(),
+                frame_bg: 0x161124,
+                sidebar_bg: 0x1d1630,
+                surface_bg: 0x2a2045,
+                accent: 0xb17cff,
+                text_primary: 0xf5f0ff,
+                text_muted: 0xae9cc9,
+                border: 0x3b2d5c,
+            },
+            Self {
+                name: "Deep Ocean".to_owned(),
+                frame_bg: 0x0d1b24,
+                sidebar_bg: 0x112430,
+                surface_bg: 0x183445,
+                accent: 0x38bdf8,
+                text_primary: 0xecf8ff,
+                text_muted: 0x89aec4,
+                border: 0x24465c,
+            },
+            Self {
+                name: "Forest Pine".to_owned(),
+                frame_bg: 0x0f1e19,
+                sidebar_bg: 0x142821,
+                surface_bg: 0x1c382f,
+                accent: 0x34d399,
+                text_primary: 0xecfdf5,
+                text_muted: 0x8cb5a4,
+                border: 0x274c3f,
+            },
+            Self {
+                name: "Warm Terracotta".to_owned(),
+                frame_bg: 0x231411,
+                sidebar_bg: 0x2c1915,
+                surface_bg: 0x3d231d,
+                accent: 0xf97352,
+                text_primary: 0xfff3ef,
+                text_muted: 0xc99c92,
+                border: 0x52312a,
+            },
+            Self {
+                name: "Slate Rose".to_owned(),
+                frame_bg: 0x21131d,
+                sidebar_bg: 0x2b1926,
+                surface_bg: 0x3c2235,
+                accent: 0xf472b6,
+                text_primary: 0xfff0f7,
+                text_muted: 0xc295ae,
+                border: 0x522e47,
+            },
+            Self {
+                name: "Amber Dusk".to_owned(),
+                frame_bg: 0x1f1910,
+                sidebar_bg: 0x292114,
+                surface_bg: 0x382d1b,
+                accent: 0xfbbf24,
+                text_primary: 0xfffbeb,
+                text_muted: 0xc2b088,
+                border: 0x4f3f26,
+            },
+            Self {
+                name: "Pure OLED".to_owned(),
+                frame_bg: 0x070709,
+                sidebar_bg: 0x0d0d11,
+                surface_bg: 0x17171e,
+                accent: 0x94a3b8,
+                text_primary: 0xf8fafc,
+                text_muted: 0x848d9b,
+                border: 0x262732,
+            },
+            Self {
+                name: "Obsidian Black".to_owned(),
+                frame_bg: 0x000000,
+                sidebar_bg: 0x000000,
+                surface_bg: 0x111113,
+                accent: 0x6c8cff,
+                text_primary: 0xf4f4f5,
+                text_muted: 0x8e8e93,
+                border: 0x222226,
+            },
+        ]
+    }
+}
+
+/// Tree node inside a Space's Pinned section (supports nested Folders).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum SidebarNode {
+    Tab {
+        tab_id: TabId,
+    },
+    Folder {
+        id: FolderId,
+        name: String,
+        icon: String,
+        collapsed: bool,
+        children: Vec<SidebarNode>,
+    },
+}
+
+/// Flattened representation of `SidebarNode` for direct UI list rendering.
+#[derive(Debug, Clone)]
+pub enum FlatPinnedItem {
+    Tab {
+        tab_id: TabId,
+        depth: usize,
+    },
+    Folder {
+        id: FolderId,
+        name: String,
+        icon: String,
+        collapsed: bool,
+        child_count: usize,
+        depth: usize,
+    },
+}
+
+impl SidebarNode {
+    fn flatten_into(&self, depth: usize, out: &mut Vec<FlatPinnedItem>) {
+        match self {
+            Self::Tab { tab_id } => out.push(FlatPinnedItem::Tab {
+                tab_id: *tab_id,
+                depth,
+            }),
+            Self::Folder {
+                id,
+                name,
+                icon,
+                collapsed,
+                children,
+            } => {
+                out.push(FlatPinnedItem::Folder {
+                    id: *id,
+                    name: name.clone(),
+                    icon: icon.clone(),
+                    collapsed: *collapsed,
+                    child_count: children.len(),
+                    depth,
+                });
+                if !collapsed {
+                    for child in children {
+                        child.flatten_into(depth + 1, out);
+                    }
+                }
+            }
+        }
+    }
+
+    fn collect_tab_ids(&self, out: &mut Vec<TabId>) {
+        match self {
+            Self::Tab { tab_id } => out.push(*tab_id),
+            Self::Folder { children, .. } => {
+                for child in children {
+                    child.collect_tab_ids(out);
+                }
+            }
+        }
+    }
+
+    fn toggle_folder(&mut self, target_id: FolderId) -> bool {
+        match self {
+            Self::Tab { .. } => false,
+            Self::Folder {
+                id,
+                collapsed,
+                children,
+                ..
+            } => {
+                if *id == target_id {
+                    *collapsed = !*collapsed;
+                    return true;
+                }
+                children.iter_mut().any(|c| c.toggle_folder(target_id))
+            }
+        }
+    }
+
+    fn insert_into_folder(&mut self, target_id: FolderId, node: SidebarNode) -> Option<SidebarNode> {
+        match self {
+            Self::Tab { .. } => Some(node),
+            Self::Folder {
+                id,
+                collapsed,
+                children,
+                ..
+            } => {
+                if *id == target_id {
+                    *collapsed = false;
+                    children.push(node);
+                    return None;
+                }
+                let mut current = Some(node);
+                for child in children.iter_mut() {
+                    if let Some(pending) = current.take() {
+                        current = child.insert_into_folder(target_id, pending);
+                        if current.is_none() {
+                            return None;
+                        }
+                    }
+                }
+                current
+            }
+        }
+    }
+}
+
+fn remove_tab_from_nodes(nodes: &mut Vec<SidebarNode>, tab_id: TabId) -> bool {
+    let mut removed = false;
+    nodes.retain(|node| {
+        if let SidebarNode::Tab { tab_id: id } = node
+            && *id == tab_id
+        {
+            removed = true;
+            return false;
+        }
+        true
+    });
+    for node in nodes.iter_mut() {
+        if let SidebarNode::Folder { children, .. } = node {
+            removed |= remove_tab_from_nodes(children, tab_id);
+        }
+    }
+    removed
+}
+
+fn rename_folder_in(nodes: &mut [SidebarNode], target_id: FolderId, new_name: &str) -> bool {
+    nodes.iter_mut().any(|node| match node {
+        SidebarNode::Folder { id, name, children, .. } => {
+            if *id == target_id {
+                *name = new_name.to_owned();
+                true
+            } else {
+                rename_folder_in(children, target_id, new_name)
+            }
+        }
+        SidebarNode::Tab { .. } => false,
+    })
+}
+
+fn remove_folder_lifting_children(nodes: &mut Vec<SidebarNode>, target_id: FolderId) -> bool {
+    let mut i = 0;
+    while i < nodes.len() {
+        match &nodes[i] {
+            SidebarNode::Folder { id, .. } if *id == target_id => {
+                if let SidebarNode::Folder { children, .. } = nodes.remove(i) {
+                    let count = children.len();
+                    nodes.splice(i..i, children);
+                    let _ = count;
+                }
+                return true;
+            }
+            _ => {}
+        }
+        if let SidebarNode::Folder { children, .. } = &mut nodes[i]
+            && remove_folder_lifting_children(children, target_id)
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn insert_node_before_tab(
+    nodes: &mut Vec<SidebarNode>,
+    target_tab: TabId,
+    node: SidebarNode,
+) -> Option<SidebarNode> {
+    if let Some(pos) = nodes
+        .iter()
+        .position(|n| matches!(n, SidebarNode::Tab { tab_id } if *tab_id == target_tab))
+    {
+        nodes.insert(pos, node);
+        return None;
+    }
+    let mut pending = Some(node);
+    for child in nodes.iter_mut() {
+        if let SidebarNode::Folder { children, .. } = child
+            && let Some(n) = pending.take()
+        {
+            pending = insert_node_before_tab(children, target_tab, n);
+            if pending.is_none() {
+                return None;
+            }
+        }
+    }
+    pending
+}
+
+/// One navigation history entry persisted per tab across hibernation and restarts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabHistoryEntry {
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+}
+
+const MAX_TAB_HISTORY_ENTRIES: usize = 60;
+
+/// Core tab record shared across Favorites, Pinned, Today, and Split View panes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Tab {
+    pub id: TabId,
+    pub profile_id: ProfileId,
+    pub url: String,
+    pub pinned_url: Option<String>,
+    pub title: String,
+    /// User-chosen title that overrides the page title in the sidebar (Arc-style rename).
+    #[serde(default)]
+    pub custom_title: Option<String>,
+    pub favicon_url: Option<String>,
+    #[serde(default)]
+    pub nav_history: Vec<TabHistoryEntry>,
+    #[serde(default)]
+    pub nav_history_index: usize,
+    #[serde(skip)]
+    pub live_history_slice: Option<(usize, usize, usize)>,
+    #[serde(skip)]
+    pub pending_history_jump: Option<usize>,
+    #[serde(skip)]
+    pub is_loading: bool,
+    #[serde(skip)]
+    pub can_go_back: bool,
+    #[serde(skip)]
+    pub can_go_forward: bool,
+    #[serde(skip)]
+    pub is_playing_audio: bool,
+    #[serde(default)]
+    pub is_muted: bool,
+    #[serde(skip)]
+    pub media_title: Option<String>,
+    #[serde(default = "default_zoom")]
+    pub zoom: f64,
+    pub created_at: DateTime<Utc>,
+    pub last_active_at: DateTime<Utc>,
+}
+
+const fn default_zoom() -> f64 {
+    1.0
+}
+
+impl Tab {
+    pub fn new(profile_id: ProfileId, url: String, title: String) -> Self {
+        let now = Utc::now();
+        let clean_title = if title.trim().is_empty() {
+            display_host(&url)
+        } else {
+            title
+        };
+        let nav_history = if url.trim().is_empty() || crate::url_util::is_internal_page_url(&url) {
+            Vec::new()
+        } else {
+            vec![TabHistoryEntry {
+                url: url.clone(),
+                title: clean_title.clone(),
+            }]
+        };
+        Self {
+            id: TabId::new(),
+            profile_id,
+            url,
+            pinned_url: None,
+            title: clean_title,
+            custom_title: None,
+            favicon_url: None,
+            nav_history,
+            nav_history_index: 0,
+            live_history_slice: None,
+            pending_history_jump: None,
+            is_loading: false,
+            can_go_back: false,
+            can_go_forward: false,
+            is_playing_audio: false,
+            is_muted: false,
+            media_title: None,
+            zoom: 1.0,
+            created_at: now,
+            last_active_at: now,
+        }
+    }
+
+    pub fn display_title(&self) -> &str {
+        if let Some(custom) = self.custom_title.as_deref() {
+            return custom;
+        }
+        if self.title.trim().is_empty() {
+            &self.url
+        } else {
+            &self.title
+        }
+    }
+
+    /// True if this is a Pinned/Favorite tab that has navigated away from its saved origin URL.
+    pub fn has_drifted_from_pin(&self) -> bool {
+        self.pinned_url.as_ref().is_some_and(|origin| origin != &self.url)
+    }
+
+    /// Recomputes `can_go_back` and `can_go_forward` from `nav_history` and `nav_history_index`.
+    pub fn sync_nav_flags(&mut self) {
+        if self.nav_history.is_empty() {
+            self.nav_history_index = 0;
+            self.can_go_back = false;
+            self.can_go_forward = false;
+        } else {
+            self.nav_history_index = self.nav_history_index.min(self.nav_history.len() - 1);
+            self.can_go_back = self.nav_history_index > 0;
+            self.can_go_forward = self.nav_history_index + 1 < self.nav_history.len();
+        }
+    }
+
+    /// Anchors a fresh live engine view onto the preserved `nav_history_index` before waking.
+    pub fn prepare_history_for_wake(&mut self) {
+        let is_internal = crate::url_util::is_internal_page_url(&self.url);
+        if self.nav_history.is_empty() && !self.url.trim().is_empty() && !is_internal {
+            self.nav_history.push(TabHistoryEntry {
+                url: self.url.clone(),
+                title: self.display_title().to_owned(),
+            });
+            self.nav_history_index = 0;
+        }
+        if self.nav_history.is_empty() {
+            self.live_history_slice = None;
+        } else {
+            let idx = self.nav_history_index.min(self.nav_history.len() - 1);
+            self.nav_history_index = idx;
+            self.live_history_slice = Some((idx, idx, 0));
+        }
+        self.pending_history_jump = None;
+        self.sync_nav_flags();
+    }
+
+    /// Marks the renderer view as suspended while preserving the full `nav_history` stack.
+    pub fn mark_history_suspended(&mut self) {
+        self.live_history_slice = None;
+        self.pending_history_jump = None;
+        self.sync_nav_flags();
+    }
+
+    /// Updates the title on the active history entry when page titles resolve asynchronously.
+    pub fn update_current_nav_title(&mut self, title: &str) {
+        if title.trim().is_empty() {
+            return;
+        }
+        if let Some(entry) = self.nav_history.get_mut(self.nav_history_index) {
+            entry.title = title.to_owned();
+        }
+    }
+
+    /// True if stepping back once stays inside the current live Chromium session stack.
+    pub fn can_engine_go_back(&self) -> bool {
+        self.live_history_slice
+            .is_some_and(|(lo, _, _)| self.nav_history_index > lo)
+    }
+
+    /// True if stepping forward once stays inside the current live Chromium session stack.
+    pub fn can_engine_go_forward(&self) -> bool {
+        self.live_history_slice
+            .is_some_and(|(_, hi, _)| self.nav_history_index < hi)
+    }
+
+    /// Steps one entry backward through preserved `nav_history` when Chromium lacks pre-wake entries.
+    pub fn step_history_back(&mut self) -> Option<TabHistoryEntry> {
+        if self.nav_history.is_empty() || self.nav_history_index == 0 {
+            return None;
+        }
+        self.nav_history_index -= 1;
+        let entry = self.nav_history[self.nav_history_index].clone();
+        self.pending_history_jump = Some(self.nav_history_index);
+        self.url = entry.url.clone();
+        if !entry.title.is_empty() {
+            self.title = entry.title.clone();
+        }
+        self.sync_nav_flags();
+        Some(entry)
+    }
+
+    /// Steps one entry forward through preserved `nav_history` when Chromium lacks pre-jump entries.
+    pub fn step_history_forward(&mut self) -> Option<TabHistoryEntry> {
+        if self.nav_history_index + 1 >= self.nav_history.len() {
+            return None;
+        }
+        self.nav_history_index += 1;
+        let entry = self.nav_history[self.nav_history_index].clone();
+        self.pending_history_jump = Some(self.nav_history_index);
+        self.url = entry.url.clone();
+        if !entry.title.is_empty() {
+            self.title = entry.title.clone();
+        }
+        self.sync_nav_flags();
+        Some(entry)
+    }
+
+    /// Merges live Chromium session entries into `nav_history` without clobbering pre-wake history.
+    pub fn apply_live_history(&mut self, entries: Vec<TabHistoryEntry>, current_index: usize) {
+        if entries.is_empty() {
+            return;
+        }
+        let cef_cur = current_index.min(entries.len() - 1);
+
+        if let Some(target_idx) = self.pending_history_jump.take() {
+            let clamped = target_idx.min(self.nav_history.len().saturating_sub(1));
+            self.nav_history_index = clamped;
+            self.live_history_slice = Some((clamped, clamped, cef_cur));
+            if let Some(slot) = self.nav_history.get_mut(clamped) {
+                let cur_entry = &entries[cef_cur];
+                if !cur_entry.url.trim().is_empty()
+                    && !crate::url_util::is_internal_page_url(&cur_entry.url)
+                {
+                    slot.url = cur_entry.url.clone();
+                }
+                if !cur_entry.title.trim().is_empty() {
+                    slot.title = cur_entry.title.clone();
+                }
+            }
+            self.sync_nav_flags();
+            return;
+        }
+
+        if self.nav_history.is_empty() {
+            self.nav_history = entries;
+            self.nav_history_index = cef_cur;
+            self.live_history_slice = Some((0, self.nav_history.len() - 1, 0));
+        } else {
+            let (lo, hi, cef_base) = self
+                .live_history_slice
+                .unwrap_or((self.nav_history_index, self.nav_history_index, 0));
+            let lo = lo.min(self.nav_history.len().saturating_sub(1));
+            let hi = hi.clamp(lo, self.nav_history.len().saturating_sub(1));
+            let cef_base = cef_base.min(entries.len() - 1);
+            let cef_tail = &entries[cef_base..];
+
+            // Keep any preserved forward history after `lo` until Chromium genuinely creates new forward entries.
+            if hi == lo && cef_tail.len() == 1 && cef_cur <= cef_base {
+                let single = &cef_tail[0];
+                if let Some(slot) = self.nav_history.get_mut(lo) {
+                    if !single.url.trim().is_empty()
+                        && !crate::url_util::is_internal_page_url(&single.url)
+                    {
+                        slot.url = single.url.clone();
+                    }
+                    if !single.title.trim().is_empty() {
+                        slot.title = single.title.clone();
+                    }
+                }
+                self.nav_history_index = lo;
+                self.live_history_slice = Some((lo, lo, cef_cur));
+            } else if cef_cur >= cef_base {
+                self.nav_history.truncate(lo);
+                self.nav_history.extend(cef_tail.iter().cloned());
+                let new_hi = self.nav_history.len().saturating_sub(1);
+                self.nav_history_index = (lo + (cef_cur - cef_base)).min(new_hi);
+                self.live_history_slice = Some((lo, new_hi, cef_base));
+            } else {
+                // Page JS navigated earlier than `cef_base`; treat Chromium's slice cleanly from `cef_cur`.
+                let keep_prefix = lo;
+                self.nav_history.truncate(keep_prefix);
+                self.nav_history.extend(entries[cef_cur..].iter().cloned());
+                let new_hi = self.nav_history.len().saturating_sub(1);
+                self.nav_history_index = keep_prefix.min(new_hi);
+                self.live_history_slice = Some((keep_prefix, new_hi, cef_cur));
+            }
+        }
+
+        if self.nav_history.len() > MAX_TAB_HISTORY_ENTRIES {
+            let excess = self.nav_history.len() - MAX_TAB_HISTORY_ENTRIES;
+            self.nav_history.drain(0..excess);
+            self.nav_history_index = self.nav_history_index.saturating_sub(excess);
+            if let Some((lo, hi, cef_base)) = self.live_history_slice {
+                self.live_history_slice = Some((
+                    lo.saturating_sub(excess),
+                    hi.saturating_sub(excess),
+                    cef_base,
+                ));
+            }
+        }
+
+        self.sync_nav_flags();
+    }
+}
+
+/// Side-by-side Split View configuration (2..=4 panes with adjustable normalized ratios).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SplitLayout {
+    pub panes: Vec<TabId>,
+    pub ratios: Vec<f32>,
+    pub focused_pane: usize,
+}
+
+impl SplitLayout {
+    pub fn new(first: TabId, second: TabId) -> Self {
+        Self {
+            panes: vec![first, second],
+            ratios: vec![0.5, 0.5],
+            focused_pane: 1,
+        }
+    }
+
+    pub fn contains(&self, tab_id: TabId) -> bool {
+        self.panes.contains(&tab_id)
+    }
+
+    pub fn normalize_ratios(&mut self) {
+        if self.panes.is_empty() {
+            self.ratios.clear();
+            return;
+        }
+        if self.ratios.len() != self.panes.len() {
+            let even = 1.0 / self.panes.len() as f32;
+            self.ratios = vec![even; self.panes.len()];
+            return;
+        }
+        let sum: f32 = self.ratios.iter().copied().map(|r| r.max(0.15)).sum();
+        for r in &mut self.ratios {
+            *r = (*r).max(0.15) / sum;
+        }
+    }
+
+    pub fn add_pane(&mut self, tab_id: TabId) -> bool {
+        if self.panes.contains(&tab_id) || self.panes.len() >= 4 {
+            return false;
+        }
+        self.panes.push(tab_id);
+        let n = self.panes.len() as f32;
+        self.ratios = vec![1.0 / n; self.panes.len()];
+        self.focused_pane = self.panes.len() - 1;
+        true
+    }
+
+    /// Removes a pane; returns `true` if Split View remains active (>= 2 panes).
+    pub fn remove_pane(&mut self, tab_id: TabId) -> bool {
+        if let Some(idx) = self.panes.iter().position(|&id| id == tab_id) {
+            self.panes.remove(idx);
+            if idx < self.ratios.len() {
+                self.ratios.remove(idx);
+            }
+            if self.focused_pane >= self.panes.len() && !self.panes.is_empty() {
+                self.focused_pane = self.panes.len() - 1;
+            }
+            self.normalize_ratios();
+        }
+        self.panes.len() >= 2
+    }
+
+    pub fn swap_panes(&mut self, a: usize, b: usize) {
+        if a < self.panes.len() && b < self.panes.len() && a != b {
+            self.panes.swap(a, b);
+            self.ratios.swap(a, b);
+            if self.focused_pane == a {
+                self.focused_pane = b;
+            } else if self.focused_pane == b {
+                self.focused_pane = a;
+            }
+        }
+    }
+
+    /// Adjusts divider `divider_idx` (between pane `divider_idx` and `divider_idx + 1`).
+    pub fn adjust_divider(&mut self, divider_idx: usize, delta_ratio: f32) {
+        if divider_idx + 1 >= self.ratios.len() {
+            return;
+        }
+        let combined = self.ratios[divider_idx] + self.ratios[divider_idx + 1];
+        let min_pane = 0.16_f32.min(combined * 0.45);
+        let next_left = (self.ratios[divider_idx] + delta_ratio).clamp(min_pane, combined - min_pane);
+        self.ratios[divider_idx] = next_left;
+        self.ratios[divider_idx + 1] = combined - next_left;
+    }
+}
+
+/// An Arc Space bound to a Profile and Theme, containing Pinned folders/tabs and Today tabs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Space {
+    pub id: SpaceId,
+    pub name: String,
+    pub icon: String,
+    pub profile_id: ProfileId,
+    pub theme: SpaceTheme,
+    pub pinned: Vec<SidebarNode>,
+    pub today: Vec<TabId>,
+    pub active_tab: Option<TabId>,
+    pub split: Option<SplitLayout>,
+}
+
+impl Space {
+    pub fn flatten_pinned(&self) -> Vec<FlatPinnedItem> {
+        let mut out = Vec::new();
+        for node in &self.pinned {
+            node.flatten_into(0, &mut out);
+        }
+        out
+    }
+
+    /// Name of a pinned folder at any depth.
+    pub fn folder_name(&self, folder_id: FolderId) -> Option<String> {
+        fn find(nodes: &[SidebarNode], target: FolderId) -> Option<String> {
+            nodes.iter().find_map(|n| match n {
+                SidebarNode::Folder { id, name, .. } if *id == target => Some(name.clone()),
+                SidebarNode::Folder { children, .. } => find(children, target),
+                SidebarNode::Tab { .. } => None,
+            })
+        }
+        find(&self.pinned, folder_id)
+    }
+
+    pub fn collect_pinned_tab_ids(&self, out: &mut Vec<TabId>) {
+        for node in &self.pinned {
+            node.collect_tab_ids(out);
+        }
+    }
+
+    pub fn contains_pinned_tab(&self, tab_id: TabId) -> bool {
+        let mut ids = Vec::new();
+        self.collect_pinned_tab_ids(&mut ids);
+        ids.contains(&tab_id)
+    }
+
+    pub fn toggle_folder(&mut self, folder_id: FolderId) -> bool {
+        self.pinned.iter_mut().any(|n| n.toggle_folder(folder_id))
+    }
+
+    pub fn add_node_to_folder(&mut self, folder_id: FolderId, node: SidebarNode) {
+        let mut pending = Some(node);
+        for item in &mut self.pinned {
+            if let Some(n) = pending.take() {
+                pending = item.insert_into_folder(folder_id, n);
+                if pending.is_none() {
+                    return;
+                }
+            }
+        }
+        if let Some(fallback) = pending {
+            self.pinned.push(fallback);
+        }
+    }
+}
+
+/// Top-of-sidebar Favorite icon shared by all Spaces sharing the same `profile_id`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Favorite {
+    pub tab_id: TabId,
+    pub profile_id: ProfileId,
+}
+
+/// Closed or auto-archived Today tab stored in the Library Archive.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchivedTab {
+    pub id: Uuid,
+    pub space_id: SpaceId,
+    pub profile_id: ProfileId,
+    pub url: String,
+    pub title: String,
+    pub archived_at: DateTime<Utc>,
+}
+
+/// Visited URL record in local browser history.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub url: String,
+    pub title: String,
+    pub visited_at: DateTime<Utc>,
+    pub visit_count: u32,
+}
+
+/// Lifecycle status of a tracked file download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DownloadStatus {
+    InProgress,
+    #[default]
+    Completed,
+    Canceled,
+    Interrupted,
+}
+
+/// Download record tracked in `arona://downloads` and Library -> Downloads.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadEntry {
+    pub id: Uuid,
+    pub filename: String,
+    pub url: String,
+    pub started_at: DateTime<Utc>,
+    #[serde(default)]
+    pub save_path: String,
+    #[serde(default)]
+    pub received_bytes: u64,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub status: DownloadStatus,
+    #[serde(skip)]
+    pub speed_bps: u64,
+    #[serde(skip)]
+    pub cef_download_id: Option<u32>,
+    #[serde(skip)]
+    pub paused: bool,
+}
+
+/// Preset CSS filter tint applied by a Boost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum BoostTint {
+    #[default]
+    None,
+    Warm,
+    HighContrast,
+    DimOled,
+    Invert,
+}
+
+impl BoostTint {
+    pub const ALL: &'static [Self] = &[
+        Self::None,
+        Self::Warm,
+        Self::HighContrast,
+        Self::DimOled,
+        Self::Invert,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Warm => "Warm",
+            Self::HighContrast => "Crisp",
+            Self::DimOled => "Dim",
+            Self::Invert => "Invert",
+        }
+    }
+
+    pub const fn css_filter(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Warm => Some("sepia(0.18) saturate(1.06)"),
+            Self::HighContrast => Some("contrast(1.14) saturate(1.08)"),
+            Self::DimOled => Some("brightness(0.84) contrast(1.04)"),
+            Self::Invert => Some("invert(0.92) hue-rotate(180deg)"),
+        }
+    }
+}
+
+/// Per-host Arc Boost (custom CSS, JS, zapped selectors, and visual tint).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Boost {
+    pub id: BoostId,
+    pub host: String,
+    pub enabled: bool,
+    pub css: String,
+    pub js: String,
+    pub zapped_selectors: Vec<String>,
+    pub tint: BoostTint,
+    #[serde(default)]
+    pub visual: BoostVisual,
+}
+
+/// Boost Studio "visual" overrides: font family/scale and a custom hue/saturation/brightness filter.
+/// Default values emit no CSS.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoostVisual {
+    /// Font family override; `None` keeps the site's fonts.
+    pub font_family: Option<String>,
+    /// Page scale in percent (100 = off).
+    pub font_scale_pct: u16,
+    /// Hue rotation in degrees (0 = off).
+    pub hue_deg: i16,
+    /// Saturation in percent (100 = off).
+    pub saturation_pct: u16,
+    /// Brightness in percent (100 = off).
+    pub brightness_pct: u16,
+}
+
+impl Default for BoostVisual {
+    fn default() -> Self {
+        Self {
+            font_family: None,
+            font_scale_pct: 100,
+            hue_deg: 0,
+            saturation_pct: 100,
+            brightness_pct: 100,
+        }
+    }
+}
+
+impl BoostVisual {
+    /// Curated Windows font families offered in Boost Studio.
+    pub const FONTS: &'static [&'static str] = &[
+        "Segoe UI",
+        "Arial",
+        "Verdana",
+        "Georgia",
+        "Times New Roman",
+        "Consolas",
+        "Cascadia Code",
+    ];
+}
+
+/// Local userscript matched by host pattern (`*`, `*.domain.com`, `domain.com`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Userscript {
+    pub id: UserscriptId,
+    pub name: String,
+    pub host_pattern: String,
+    pub enabled: bool,
+    pub js: String,
+}
+
+/// Outcome returned when closing a tab so the UI/WebEngine layer knows which view to destroy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseTabOutcome {
+    ArchivedToday(TabId),
+    SwitchedAwayFromPersistent,
+    Removed(TabId),
+    NotFound,
+}
+
+/// Outcome returned when deleting a Space so UI/WebEngine layers can close views and sync state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteSpaceOutcome {
+    Deleted {
+        name: String,
+        removed_tabs: Vec<TabId>,
+        active_space_changed: bool,
+    },
+    CannotDeleteLastSpace,
+    NotFound,
+}
+
+const fn default_sidebar_width() -> f32 {
+    256.0
+}
+
+/// Customizable optional icon groups rendered in the main browser top bar / sidebar top strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TopBarItem {
+    Navigation,
+    CopyUrl,
+    Shield,
+    Boosts,
+    Favorite,
+    SplitView,
+    FindInPage,
+    DevTools,
+    ReaderMode,
+    Screenshot,
+    Extensions,
+    Settings,
+}
+
+impl TopBarItem {
+    pub const ALL: &'static [Self] = &[
+        Self::Navigation,
+        Self::CopyUrl,
+        Self::Shield,
+        Self::Boosts,
+        Self::Favorite,
+        Self::SplitView,
+        Self::FindInPage,
+        Self::DevTools,
+        Self::ReaderMode,
+        Self::Screenshot,
+        Self::Extensions,
+        Self::Settings,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Navigation => "Back / Forward / Reload",
+            Self::CopyUrl => "Copy URL",
+            Self::Shield => "Adblock Shield",
+            Self::Boosts => "Boost Studio",
+            Self::Favorite => "Favorite Star",
+            Self::SplitView => "Split View",
+            Self::FindInPage => "Find in Page",
+            Self::DevTools => "Developer Tools",
+            Self::ReaderMode => "Reader Mode",
+            Self::Screenshot => "Capture Screenshot",
+            Self::Extensions => "Extensions",
+            Self::Settings => "Settings",
+        }
+    }
+
+    pub const fn glyph(self) -> &'static str {
+        match self {
+            Self::Navigation => "←→↻",
+            Self::CopyUrl => "⎘",
+            Self::Shield => "🛡",
+            Self::Boosts => "✦",
+            Self::Favorite => "☆",
+            Self::SplitView => "◫",
+            Self::FindInPage => "⌕",
+            Self::DevTools => "{ }",
+            Self::ReaderMode => "📖",
+            Self::Screenshot => "📷",
+            Self::Extensions => "🧩",
+            Self::Settings => "⚙",
+        }
+    }
+}
+
+/// Root persisted workspace state for `arc-gpui`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserData {
+    pub profiles: Vec<Profile>,
+    pub spaces: Vec<Space>,
+    pub active_space_id: SpaceId,
+    pub favorites: Vec<Favorite>,
+    pub tabs: HashMap<TabId, Tab>,
+    #[serde(default)]
+    pub archived: Vec<ArchivedTab>,
+    #[serde(default)]
+    pub history: Vec<HistoryEntry>,
+    #[serde(default)]
+    pub downloads: Vec<DownloadEntry>,
+    #[serde(default)]
+    pub boosts: Vec<Boost>,
+    #[serde(default)]
+    pub userscripts: Vec<Userscript>,
+    #[serde(default)]
+    pub adblock_rules: Vec<String>,
+    #[serde(default)]
+    pub adblock_allowlist: Vec<String>,
+    #[serde(default = "crate::filter_lists::default_subscriptions")]
+    pub filter_subscriptions: Vec<crate::filter_lists::FilterSubscription>,
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: f32,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    #[serde(default)]
+    pub hide_top_bar: bool,
+    #[serde(default)]
+    pub hide_folder_counts: bool,
+    #[serde(default)]
+    pub favorites_per_row: Option<u8>,
+    #[serde(default)]
+    pub hidden_top_bar_items: Vec<TopBarItem>,
+    #[serde(default)]
+    pub extensions: Vec<InstalledExtension>,
+    #[serde(default)]
+    pub easels: Vec<EaselBoard>,
+    #[serde(default)]
+    pub air_traffic_rules: Vec<AirTrafficRule>,
+    #[serde(default)]
+    pub live_folders: Vec<LiveFolderFeed>,
+    #[serde(default)]
+    pub site_permissions: HashMap<String, HashMap<SitePermissionKind, PermissionDecision>>,
+    /// Fetch Command Bar search suggestions from the profile's search engine (off by default).
+    #[serde(default)]
+    pub search_suggestions: bool,
+    /// User shortcut rebinds: shortcut id (see `shortcuts::BINDINGS`) -> chord like `Ctrl+Shift+K`.
+    #[serde(default)]
+    pub shortcut_overrides: HashMap<String, String>,
+    #[serde(default = "default_true")]
+    pub spellcheck_enabled: bool,
+    #[serde(default = "default_spellcheck_languages")]
+    pub spellcheck_languages: Vec<String>,
+    /// Open the floating Picture-in-Picture window when leaving a tab with a playing video.
+    #[serde(default)]
+    pub auto_pip: bool,
+    /// Extra AdGuard-grade adblock controls (cosmetic filtering, popup blocker, YouTube ad blocking).
+    #[serde(default)]
+    pub adblock_extra: crate::site_controls::AdblockExtraSettings,
+    /// Native built-in Control Panel for X (Twitter).
+    #[serde(default)]
+    pub x_control_panel: crate::site_controls::XControlPanelSettings,
+    /// Native built-in Control Panel for YouTube.
+    #[serde(default)]
+    pub youtube_control_panel: crate::site_controls::YouTubeControlPanelSettings,
+    /// First-time setup done. Defaults to `true` for state files written before setup existed,
+    /// so only brand-new workspaces see it.
+    #[serde(default = "default_true")]
+    pub setup_completed: bool,
+    /// Joke cosmetic mode offered in first-time setup (Comic Sans UI, silly toasts).
+    #[serde(default)]
+    pub retard_mode: bool,
+    /// Selected desktop window/taskbar icon ID (`APP_ICON_PRESETS`).
+    #[serde(default)]
+    pub app_icon: String,
+}
+
+/// Bundled Arona desktop icon presets: `(id, display_label)`.
+pub const APP_ICON_PRESETS: &[(&str, &str)] = &[
+    ("default", "Classic Arona"),
+    ("halo_ribbon", "Halo Ribbon"),
+    ("monolith_a", "Monolith A"),
+    ("minimal_silhouette", "Minimal Silhouette"),
+    ("pure_halo_orb", "Pure Halo Orb"),
+];
+
+fn default_spellcheck_languages() -> Vec<String> {
+    vec!["en-US".to_owned()]
+}
+
+impl BrowserData {
+    /// Creates an out-of-the-box Arc workspace with Personal & Dev spaces, Favorites, and a Reading folder.
+    pub fn default_workspace() -> Self {
+        let themes = SpaceTheme::presets();
+        let personal_profile = Profile {
+            id: ProfileId::new(),
+            name: "Default".to_owned(),
+            webview_profile: "Default".to_owned(),
+            incognito: false,
+            search_engine: SearchEngine::Google,
+            adblock_enabled: true,
+            auto_archive_hours: 12,
+        };
+        let dev_profile = Profile {
+            id: ProfileId::new(),
+            name: "Work / Dev".to_owned(),
+            webview_profile: "WorkDev".to_owned(),
+            incognito: false,
+            search_engine: SearchEngine::Google,
+            adblock_enabled: true,
+            auto_archive_hours: 24,
+        };
+
+        let mut tabs = HashMap::new();
+        let mut make_tab = |profile_id: ProfileId, url: &str, title: &str, pinned: bool| -> TabId {
+            let mut tab = Tab::new(profile_id, url.to_owned(), title.to_owned());
+            if pinned {
+                tab.pinned_url = Some(url.to_owned());
+            }
+            let id = tab.id;
+            tabs.insert(id, tab);
+            id
+        };
+
+        // Favorites for Default profile
+        let fav_ddg = make_tab(personal_profile.id, "https://duckduckgo.com", "DuckDuckGo", true);
+        let fav_gh = make_tab(personal_profile.id, "https://github.com", "GitHub", true);
+        let fav_hn = make_tab(personal_profile.id, "https://news.ycombinator.com", "Hacker News", true);
+        let fav_rust = make_tab(personal_profile.id, "https://doc.rust-lang.org/std/", "Rust Docs", true);
+
+        // Pinned folder tabs
+        let pin_crate = make_tab(personal_profile.id, "https://crates.io", "crates.io", true);
+        let pin_mdn = make_tab(personal_profile.id, "https://developer.mozilla.org", "MDN Web Docs", true);
+
+        // Initial Today tabs so the app opens straight into clean live pages
+        let today_personal = make_tab(personal_profile.id, "https://duckduckgo.com", "DuckDuckGo", false);
+        let today_dev = make_tab(dev_profile.id, "https://github.com/zed-industries/zed", "Zed / GPUI", false);
+
+        let personal_space = Space {
+            id: SpaceId::new(),
+            name: "Personal".to_owned(),
+            icon: "✦".to_owned(),
+            profile_id: personal_profile.id,
+            theme: themes[0].clone(),
+            pinned: vec![SidebarNode::Folder {
+                id: FolderId::new(),
+                name: "Reading & Docs".to_owned(),
+                icon: "📁".to_owned(),
+                collapsed: false,
+                children: vec![
+                    SidebarNode::Tab { tab_id: pin_crate },
+                    SidebarNode::Tab { tab_id: pin_mdn },
+                ],
+            }],
+            today: vec![today_personal],
+            active_tab: Some(today_personal),
+            split: None,
+        };
+
+        let dev_space = Space {
+            id: SpaceId::new(),
+            name: "Dev".to_owned(),
+            icon: "⌘".to_owned(),
+            profile_id: dev_profile.id,
+            theme: themes[1].clone(),
+            pinned: vec![],
+            today: vec![today_dev],
+            active_tab: Some(today_dev),
+            split: None,
+        };
+
+        let active_space_id = personal_space.id;
+
+        Self {
+            profiles: vec![personal_profile.clone(), dev_profile],
+            spaces: vec![personal_space, dev_space],
+            active_space_id,
+            favorites: vec![
+                Favorite { tab_id: fav_ddg, profile_id: personal_profile.id },
+                Favorite { tab_id: fav_gh, profile_id: personal_profile.id },
+                Favorite { tab_id: fav_hn, profile_id: personal_profile.id },
+                Favorite { tab_id: fav_rust, profile_id: personal_profile.id },
+            ],
+            tabs,
+            archived: Vec::new(),
+            history: Vec::new(),
+            downloads: Vec::new(),
+            boosts: Vec::new(),
+            userscripts: Vec::new(),
+            adblock_rules: Vec::new(),
+            adblock_allowlist: Vec::new(),
+            filter_subscriptions: crate::filter_lists::default_subscriptions(),
+            sidebar_width: default_sidebar_width(),
+            sidebar_collapsed: false,
+            hide_top_bar: false,
+            hide_folder_counts: false,
+            favorites_per_row: None,
+            hidden_top_bar_items: Vec::new(),
+            extensions: Vec::new(),
+            easels: Vec::new(),
+            air_traffic_rules: Vec::new(),
+            live_folders: Vec::new(),
+            site_permissions: HashMap::new(),
+            search_suggestions: false,
+            shortcut_overrides: HashMap::new(),
+            spellcheck_enabled: true,
+            spellcheck_languages: default_spellcheck_languages(),
+            auto_pip: false,
+            adblock_extra: crate::site_controls::AdblockExtraSettings::default(),
+            x_control_panel: crate::site_controls::XControlPanelSettings::default(),
+            youtube_control_panel: crate::site_controls::YouTubeControlPanelSettings::default(),
+            setup_completed: false,
+            retard_mode: false,
+            app_icon: "default".to_owned(),
+        }
+    }
+
+    /// Returns the normalized selected app icon preset ID (`"default"` fallback).
+    pub fn effective_app_icon(&self) -> &'static str {
+        let trimmed = self.app_icon.trim();
+        APP_ICON_PRESETS
+            .iter()
+            .find(|(id, _)| *id == trimmed)
+            .map(|(id, _)| *id)
+            .unwrap_or("default")
+    }
+
+    /// Compiles native site control scripts (YouTube ad-blocker, Control Panel for X,
+    /// Control Panel for YouTube) for `host`.
+    pub fn compile_site_controls_for_host(&self, host: &str) -> Option<String> {
+        let mut parts: Vec<String> = Vec::new();
+        let adblock_on = self.active_profile().adblock_enabled
+            && !crate::adblock::host_in_allowlist(host, &self.adblock_allowlist);
+        if let Some(yt_ad) = crate::site_controls::compile_youtube_adblock_js(
+            adblock_on && self.adblock_extra.youtube_ad_blocking,
+            host,
+        ) {
+            parts.push(yt_ad);
+        }
+        if let Some(x_js) =
+            crate::site_controls::compile_x_control_panel_js(&self.x_control_panel, host)
+        {
+            parts.push(x_js);
+        }
+        if let Some(yt_js) = crate::site_controls::compile_youtube_control_panel_js(
+            &self.youtube_control_panel,
+            host,
+        ) {
+            parts.push(yt_js);
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join("\n"))
+        }
+    }
+
+    /// Returns the number of Favorite columns to render for a given sidebar width.
+    /// `None` uses adaptive sizing (`3` at `>= 270px`, `2` below); explicit values clamp to `1..=6`.
+    pub fn effective_favorites_per_row(&self, sidebar_width: f32) -> u16 {
+        match self.favorites_per_row {
+            Some(n) => u16::from(n.clamp(1, 6)),
+            None => {
+                if sidebar_width >= 270.0 {
+                    3
+                } else {
+                    2
+                }
+            }
+        }
+    }
+
+    pub fn active_space(&self) -> Option<&Space> {
+        self.spaces
+            .iter()
+            .find(|s| s.id == self.active_space_id)
+            .or_else(|| self.spaces.first())
+    }
+
+    pub fn active_space_mut(&mut self) -> Option<&mut Space> {
+        let id = self.active_space_id;
+        if self.spaces.iter().any(|s| s.id == id) {
+            self.spaces.iter_mut().find(|s| s.id == id)
+        } else {
+            self.spaces.first_mut()
+        }
+    }
+
+    pub fn profile(&self, id: ProfileId) -> Option<&Profile> {
+        self.profiles.iter().find(|p| p.id == id)
+    }
+
+    pub fn profile_mut(&mut self, id: ProfileId) -> Option<&mut Profile> {
+        self.profiles.iter_mut().find(|p| p.id == id)
+    }
+
+    pub fn active_profile(&self) -> &Profile {
+        let pid = self.active_space().map(|s| s.profile_id);
+        pid.and_then(|id| self.profile(id))
+            .unwrap_or(&self.profiles[0])
+    }
+
+    pub fn active_tab_id(&self) -> Option<TabId> {
+        let space = self.active_space()?;
+        if let Some(split) = &space.split
+            && let Some(&focused) = split.panes.get(split.focused_pane)
+        {
+            return Some(focused);
+        }
+        space.active_tab
+    }
+
+    pub fn active_tab(&self) -> Option<&Tab> {
+        self.active_tab_id().and_then(|id| self.tabs.get(&id))
+    }
+
+    /// Returns the currently visible tab ID(s) in the main browser viewport (1 active or 2..=4 split panes).
+    pub fn visible_tab_ids(&self) -> Vec<TabId> {
+        let Some(space) = self.active_space() else {
+            return Vec::new();
+        };
+        if let Some(split) = &space.split
+            && split.panes.len() >= 2
+        {
+            return split.panes.clone();
+        }
+        space.active_tab.into_iter().collect()
+    }
+
+    pub fn is_favorite(&self, tab_id: TabId) -> bool {
+        self.favorites.iter().any(|f| f.tab_id == tab_id)
+    }
+
+    pub fn is_pinned(&self, tab_id: TabId) -> bool {
+        self.spaces.iter().any(|s| s.contains_pinned_tab(tab_id))
+    }
+
+    pub fn is_persistent(&self, tab_id: TabId) -> bool {
+        self.is_favorite(tab_id) || self.is_pinned(tab_id)
+    }
+
+    /// Opens a new Today tab inside `space_id` (or active space) and optionally activates it.
+    pub fn open_tab(&mut self, space_id: SpaceId, url: String, title: String, activate: bool) -> TabId {
+        let profile_id = self
+            .spaces
+            .iter()
+            .find(|s| s.id == space_id)
+            .map(|s| s.profile_id)
+            .unwrap_or_else(|| self.active_profile().id);
+
+        let tab = Tab::new(profile_id, url, title);
+        let tab_id = tab.id;
+        self.tabs.insert(tab_id, tab);
+
+        if let Some(space) = self.spaces.iter_mut().find(|s| s.id == space_id) {
+            space.today.insert(0, tab_id);
+            if activate {
+                space.active_tab = Some(tab_id);
+                if let Some(split) = &mut space.split {
+                    if let Some(slot) = split.panes.get_mut(split.focused_pane) {
+                        *slot = tab_id;
+                    }
+                }
+            }
+        }
+        tab_id
+    }
+
+    pub fn open_tab_in_active_space(&mut self, url: String, title: String, activate: bool) -> TabId {
+        self.open_tab(self.active_space_id, url, title, activate)
+    }
+
+    /// Activates `tab_id` in its owning Space (or current Space if it's a shared profile Favorite).
+    pub fn activate_tab(&mut self, tab_id: TabId) {
+        if let Some(tab) = self.tabs.get_mut(&tab_id) {
+            tab.last_active_at = Utc::now();
+        } else {
+            return;
+        }
+
+        // If tab belongs to a specific space's Today or Pinned list, switch to that space.
+        let owning_space = self
+            .spaces
+            .iter()
+            .find(|s| s.today.contains(&tab_id) || s.contains_pinned_tab(tab_id))
+            .map(|s| s.id);
+
+        if let Some(sid) = owning_space {
+            self.active_space_id = sid;
+        }
+
+        if let Some(space) = self.active_space_mut() {
+            space.active_tab = Some(tab_id);
+            if let Some(split) = &mut space.split {
+                if let Some(idx) = split.panes.iter().position(|&id| id == tab_id) {
+                    split.focused_pane = idx;
+                } else {
+                    // Clicking a sidebar tab exits split view smoothly unless user chose Open in Split,
+                    // keeping active tab clean just like Arc.
+                    space.split = None;
+                }
+            }
+        }
+    }
+
+    /// Closes a Today tab (archiving it for Ctrl+Shift+T) or steps away from a Pinned/Favorite tab.
+    pub fn close_tab(&mut self, tab_id: TabId) -> CloseTabOutcome {
+        self.close_tab_inner(tab_id, true)
+    }
+
+    /// Closes `tab_id` without switching the active viewport to another open tab
+    /// (used for middle-click close so closing the active tab lands on the New Tab Page).
+    pub fn close_tab_without_switching(&mut self, tab_id: TabId) -> CloseTabOutcome {
+        self.close_tab_inner(tab_id, false)
+    }
+
+    fn close_tab_inner(&mut self, tab_id: TabId, switch_today_fallback: bool) -> CloseTabOutcome {
+        if !self.tabs.contains_key(&tab_id) {
+            return CloseTabOutcome::NotFound;
+        }
+
+        // Remove from any split view first.
+        for space in &mut self.spaces {
+            if let Some(split) = &mut space.split
+                && split.contains(tab_id)
+            {
+                if !split.remove_pane(tab_id) {
+                    let remaining = split.panes.first().copied();
+                    space.split = None;
+                    if let Some(rem) = remaining {
+                        space.active_tab = Some(rem);
+                    }
+                }
+            }
+        }
+
+        if self.is_persistent(tab_id) {
+            // Clear any Space showing this persistent tab to the New Tab Page without
+            // swapping to another open tab or deleting the Pinned/Favorite item.
+            for space in &mut self.spaces {
+                if space.active_tab == Some(tab_id) {
+                    space.active_tab = None;
+                }
+            }
+            if let Some(tab) = self.tabs.get_mut(&tab_id) {
+                tab.is_loading = false;
+                tab.is_playing_audio = false;
+                tab.can_go_back = false;
+                tab.can_go_forward = false;
+            }
+            return CloseTabOutcome::SwitchedAwayFromPersistent;
+        }
+
+        // Remove from Space Today list & archive it.
+        let mut owning_space = self.active_space_id;
+        let mut next_active = None;
+        for space in &mut self.spaces {
+            if let Some(pos) = space.today.iter().position(|&id| id == tab_id) {
+                owning_space = space.id;
+                space.today.remove(pos);
+                if space.active_tab == Some(tab_id) && switch_today_fallback {
+                    next_active = space
+                        .today
+                        .get(pos.min(space.today.len().saturating_sub(1)))
+                        .copied();
+                }
+                break;
+            }
+        }
+
+        if let Some(tab) = self.tabs.remove(&tab_id) {
+            self.archived.push(ArchivedTab {
+                id: Uuid::new_v4(),
+                space_id: owning_space,
+                profile_id: tab.profile_id,
+                url: tab.url,
+                title: tab.title,
+                archived_at: Utc::now(),
+            });
+            if self.archived.len() > 250 {
+                let excess = self.archived.len() - 250;
+                self.archived.drain(0..excess);
+            }
+        }
+
+        let fallback = if switch_today_fallback {
+            next_active.or_else(|| self.pick_fallback_tab(owning_space, None))
+        } else {
+            None
+        };
+        if let Some(space) = self.spaces.iter_mut().find(|s| s.id == owning_space)
+            && space.active_tab == Some(tab_id)
+        {
+            space.active_tab = fallback;
+        }
+        CloseTabOutcome::ArchivedToday(tab_id)
+    }
+
+    fn pick_fallback_tab(&self, space_id: SpaceId, exclude: Option<TabId>) -> Option<TabId> {
+        let space = self.spaces.iter().find(|s| s.id == space_id)?;
+        if let Some(&id) = space.today.iter().find(|&&id| Some(id) != exclude) {
+            return Some(id);
+        }
+        let mut pinned = Vec::new();
+        space.collect_pinned_tab_ids(&mut pinned);
+        if let Some(&id) = pinned.iter().find(|&&id| Some(id) != exclude) {
+            return Some(id);
+        }
+        self.favorites
+            .iter()
+            .find(|f| f.profile_id == space.profile_id && Some(f.tab_id) != exclude)
+            .map(|f| f.tab_id)
+    }
+
+    /// Reopens the most recently archived tab (`Ctrl+Shift+T`).
+    pub fn reopen_last_archived(&mut self) -> Option<TabId> {
+        let entry = self.archived.pop()?;
+        let target_space = if self.spaces.iter().any(|s| s.id == entry.space_id) {
+            entry.space_id
+        } else {
+            self.active_space_id
+        };
+        self.active_space_id = target_space;
+        Some(self.open_tab(target_space, entry.url, entry.title, true))
+    }
+
+    pub fn restore_archived(&mut self, archived_id: Uuid) -> Option<TabId> {
+        let idx = self.archived.iter().position(|a| a.id == archived_id)?;
+        let entry = self.archived.remove(idx);
+        let target_space = if self.spaces.iter().any(|s| s.id == entry.space_id) {
+            entry.space_id
+        } else {
+            self.active_space_id
+        };
+        self.active_space_id = target_space;
+        Some(self.open_tab(target_space, entry.url, entry.title, true))
+    }
+
+    /// Pins a Today/Favorite tab into the active Space's Pinned area (or into a folder).
+    pub fn pin_tab(&mut self, tab_id: TabId, folder_id: Option<FolderId>) {
+        if let Some(tab) = self.tabs.get_mut(&tab_id) {
+            if tab.pinned_url.is_none() {
+                tab.pinned_url = Some(tab.url.clone());
+            }
+        } else {
+            return;
+        }
+        self.favorites.retain(|f| f.tab_id != tab_id);
+        for space in &mut self.spaces {
+            space.today.retain(|&id| id != tab_id);
+            remove_tab_from_nodes(&mut space.pinned, tab_id);
+        }
+        if let Some(space) = self.active_space_mut() {
+            let node = SidebarNode::Tab { tab_id };
+            match folder_id {
+                Some(fid) => space.add_node_to_folder(fid, node),
+                None => space.pinned.push(node),
+            }
+        }
+    }
+
+    /// Unpins a Pinned tab back to Today in the active Space.
+    pub fn unpin_tab(&mut self, tab_id: TabId) {
+        if let Some(tab) = self.tabs.get_mut(&tab_id) {
+            tab.pinned_url = None;
+        } else {
+            return;
+        }
+        let mut target_space = None;
+        for space in &mut self.spaces {
+            if remove_tab_from_nodes(&mut space.pinned, tab_id) {
+                target_space = Some(space.id);
+            }
+        }
+        let sid = target_space.unwrap_or(self.active_space_id);
+        if let Some(space) = self.spaces.iter_mut().find(|s| s.id == sid)
+            && !space.today.contains(&tab_id)
+        {
+            space.today.insert(0, tab_id);
+        }
+    }
+
+    /// Promotes a tab to the top-of-sidebar Favorites grid for the active Space's Profile.
+    pub fn promote_to_favorite(&mut self, tab_id: TabId) {
+        let profile_id = self.active_profile().id;
+        if let Some(tab) = self.tabs.get_mut(&tab_id) {
+            tab.profile_id = profile_id;
+            if tab.pinned_url.is_none() {
+                tab.pinned_url = Some(tab.url.clone());
+            }
+        } else {
+            return;
+        }
+        for space in &mut self.spaces {
+            space.today.retain(|&id| id != tab_id);
+            remove_tab_from_nodes(&mut space.pinned, tab_id);
+        }
+        if !self.favorites.iter().any(|f| f.tab_id == tab_id) {
+            self.favorites.push(Favorite { tab_id, profile_id });
+        }
+    }
+
+    /// Demotes a Favorite back into the active Space's Today list.
+    pub fn demote_favorite(&mut self, tab_id: TabId) {
+        self.favorites.retain(|f| f.tab_id != tab_id);
+        if let Some(tab) = self.tabs.get_mut(&tab_id) {
+            tab.pinned_url = None;
+        }
+        if let Some(space) = self.active_space_mut()
+            && !space.today.contains(&tab_id)
+        {
+            space.today.insert(0, tab_id);
+        }
+    }
+
+    /// Resets a drifted Pinned/Favorite tab back to its saved `pinned_url`, returning it.
+    pub fn reset_pinned_tab_to_origin(&mut self, tab_id: TabId) -> Option<String> {
+        let tab = self.tabs.get_mut(&tab_id)?;
+        let origin = match tab
+            .pinned_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+        {
+            Some(u) => u.to_owned(),
+            None => {
+                let fallback = tab.url.clone();
+                tab.pinned_url = Some(fallback.clone());
+                fallback
+            }
+        };
+        tab.url = origin.clone();
+        tab.is_loading = true;
+        Some(origin)
+    }
+
+    pub fn create_folder(
+        &mut self,
+        space_id: SpaceId,
+        name: String,
+        parent_folder: Option<FolderId>,
+    ) -> FolderId {
+        let id = FolderId::new();
+        let folder = SidebarNode::Folder {
+            id,
+            name,
+            icon: "📁".to_owned(),
+            collapsed: false,
+            children: Vec::new(),
+        };
+        if let Some(space) = self.spaces.iter_mut().find(|s| s.id == space_id) {
+            match parent_folder {
+                Some(pf) => space.add_node_to_folder(pf, folder),
+                None => space.pinned.push(folder),
+            }
+        }
+        id
+    }
+
+    pub fn toggle_folder(&mut self, space_id: SpaceId, folder_id: FolderId) {
+        if let Some(space) = self.spaces.iter_mut().find(|s| s.id == space_id) {
+            space.toggle_folder(folder_id);
+        }
+    }
+
+    /// Renames a pinned folder (at any depth); rejects blank names.
+    pub fn rename_folder(&mut self, space_id: SpaceId, folder_id: FolderId, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() {
+            return false;
+        }
+        self.spaces
+            .iter_mut()
+            .find(|s| s.id == space_id)
+            .is_some_and(|space| rename_folder_in(&mut space.pinned, folder_id, name))
+    }
+
+    /// Sets a tab's custom title override; a blank title clears it.
+    pub fn set_tab_custom_title(&mut self, tab_id: TabId, title: &str) {
+        if let Some(tab) = self.tabs.get_mut(&tab_id) {
+            let title = title.trim();
+            tab.custom_title = (!title.is_empty()).then(|| title.to_owned());
+        }
+    }
+
+    /// Opens a new Today tab with the same URL right after `tab_id` in its owning Space.
+    pub fn duplicate_tab(&mut self, tab_id: TabId) -> Option<TabId> {
+        let tab = self.tabs.get(&tab_id)?;
+        let (url, title) = (tab.url.clone(), tab.title.clone());
+        let space_id = self
+            .spaces
+            .iter()
+            .find(|s| s.today.contains(&tab_id) || s.contains_pinned_tab(tab_id))
+            .map_or(self.active_space_id, |s| s.id);
+        let new_id = self.open_tab(space_id, url, title, true);
+        if let Some(space) = self.spaces.iter_mut().find(|s| s.id == space_id)
+            && space.today.contains(&tab_id)
+        {
+            space.today.retain(|&id| id != new_id);
+            let pos = space.today.iter().position(|&id| id == tab_id).unwrap_or(0);
+            space.today.insert(pos + 1, new_id);
+        }
+        self.activate_tab(new_id);
+        Some(new_id)
+    }
+
+    /// Today tabs in `tab_id`'s Space that "Close Other Tabs" (`below == false`) or
+    /// "Close Tabs Below" (`below == true`) would close. Pinned tabs and Favorites are never included;
+    /// for a pinned tab, every Today tab counts as "below".
+    pub fn today_tabs_to_close(&self, tab_id: TabId, below: bool) -> Vec<TabId> {
+        let Some(space) = self
+            .spaces
+            .iter()
+            .find(|s| s.today.contains(&tab_id) || s.contains_pinned_tab(tab_id))
+            .or_else(|| self.active_space())
+        else {
+            return Vec::new();
+        };
+        let start = match space.today.iter().position(|&id| id == tab_id) {
+            Some(pos) if below => pos + 1,
+            _ => 0,
+        };
+        space.today[start..]
+            .iter()
+            .copied()
+            .filter(|&id| id != tab_id && !self.is_persistent(id))
+            .collect()
+    }
+
+    /// Deletes a pinned folder while lifting its children into the parent node list.
+    pub fn delete_folder(&mut self, space_id: SpaceId, folder_id: FolderId) {
+        if let Some(space) = self.spaces.iter_mut().find(|s| s.id == space_id) {
+            remove_folder_lifting_children(&mut space.pinned, folder_id);
+        }
+        self.live_folders.retain(|f| f.folder_id != folder_id);
+    }
+
+    /// Moves a Favorite directly into the active Space's Pinned section.
+    pub fn move_favorite_to_pinned(&mut self, tab_id: TabId) {
+        self.pin_tab(tab_id, None);
+    }
+
+    /// Promotes or reorders a tab in Favorites for the active Space's Profile, optionally before `before_tab`.
+    pub fn promote_to_favorite_at(&mut self, tab_id: TabId, before_tab: Option<TabId>) {
+        if before_tab == Some(tab_id) || !self.tabs.contains_key(&tab_id) {
+            return;
+        }
+        let profile_id = self.active_profile().id;
+        if let Some(tab) = self.tabs.get_mut(&tab_id) {
+            tab.profile_id = profile_id;
+            if tab.pinned_url.is_none() {
+                tab.pinned_url = Some(tab.url.clone());
+            }
+        }
+        self.favorites.retain(|f| f.tab_id != tab_id);
+        for space in &mut self.spaces {
+            space.today.retain(|&id| id != tab_id);
+            remove_tab_from_nodes(&mut space.pinned, tab_id);
+        }
+        let fav = Favorite { tab_id, profile_id };
+        if let Some(target) = before_tab
+            && let Some(pos) = self.favorites.iter().position(|f| f.tab_id == target)
+        {
+            self.favorites.insert(pos, fav);
+        } else {
+            self.favorites.push(fav);
+        }
+    }
+
+    /// Moves or reorders a tab into the active Space's Pinned section (optionally in a folder or before `before_tab`).
+    pub fn move_tab_to_pinned(
+        &mut self,
+        tab_id: TabId,
+        folder_id: Option<FolderId>,
+        before_tab: Option<TabId>,
+    ) {
+        if before_tab == Some(tab_id) || !self.tabs.contains_key(&tab_id) {
+            return;
+        }
+        if let Some(tab) = self.tabs.get_mut(&tab_id)
+            && tab.pinned_url.is_none()
+        {
+            tab.pinned_url = Some(tab.url.clone());
+        }
+        self.favorites.retain(|f| f.tab_id != tab_id);
+        for space in &mut self.spaces {
+            space.today.retain(|&id| id != tab_id);
+            remove_tab_from_nodes(&mut space.pinned, tab_id);
+        }
+        if let Some(space) = self.active_space_mut() {
+            let node = SidebarNode::Tab { tab_id };
+            if let Some(target) = before_tab {
+                if let Some(pending) = insert_node_before_tab(&mut space.pinned, target, node) {
+                    match folder_id {
+                        Some(fid) => space.add_node_to_folder(fid, pending),
+                        None => space.pinned.push(pending),
+                    }
+                }
+            } else {
+                match folder_id {
+                    Some(fid) => space.add_node_to_folder(fid, node),
+                    None => space.pinned.push(node),
+                }
+            }
+        }
+    }
+
+    /// Moves or reorders a tab into the active Space's Today section, optionally before `before_tab`.
+    pub fn move_tab_to_today(&mut self, tab_id: TabId, before_tab: Option<TabId>) {
+        if before_tab == Some(tab_id) || !self.tabs.contains_key(&tab_id) {
+            return;
+        }
+        if let Some(tab) = self.tabs.get_mut(&tab_id) {
+            tab.pinned_url = None;
+        }
+        self.favorites.retain(|f| f.tab_id != tab_id);
+        for space in &mut self.spaces {
+            remove_tab_from_nodes(&mut space.pinned, tab_id);
+            space.today.retain(|&id| id != tab_id);
+        }
+        if let Some(space) = self.active_space_mut() {
+            if let Some(target) = before_tab
+                && let Some(pos) = space.today.iter().position(|&id| id == target)
+            {
+                space.today.insert(pos, tab_id);
+            } else {
+                space.today.push(tab_id);
+            }
+        }
+    }
+
+    /// Unpins/demotes a tab if needed and closes/archives it completely.
+    pub fn close_and_unpin_tab(&mut self, tab_id: TabId) -> CloseTabOutcome {
+        self.favorites.retain(|f| f.tab_id != tab_id);
+        if let Some(tab) = self.tabs.get_mut(&tab_id) {
+            tab.pinned_url = None;
+        }
+        for space in &mut self.spaces {
+            remove_tab_from_nodes(&mut space.pinned, tab_id);
+        }
+        self.close_tab(tab_id)
+    }
+
+    pub fn is_top_bar_item_visible(&self, item: TopBarItem) -> bool {
+        !self.hidden_top_bar_items.contains(&item)
+    }
+
+    pub fn set_top_bar_item_visible(&mut self, item: TopBarItem, visible: bool) {
+        if visible {
+            self.hidden_top_bar_items.retain(|&x| x != item);
+        } else if !self.hidden_top_bar_items.contains(&item) {
+            self.hidden_top_bar_items.push(item);
+        }
+    }
+
+    pub fn reset_top_bar_items(&mut self) {
+        self.hidden_top_bar_items.clear();
+    }
+
+    /// Clears all Today tabs in `space_id` (except tabs currently pinned/favorited), returning their IDs.
+    pub fn clear_today_tabs(&mut self, space_id: SpaceId) -> Vec<TabId> {
+        let Some(space) = self.spaces.iter_mut().find(|s| s.id == space_id) else {
+            return Vec::new();
+        };
+        let to_clear = std::mem::take(&mut space.today);
+        if let Some(active) = space.active_tab
+            && to_clear.contains(&active)
+        {
+            space.active_tab = None;
+        }
+        if let Some(split) = &mut space.split {
+            for id in &to_clear {
+                split.remove_pane(*id);
+            }
+            if split.panes.len() < 2 {
+                space.split = None;
+            }
+        }
+
+        let now = Utc::now();
+        for &tab_id in &to_clear {
+            if let Some(tab) = self.tabs.remove(&tab_id) {
+                self.archived.push(ArchivedTab {
+                    id: Uuid::new_v4(),
+                    space_id,
+                    profile_id: tab.profile_id,
+                    url: tab.url,
+                    title: tab.title,
+                    archived_at: now,
+                });
+            }
+        }
+        if let Some(fallback) = self.pick_fallback_tab(space_id, None)
+            && let Some(space) = self.spaces.iter_mut().find(|s| s.id == space_id)
+            && space.active_tab.is_none()
+        {
+            space.active_tab = Some(fallback);
+        }
+        to_clear
+    }
+
+    /// Archives inactive Today tabs older than their Profile's `auto_archive_hours`.
+    pub fn sweep_auto_archive(&mut self, now: DateTime<Utc>) -> Vec<TabId> {
+        let mut archived_ids = Vec::new();
+        let active_vis: HashSet<TabId> = self.visible_tab_ids().into_iter().collect();
+        let profile_hours: HashMap<ProfileId, u32> = self
+            .profiles
+            .iter()
+            .map(|p| (p.id, p.auto_archive_hours))
+            .collect();
+
+        for space in &mut self.spaces {
+            let hours = profile_hours.get(&space.profile_id).copied().unwrap_or(12);
+            if hours == 0 {
+                continue;
+            }
+            let cutoff = now - Duration::hours(hours as i64);
+            let mut keep = Vec::with_capacity(space.today.len());
+            for &tab_id in &space.today {
+                let should_archive = !active_vis.contains(&tab_id)
+                    && space.active_tab != Some(tab_id)
+                    && self
+                        .tabs
+                        .get(&tab_id)
+                        .is_some_and(|t| t.last_active_at < cutoff && !t.is_playing_audio);
+                if should_archive {
+                    archived_ids.push((space.id, tab_id));
+                } else {
+                    keep.push(tab_id);
+                }
+            }
+            space.today = keep;
+        }
+
+        let mut removed = Vec::with_capacity(archived_ids.len());
+        for (space_id, tab_id) in archived_ids {
+            if let Some(tab) = self.tabs.remove(&tab_id) {
+                self.archived.push(ArchivedTab {
+                    id: Uuid::new_v4(),
+                    space_id,
+                    profile_id: tab.profile_id,
+                    url: tab.url,
+                    title: tab.title,
+                    archived_at: now,
+                });
+                removed.push(tab_id);
+            }
+        }
+        removed
+    }
+
+    /// Returns non-visible, non-audio-playing tabs inactive for at least `idle_mins` minutes
+    /// so their renderer views can be hibernated to save RAM/CPU while keeping sidebar metadata.
+    pub fn idle_sleep_candidates(&self, now: DateTime<Utc>, idle_mins: i64) -> Vec<TabId> {
+        if idle_mins <= 0 {
+            return Vec::new();
+        }
+        let cutoff = now - Duration::minutes(idle_mins);
+        let visible: HashSet<TabId> = self.visible_tab_ids().into_iter().collect();
+        self.tabs
+            .values()
+            .filter(|t| {
+                !visible.contains(&t.id)
+                    && !t.is_playing_audio
+                    && t.last_active_at < cutoff
+                    && !crate::url_util::is_internal_page_url(&t.url)
+            })
+            .map(|t| t.id)
+            .collect()
+    }
+
+    /// Returns the least-recently-used non-visible, non-audio tabs to suspend so total live
+    /// renderer views stay at or below `max_live`.
+    pub fn lru_evict_candidates(&self, live_tabs: &[TabId], max_live: usize) -> Vec<TabId> {
+        if live_tabs.len() <= max_live {
+            return Vec::new();
+        }
+        let excess = live_tabs.len() - max_live;
+        let visible: HashSet<TabId> = self.visible_tab_ids().into_iter().collect();
+        let mut candidates: Vec<(DateTime<Utc>, TabId)> = live_tabs
+            .iter()
+            .filter_map(|&tid| {
+                let t = self.tabs.get(&tid)?;
+                if visible.contains(&tid)
+                    || t.is_playing_audio
+                    || crate::url_util::is_internal_page_url(&t.url)
+                {
+                    return None;
+                }
+                Some((t.last_active_at, tid))
+            })
+            .collect();
+        candidates.sort_by_key(|(ts, _)| *ts);
+        candidates
+            .into_iter()
+            .take(excess)
+            .map(|(_, tid)| tid)
+            .collect()
+    }
+
+    /// Toggles Split View with `other_tab_id`, or creates a new blank/search pane if `None`.
+    pub fn toggle_split_with_tab(&mut self, other_tab_id: Option<TabId>) -> Option<TabId> {
+        let active_id = self.active_tab_id();
+        let space = self.active_space_mut()?;
+
+        // If no target specified and already in split, exit split cleanly.
+        if other_tab_id.is_none() && space.split.is_some() {
+            if let Some(split) = space.split.take()
+                && let Some(&focused) = split.panes.get(split.focused_pane)
+            {
+                space.active_tab = Some(focused);
+            }
+            return None;
+        }
+
+        let second_id = match other_tab_id {
+            Some(id) => id,
+            None => {
+                let url = "https://duckduckgo.com".to_owned();
+                let tid = self.open_tab(self.active_space_id, url, "New Split Pane".to_owned(), false);
+                tid
+            }
+        };
+
+        let space = self.active_space_mut()?;
+        if let Some(split) = &mut space.split {
+            if split.contains(second_id) {
+                if !split.remove_pane(second_id) {
+                    let rem = split.panes.first().copied();
+                    space.split = None;
+                    if let Some(r) = rem {
+                        space.active_tab = Some(r);
+                    }
+                }
+            } else {
+                split.add_pane(second_id);
+            }
+        } else if let Some(first) = active_id.or(space.active_tab) {
+            if first != second_id {
+                space.split = Some(SplitLayout::new(first, second_id));
+                space.active_tab = Some(second_id);
+            }
+        } else {
+            space.active_tab = Some(second_id);
+        }
+        Some(second_id)
+    }
+
+    pub fn focus_split_pane(&mut self, pane_idx: usize) {
+        if let Some(space) = self.active_space_mut()
+            && let Some(split) = &mut space.split
+            && pane_idx < split.panes.len()
+        {
+            split.focused_pane = pane_idx;
+            space.active_tab = Some(split.panes[pane_idx]);
+        }
+    }
+
+    pub fn close_split_pane(&mut self, tab_id: TabId) {
+        if let Some(space) = self.active_space_mut()
+            && let Some(split) = &mut space.split
+        {
+            if !split.remove_pane(tab_id) {
+                let rem = split.panes.first().copied();
+                space.split = None;
+                if let Some(r) = rem {
+                    space.active_tab = Some(r);
+                }
+            }
+        }
+    }
+
+    pub fn swap_split_panes(&mut self) {
+        if let Some(space) = self.active_space_mut()
+            && let Some(split) = &mut space.split
+            && split.panes.len() >= 2
+        {
+            let a = split.focused_pane.min(split.panes.len() - 1);
+            let b = (a + 1) % split.panes.len();
+            split.swap_panes(a, b);
+        }
+    }
+
+    pub fn switch_space(&mut self, space_id: SpaceId) {
+        if self.spaces.iter().any(|s| s.id == space_id) {
+            self.active_space_id = space_id;
+        }
+    }
+
+    pub fn cycle_space(&mut self, delta: isize) {
+        if self.spaces.is_empty() {
+            return;
+        }
+        let cur = self
+            .spaces
+            .iter()
+            .position(|s| s.id == self.active_space_id)
+            .unwrap_or(0) as isize;
+        let len = self.spaces.len() as isize;
+        let next = (cur + delta).rem_euclid(len) as usize;
+        self.active_space_id = self.spaces[next].id;
+    }
+
+    pub fn create_space(
+        &mut self,
+        name: String,
+        icon: String,
+        profile_id: ProfileId,
+        theme: SpaceTheme,
+    ) -> SpaceId {
+        let space = Space {
+            id: SpaceId::new(),
+            name,
+            icon,
+            profile_id,
+            theme,
+            pinned: Vec::new(),
+            today: Vec::new(),
+            active_tab: None,
+            split: None,
+        };
+        let id = space.id;
+        self.spaces.push(space);
+        self.active_space_id = id;
+        id
+    }
+
+    /// Deletes `space_id` if another Space remains, cleaning unreferenced tabs and dangling references.
+    pub fn delete_space(&mut self, space_id: SpaceId) -> DeleteSpaceOutcome {
+        if self.spaces.len() <= 1 {
+            return DeleteSpaceOutcome::CannotDeleteLastSpace;
+        }
+        let Some(idx) = self.spaces.iter().position(|s| s.id == space_id) else {
+            return DeleteSpaceOutcome::NotFound;
+        };
+
+        let removed_space = self.spaces.remove(idx);
+        let name = removed_space.name.clone();
+
+        // Collect candidates only from Today and Pinned (never active_tab/split because Favorites can appear there).
+        let mut raw_candidates = removed_space.today.clone();
+        removed_space.collect_pinned_tab_ids(&mut raw_candidates);
+        let mut seen = HashSet::with_capacity(raw_candidates.len());
+        let mut candidates = Vec::with_capacity(raw_candidates.len());
+        for tid in raw_candidates {
+            if seen.insert(tid) {
+                candidates.push(tid);
+            }
+        }
+
+        let mut still_referenced = HashSet::new();
+        let mut pinned_buf = Vec::new();
+        for space in &self.spaces {
+            still_referenced.extend(space.today.iter().copied());
+            pinned_buf.clear();
+            space.collect_pinned_tab_ids(&mut pinned_buf);
+            still_referenced.extend(pinned_buf.iter().copied());
+        }
+
+        let mut removed_tabs = Vec::new();
+        for tid in candidates {
+            if !self.is_favorite(tid)
+                && !still_referenced.contains(&tid)
+                && self.tabs.remove(&tid).is_some()
+            {
+                removed_tabs.push(tid);
+            }
+        }
+
+        if !removed_tabs.is_empty() {
+            let removed_set: HashSet<TabId> = removed_tabs.iter().copied().collect();
+            for s in 0..self.spaces.len() {
+                if let Some(mut split) = self.spaces[s].split.take() {
+                    let to_remove: Vec<TabId> = split
+                        .panes
+                        .iter()
+                        .copied()
+                        .filter(|tid| removed_set.contains(tid))
+                        .collect();
+                    for tid in to_remove {
+                        split.remove_pane(tid);
+                    }
+                    if split.panes.len() < 2 {
+                        let surviving = split
+                            .panes
+                            .first()
+                            .copied()
+                            .filter(|t| !removed_set.contains(t) && self.tabs.contains_key(t));
+                        let active_was_removed = self.spaces[s]
+                            .active_tab
+                            .is_some_and(|t| removed_set.contains(&t));
+                        if active_was_removed || self.spaces[s].active_tab.is_none() {
+                            if let Some(rem) = surviving {
+                                self.spaces[s].active_tab = Some(rem);
+                            }
+                        }
+                    } else {
+                        self.spaces[s].split = Some(split);
+                    }
+                }
+                if self.spaces[s]
+                    .active_tab
+                    .is_some_and(|t| removed_set.contains(&t))
+                {
+                    let sid = self.spaces[s].id;
+                    let fallback = self.pick_fallback_tab(sid, None);
+                    self.spaces[s].active_tab = fallback;
+                }
+            }
+        }
+
+        let active_space_changed = if self.active_space_id == space_id
+            || !self.spaces.iter().any(|s| s.id == self.active_space_id)
+        {
+            self.active_space_id = self.spaces[idx.saturating_sub(1)].id;
+            true
+        } else {
+            false
+        };
+
+        DeleteSpaceOutcome::Deleted {
+            name,
+            removed_tabs,
+            active_space_changed,
+        }
+    }
+
+    pub fn create_profile(&mut self, name: String, incognito: bool) -> ProfileId {
+        let sanitized: String = name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        let webview_profile = if sanitized.is_empty() {
+            format!("Profile_{}", self.profiles.len() + 1)
+        } else {
+            format!("{sanitized}_{}", self.profiles.len() + 1)
+        };
+        let profile = Profile {
+            id: ProfileId::new(),
+            name,
+            webview_profile,
+            incognito,
+            search_engine: SearchEngine::Google,
+            adblock_enabled: true,
+            auto_archive_hours: 12,
+        };
+        let id = profile.id;
+        self.profiles.push(profile);
+        id
+    }
+
+    pub fn record_history(&mut self, url: &str, title: &str) {
+        if url.is_empty() || url.starts_with("about:") {
+            return;
+        }
+        if self.active_profile().incognito {
+            return;
+        }
+        let now = Utc::now();
+        if let Some(last) = self.history.last_mut()
+            && last.url == url
+        {
+            if !title.trim().is_empty() {
+                last.title = title.to_owned();
+            }
+            last.visited_at = now;
+            last.visit_count += 1;
+            return;
+        }
+        self.history.push(HistoryEntry {
+            url: url.to_owned(),
+            title: title.to_owned(),
+            visited_at: now,
+            visit_count: 1,
+        });
+        if self.history.len() > 5000 {
+            let excess = self.history.len() - 5000;
+            self.history.drain(0..excess);
+        }
+    }
+
+    /// Merges imported browser history entries, deduplicating by URL and capping at 5000 items.
+    pub fn merge_imported_history(&mut self, incoming: Vec<HistoryEntry>) -> (usize, usize) {
+        let mut by_url: HashMap<String, usize> = HashMap::new();
+        for (idx, existing) in self.history.iter().enumerate() {
+            by_url.insert(existing.url.clone(), idx);
+        }
+
+        let mut added = 0_usize;
+        let mut updated = 0_usize;
+
+        for mut entry in incoming {
+            let trimmed = entry.url.trim();
+            if trimmed.is_empty()
+                || (!trimmed.starts_with("http://") && !trimmed.starts_with("https://"))
+            {
+                continue;
+            }
+            if trimmed.len() != entry.url.len() {
+                entry.url = trimmed.to_owned();
+            }
+
+            if let Some(&idx) = by_url.get(&entry.url) {
+                let cur = &mut self.history[idx];
+                let mut changed = false;
+                if cur.title.trim().is_empty() && !entry.title.trim().is_empty() {
+                    cur.title = entry.title;
+                    changed = true;
+                }
+                if entry.visited_at > cur.visited_at {
+                    cur.visited_at = entry.visited_at;
+                    changed = true;
+                }
+                if entry.visit_count > cur.visit_count {
+                    cur.visit_count = entry.visit_count;
+                    changed = true;
+                }
+                if changed {
+                    updated += 1;
+                }
+            } else {
+                let next_idx = self.history.len();
+                by_url.insert(entry.url.clone(), next_idx);
+                self.history.push(entry);
+                added += 1;
+            }
+        }
+
+        self.history.sort_by_key(|e| e.visited_at);
+        if self.history.len() > 5000 {
+            let excess = self.history.len() - 5000;
+            self.history.drain(0..excess);
+        }
+        (added, updated)
+    }
+
+    /// Removes all history entries matching `url`.
+    pub fn delete_history_url(&mut self, url: &str) -> bool {
+        let before = self.history.len();
+        self.history.retain(|e| e.url != url);
+        self.history.len() < before
+    }
+
+    pub fn boost_for_host(&self, host: &str) -> Option<&Boost> {
+        let norm = host.trim().to_ascii_lowercase();
+        let stripped = norm.strip_prefix("www.").unwrap_or(&norm);
+        self.boosts.iter().find(|b| {
+            let bh = b.host.trim().to_ascii_lowercase();
+            bh == norm || bh == stripped
+        })
+    }
+
+    pub fn upsert_boost_for_host(
+        &mut self,
+        host: &str,
+        enabled: bool,
+        css: String,
+        js: String,
+        tint: BoostTint,
+    ) {
+        let Some(clean_host) = boost_host_key(host) else {
+            return;
+        };
+        if let Some(existing) = self.boosts.iter_mut().find(|b| b.host == clean_host) {
+            existing.enabled = enabled;
+            existing.css = css;
+            existing.js = js;
+            existing.tint = tint;
+        } else {
+            self.boosts.push(Boost {
+                id: BoostId::new(),
+                host: clean_host,
+                enabled,
+                css,
+                js,
+                zapped_selectors: Vec::new(),
+                tint,
+                visual: BoostVisual::default(),
+            });
+        }
+    }
+
+    pub fn add_zapped_selector(&mut self, host: &str, selector: String) {
+        let Some(clean_host) = boost_host_key(host) else {
+            return;
+        };
+        if let Some(existing) = self.boosts.iter_mut().find(|b| b.host == clean_host) {
+            existing.enabled = true;
+            if !existing.zapped_selectors.contains(&selector) {
+                existing.zapped_selectors.push(selector);
+            }
+        } else {
+            self.boosts.push(Boost {
+                id: BoostId::new(),
+                host: clean_host,
+                enabled: true,
+                css: String::new(),
+                js: String::new(),
+                zapped_selectors: vec![selector],
+                tint: BoostTint::None,
+                visual: BoostVisual::default(),
+            });
+        }
+    }
+
+    /// Sets Boost Studio visual overrides for `host`, creating an enabled Boost if needed.
+    pub fn set_boost_visual(&mut self, host: &str, visual: BoostVisual) {
+        let Some(clean_host) = boost_host_key(host) else {
+            return;
+        };
+        if let Some(existing) = self.boosts.iter_mut().find(|b| b.host == clean_host) {
+            existing.visual = visual;
+        } else {
+            self.boosts.push(Boost {
+                id: BoostId::new(),
+                host: clean_host,
+                enabled: true,
+                css: String::new(),
+                js: String::new(),
+                zapped_selectors: Vec::new(),
+                tint: BoostTint::None,
+                visual,
+            });
+        }
+    }
+
+    pub fn remove_zapped_selector(&mut self, host: &str, selector: &str) {
+        let norm = host.trim().to_ascii_lowercase();
+        let clean_host = norm.strip_prefix("www.").unwrap_or(&norm);
+        if let Some(existing) = self.boosts.iter_mut().find(|b| b.host == clean_host) {
+            existing.zapped_selectors.retain(|s| s != selector);
+        }
+    }
+
+    pub fn userscripts_for_host(&self, host: &str) -> Vec<&Userscript> {
+        self.userscripts
+            .iter()
+            .filter(|u| u.enabled && host_matches_pattern(host, &u.host_pattern))
+            .collect()
+    }
+
+    /// Fingerprint of everything `rebuild_adblock_engine_with_debug` reads, so callers can skip
+    /// a rebuild (re-reading and re-parsing every filter list) when nothing relevant changed.
+    pub fn adblock_source_key(&self) -> u64 {
+        self.adblock_source_key_with_debug(false)
+    }
+
+    pub fn adblock_source_key_with_debug(&self, debug_rules: bool) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        debug_rules.hash(&mut h);
+        self.active_profile().adblock_enabled.hash(&mut h);
+        self.adblock_rules.hash(&mut h);
+        self.adblock_allowlist.hash(&mut h);
+        self.adblock_extra.block_popups.hash(&mut h);
+        self.adblock_extra.cosmetic_filtering.hash(&mut h);
+        for s in &self.filter_subscriptions {
+            (&s.url, s.enabled, s.last_updated.map(|t| t.timestamp_millis())).hash(&mut h);
+        }
+        h.finish()
+    }
+
+    pub fn rebuild_adblock_engine(&self) -> AdblockEngine {
+        self.rebuild_adblock_engine_with_debug(false)
+    }
+
+    pub fn rebuild_adblock_engine_with_debug(&self, debug_rules: bool) -> AdblockEngine {
+        let key = self.adblock_source_key_with_debug(debug_rules);
+        let enabled = self.active_profile().adblock_enabled;
+        let lists: Vec<String> = if enabled {
+            self.filter_subscriptions
+                .iter()
+                .filter(|s| s.enabled)
+                .filter_map(|s| s.load_cached())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut engine = AdblockEngine::with_lists_debug(
+            enabled,
+            &self.adblock_rules,
+            &self.adblock_allowlist,
+            &lists,
+            debug_rules,
+        )
+        .with_source_key(key);
+        engine.set_options(
+            self.adblock_extra.block_popups,
+            self.adblock_extra.cosmetic_filtering,
+        );
+        engine
+    }
+
+    /// Returns any background tab currently playing audio (for the Mini Media Player).
+    pub fn background_playing_tab(&self) -> Option<&Tab> {
+        let visible: HashSet<TabId> = self.visible_tab_ids().into_iter().collect();
+        self.tabs
+            .values()
+            .find(|t| t.is_playing_audio && !visible.contains(&t.id))
+    }
+
+    /// Returns the currently playing media tab (preferring the active/visible tab, then background tabs).
+    pub fn active_or_background_playing_tab(&self) -> Option<&Tab> {
+        for tid in self.visible_tab_ids() {
+            if let Some(t) = self.tabs.get(&tid)
+                && t.is_playing_audio
+            {
+                return Some(t);
+            }
+        }
+        self.background_playing_tab()
+    }
+
+    /// Returns all persisted extensions belonging to `profile_id`.
+    pub fn extensions_for_profile(&self, profile_id: ProfileId) -> Vec<&InstalledExtension> {
+        self.extensions
+            .iter()
+            .filter(|e| e.profile_id == profile_id)
+            .collect()
+    }
+
+    /// Inserts or updates an extension keyed by `(profile_id, runtime_id)`.
+    pub fn upsert_extension(&mut self, ext: InstalledExtension) {
+        if let Some(existing) = self
+            .extensions
+            .iter_mut()
+            .find(|e| e.profile_id == ext.profile_id && e.runtime_id == ext.runtime_id)
+        {
+            *existing = ext;
+        } else {
+            self.extensions.push(ext);
+        }
+    }
+
+    /// Updates the enabled state of `(profile_id, runtime_id)`, returning `true` if found.
+    pub fn set_extension_enabled(
+        &mut self,
+        profile_id: ProfileId,
+        runtime_id: &str,
+        enabled: bool,
+    ) -> bool {
+        if let Some(ext) = self
+            .extensions
+            .iter_mut()
+            .find(|e| e.profile_id == profile_id && e.runtime_id == runtime_id)
+        {
+            ext.enabled = enabled;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Updates the toolbar-pin state of `(profile_id, runtime_id)`, returning `true` if found.
+    pub fn set_extension_pinned(
+        &mut self,
+        profile_id: ProfileId,
+        runtime_id: &str,
+        pinned: bool,
+    ) -> bool {
+        if let Some(ext) = self
+            .extensions
+            .iter_mut()
+            .find(|e| e.profile_id == profile_id && e.runtime_id == runtime_id)
+        {
+            ext.pinned_to_toolbar = pinned;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Removes `(profile_id, runtime_id)` from persisted extensions and returns it if found.
+    pub fn remove_extension(
+        &mut self,
+        profile_id: ProfileId,
+        runtime_id: &str,
+    ) -> Option<InstalledExtension> {
+        let idx = self
+            .extensions
+            .iter()
+            .position(|e| e.profile_id == profile_id && e.runtime_id == runtime_id)?;
+        Some(self.extensions.remove(idx))
+    }
+
+    /// Matches `url` against enabled Air Traffic Control rules whose target Space still exists.
+    pub fn match_air_traffic_space(&self, url: &str) -> Option<SpaceId> {
+        let url_trimmed = url.trim();
+        if url_trimmed.is_empty() || crate::url_util::is_internal_page_url(url_trimmed) {
+            return None;
+        }
+        let url_lower = url_trimmed.to_ascii_lowercase();
+        let parsed = url::Url::parse(url_trimmed).ok().or_else(|| {
+            if !url_lower.contains("://")
+                && !url_lower.starts_with("about:")
+                && !url_lower.starts_with("arona:")
+            {
+                url::Url::parse(&format!("https://{url_trimmed}")).ok()
+            } else {
+                None
+            }
+        });
+        let host_lower = parsed
+            .as_ref()
+            .and_then(|u| u.host_str())
+            .map(|h| h.to_ascii_lowercase());
+        let path_lower = parsed
+            .as_ref()
+            .map(|u| u.path().to_ascii_lowercase())
+            .unwrap_or_default();
+
+        for rule in &self.air_traffic_rules {
+            if !rule.enabled || !self.spaces.iter().any(|s| s.id == rule.target_space_id) {
+                continue;
+            }
+            if air_traffic_pattern_matches(
+                &rule.pattern,
+                &url_lower,
+                host_lower.as_deref(),
+                &path_lower,
+            ) {
+                return Some(rule.target_space_id);
+            }
+        }
+        None
+    }
+
+    /// Returns the stored permission decision for `(host, kind)`, defaulting to `Ask`.
+    pub fn site_permission(&self, host: &str, kind: SitePermissionKind) -> PermissionDecision {
+        let key = host.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return PermissionDecision::Ask;
+        }
+        self.site_permissions
+            .get(&key)
+            .and_then(|m| m.get(&kind).copied())
+            .unwrap_or(PermissionDecision::Ask)
+    }
+
+    /// Updates `(host, kind)` permission decision, pruning `Ask` entries and empty host maps.
+    pub fn set_site_permission(
+        &mut self,
+        host: &str,
+        kind: SitePermissionKind,
+        decision: PermissionDecision,
+    ) {
+        let key = host.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        if decision == PermissionDecision::Ask {
+            if let Some(perms) = self.site_permissions.get_mut(&key) {
+                perms.remove(&kind);
+                if perms.is_empty() {
+                    self.site_permissions.remove(&key);
+                }
+            }
+        } else {
+            self.site_permissions
+                .entry(key)
+                .or_default()
+                .insert(kind, decision);
+        }
+    }
+
+    /// Moves `tab_id` cleanly from its current Space into `target_space_id`, preserving pinned/today status.
+    pub fn move_tab_to_space(&mut self, tab_id: TabId, target_space_id: SpaceId) -> bool {
+        let Some(target_profile_id) = self
+            .spaces
+            .iter()
+            .find(|s| s.id == target_space_id)
+            .map(|s| s.profile_id)
+        else {
+            return false;
+        };
+        if !self.tabs.contains_key(&tab_id) {
+            return false;
+        }
+        let Some(source_space_id) = self
+            .spaces
+            .iter()
+            .find(|s| s.today.contains(&tab_id) || s.contains_pinned_tab(tab_id))
+            .map(|s| s.id)
+        else {
+            return false;
+        };
+        if source_space_id == target_space_id {
+            return false;
+        }
+
+        let mut was_pinned = false;
+        let mut source_needs_fallback = false;
+        if let Some(source) = self.spaces.iter_mut().find(|s| s.id == source_space_id) {
+            was_pinned = remove_tab_from_nodes(&mut source.pinned, tab_id);
+            source.today.retain(|&id| id != tab_id);
+            if let Some(split) = &mut source.split
+                && split.contains(tab_id)
+            {
+                if !split.remove_pane(tab_id) {
+                    let remaining = split.panes.first().copied();
+                    source.split = None;
+                    if source.active_tab == Some(tab_id) {
+                        source.active_tab = remaining;
+                    }
+                } else if source.active_tab == Some(tab_id) {
+                    source.active_tab = split.panes.get(split.focused_pane).copied();
+                }
+            }
+            if source.active_tab == Some(tab_id) {
+                source.active_tab = None;
+                source_needs_fallback = true;
+            }
+        }
+        if source_needs_fallback {
+            let fallback = self.pick_fallback_tab(source_space_id, Some(tab_id));
+            if let Some(source) = self.spaces.iter_mut().find(|s| s.id == source_space_id) {
+                source.active_tab = fallback;
+            }
+        }
+
+        if let Some(tab) = self.tabs.get_mut(&tab_id) {
+            tab.profile_id = target_profile_id;
+            tab.last_active_at = Utc::now();
+            if was_pinned && tab.pinned_url.is_none() {
+                tab.pinned_url = Some(tab.url.clone());
+            }
+        }
+
+        if let Some(target) = self.spaces.iter_mut().find(|s| s.id == target_space_id) {
+            if was_pinned {
+                target.pinned.push(SidebarNode::Tab { tab_id });
+            } else if !target.today.contains(&tab_id) {
+                target.today.insert(0, tab_id);
+            }
+            target.active_tab = Some(tab_id);
+            if let Some(split) = &mut target.split {
+                if let Some(idx) = split.panes.iter().position(|&id| id == tab_id) {
+                    split.focused_pane = idx;
+                } else {
+                    target.split = None;
+                }
+            }
+        }
+        true
+    }
+
+    pub fn create_easel(&mut self, title: impl Into<String>) -> EaselId {
+        let id = Uuid::new_v4();
+        let raw_title = title.into();
+        let clean = if raw_title.trim().is_empty() {
+            "Untitled Easel".to_owned()
+        } else {
+            raw_title
+        };
+        self.easels.push(EaselBoard {
+            id,
+            title: clean,
+            cards: Vec::new(),
+            updated_at: Utc::now(),
+        });
+        id
+    }
+
+    pub fn delete_easel(&mut self, id: EaselId) -> bool {
+        let before = self.easels.len();
+        self.easels.retain(|e| e.id != id);
+        self.easels.len() < before
+    }
+
+    pub fn add_easel_card(&mut self, easel_id: EaselId, card: EaselCard) -> bool {
+        if let Some(easel) = self.easels.iter_mut().find(|e| e.id == easel_id) {
+            easel.cards.push(card);
+            easel.updated_at = Utc::now();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn delete_easel_card(&mut self, easel_id: EaselId, card_id: EaselCardId) -> bool {
+        if let Some(easel) = self.easels.iter_mut().find(|e| e.id == easel_id) {
+            let before = easel.cards.len();
+            easel.cards.retain(|c| c.id != card_id);
+            if easel.cards.len() < before {
+                easel.updated_at = Utc::now();
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn add_air_traffic_rule(
+        &mut self,
+        pattern: impl Into<String>,
+        target_space_id: SpaceId,
+    ) -> AirTrafficRuleId {
+        let id = Uuid::new_v4();
+        self.air_traffic_rules.push(AirTrafficRule {
+            id,
+            pattern: pattern.into().trim().to_owned(),
+            target_space_id,
+            enabled: true,
+        });
+        id
+    }
+
+    pub fn remove_air_traffic_rule(&mut self, id: AirTrafficRuleId) -> bool {
+        let before = self.air_traffic_rules.len();
+        self.air_traffic_rules.retain(|r| r.id != id);
+        self.air_traffic_rules.len() < before
+    }
+
+    pub fn toggle_air_traffic_rule(&mut self, id: AirTrafficRuleId) -> bool {
+        if let Some(rule) = self.air_traffic_rules.iter_mut().find(|r| r.id == id) {
+            rule.enabled = !rule.enabled;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn live_folder_for(&self, folder_id: FolderId) -> Option<&LiveFolderFeed> {
+        self.live_folders.iter().find(|f| f.folder_id == folder_id)
+    }
+
+    pub fn set_live_folder_feed(
+        &mut self,
+        folder_id: FolderId,
+        feed_url: impl Into<String>,
+        refresh_minutes: u32,
+    ) {
+        let clean_url = feed_url.into().trim().to_owned();
+        let refresh = refresh_minutes.max(1);
+        if let Some(existing) = self
+            .live_folders
+            .iter_mut()
+            .find(|f| f.folder_id == folder_id)
+        {
+            existing.feed_url = clean_url;
+            existing.refresh_minutes = refresh;
+            existing.last_error = None;
+        } else {
+            self.live_folders.push(LiveFolderFeed {
+                folder_id,
+                feed_url: clean_url,
+                refresh_minutes: refresh,
+                last_synced_at: None,
+                last_error: None,
+            });
+        }
+    }
+
+    pub fn remove_live_folder_feed(&mut self, folder_id: FolderId) -> bool {
+        let before = self.live_folders.len();
+        self.live_folders.retain(|f| f.folder_id != folder_id);
+        self.live_folders.len() < before
+    }
+
+    /// Pins an imported bookmark tree as a new collapsed folder in the active Space, keeping
+    /// subfolders and skipping non-http(s) links and empty folders. Returns links added.
+    pub fn import_bookmark_tree(&mut self, folder_name: &str, nodes: Vec<BookmarkNode>) -> usize {
+        fn convert(
+            nodes: Vec<BookmarkNode>,
+            profile_id: ProfileId,
+            tabs: &mut HashMap<TabId, Tab>,
+            count: &mut usize,
+        ) -> Vec<SidebarNode> {
+            nodes
+                .into_iter()
+                .filter_map(|node| match node {
+                    BookmarkNode::Link { title, url } => {
+                        let lower = url.to_ascii_lowercase();
+                        if !lower.starts_with("http://") && !lower.starts_with("https://") {
+                            return None;
+                        }
+                        let mut tab = Tab::new(profile_id, url.clone(), title);
+                        tab.pinned_url = Some(url);
+                        let tab_id = tab.id;
+                        tabs.insert(tab_id, tab);
+                        *count += 1;
+                        Some(SidebarNode::Tab { tab_id })
+                    }
+                    BookmarkNode::Folder { name, children } => {
+                        let children = convert(children, profile_id, tabs, count);
+                        (!children.is_empty()).then(|| SidebarNode::Folder {
+                            id: FolderId::new(),
+                            name,
+                            icon: "📁".to_owned(),
+                            collapsed: true,
+                            children,
+                        })
+                    }
+                })
+                .collect()
+        }
+
+        let Some(profile_id) = self.active_space().map(|s| s.profile_id) else {
+            return 0;
+        };
+        let mut count = 0;
+        let children = convert(nodes, profile_id, &mut self.tabs, &mut count);
+        if count > 0
+            && let Some(space) = self.active_space_mut()
+        {
+            space.pinned.push(SidebarNode::Folder {
+                id: FolderId::new(),
+                name: folder_name.to_owned(),
+                icon: "📁".to_owned(),
+                collapsed: true,
+                children,
+            });
+        }
+        count
+    }
+}
+
+/// Bookmark tree produced by browser bookmark importers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BookmarkNode {
+    Folder {
+        name: String,
+        children: Vec<BookmarkNode>,
+    },
+    Link {
+        title: String,
+        url: String,
+    },
+}
+
+fn air_traffic_pattern_matches(
+    pattern: &str,
+    url_lower: &str,
+    host_lower: Option<&str>,
+    path_lower: &str,
+) -> bool {
+    let pat = pattern.trim().to_ascii_lowercase();
+    if pat.is_empty() {
+        return false;
+    }
+
+    if pat.contains('*') {
+        if !pat.contains('/') && !pat.contains(':') {
+            if let Some(suffix) = pat.strip_prefix("*.")
+                && !suffix.contains('*')
+            {
+                return host_lower.is_some_and(|h| host_matches_domain(h, suffix));
+            }
+            return host_lower.is_some_and(|h| glob_match(&pat, h))
+                || glob_match(&pat, url_lower);
+        }
+        let after_scheme = url_lower
+            .split_once("://")
+            .map(|(_, rest)| rest)
+            .unwrap_or(url_lower);
+        return glob_match(&pat, url_lower) || glob_match(&pat, after_scheme);
+    }
+
+    if pat.contains("://") {
+        return url_lower.starts_with(&pat);
+    }
+
+    if let Some((p_host, p_path)) = pat.split_once('/') {
+        if p_host.is_empty() {
+            return path_lower.contains(&pat) || url_lower.contains(&pat);
+        }
+        let host_ok = host_lower.is_some_and(|h| host_matches_domain(h, p_host));
+        if !host_ok {
+            return false;
+        }
+        if p_path.is_empty() {
+            return true;
+        }
+        let prefix = format!("/{p_path}");
+        return path_lower.starts_with(&prefix);
+    }
+
+    if pat.contains(':') {
+        let after_scheme = url_lower
+            .split_once("://")
+            .map(|(_, rest)| rest)
+            .unwrap_or(url_lower);
+        return after_scheme == pat || after_scheme.starts_with(&format!("{pat}/"));
+    }
+
+    host_lower.is_some_and(|h| host_matches_domain(h, &pat))
+}
+
+fn host_matches_domain(host: &str, pattern_host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    let p = pattern_host.trim().to_ascii_lowercase();
+    if h.is_empty() || p.is_empty() {
+        return false;
+    }
+    let clean_h = h.strip_prefix("www.").unwrap_or(&h);
+    let clean_p = p.strip_prefix("www.").unwrap_or(&p);
+    if h == p || clean_h == clean_p || h.ends_with(&format!(".{clean_p}")) {
+        return true;
+    }
+    !p.contains('.') && h.split('.').any(|label| label == p)
+}
+
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0_usize, 0_usize);
+    let (mut star_pi, mut star_ti) = (None, 0_usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+impl BrowserData {
+    /// Returns a persistence snapshot with all unpinned (`today`) tabs removed across all Spaces,
+    /// keeping Favorites, Pinned tabs/folders, history, archive, and settings intact.
+    pub fn without_unpinned_tabs(&self) -> Self {
+        let mut out = self.clone();
+        let mut persistent_ids = std::collections::HashSet::new();
+        for fav in &out.favorites {
+            persistent_ids.insert(fav.tab_id);
+        }
+        for sp in &out.spaces {
+            let mut pinned_ids = Vec::new();
+            sp.collect_pinned_tab_ids(&mut pinned_ids);
+            persistent_ids.extend(pinned_ids);
+        }
+
+        let favs_by_profile: Vec<(ProfileId, TabId)> = out
+            .favorites
+            .iter()
+            .map(|f| (f.profile_id, f.tab_id))
+            .collect();
+
+        for sp in &mut out.spaces {
+            sp.today.clear();
+            if let Some(split) = &mut sp.split {
+                split.panes.retain(|tid| persistent_ids.contains(tid));
+                if split.panes.len() < 2 {
+                    sp.split = None;
+                } else {
+                    let n = split.panes.len();
+                    split.ratios = vec![1.0 / n as f32; n];
+                    if split.focused_pane >= n {
+                        split.focused_pane = 0;
+                    }
+                }
+            }
+            if sp
+                .active_tab
+                .is_some_and(|tid| !persistent_ids.contains(&tid))
+            {
+                let mut pinned_ids = Vec::new();
+                sp.collect_pinned_tab_ids(&mut pinned_ids);
+                sp.active_tab = pinned_ids.into_iter().next().or_else(|| {
+                    favs_by_profile
+                        .iter()
+                        .find(|(pid, _)| *pid == sp.profile_id)
+                        .map(|(_, tid)| *tid)
+                });
+            }
+        }
+
+        out.tabs.retain(|tid, _| persistent_ids.contains(tid));
+        out
+    }
+}
+
+
+/// Normalized Boost key for `host`, or `None` when there is no real site (empty, or UI
+/// placeholder text such as "No active site").
+fn boost_host_key(host: &str) -> Option<String> {
+    let norm = host.trim().to_ascii_lowercase();
+    let clean = norm.strip_prefix("www.").unwrap_or(&norm);
+    (!clean.is_empty() && !clean.contains(char::is_whitespace)).then(|| clean.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_menu_helpers_rename_duplicate_and_close_sets() {
+        let mut data = BrowserData::default_workspace();
+        let sid = data.active_space_id;
+        let c = data.open_tab(sid, "https://c.example".into(), "C".into(), false);
+        let b = data.open_tab(sid, "https://b.example".into(), "B".into(), false);
+        let a = data.open_tab(sid, "https://a.example".into(), "A".into(), false);
+        let today_before: Vec<TabId> = data.active_space().unwrap().today.clone();
+        assert_eq!(&today_before[..3], &[a, b, c]);
+
+        // Duplicate lands right after the original.
+        let dup = data.duplicate_tab(a).unwrap();
+        assert_eq!(&data.active_space().unwrap().today[..2], &[a, dup]);
+        assert_eq!(data.tabs[&dup].url, "https://a.example");
+
+        // Close sets never include the anchor or persistent tabs.
+        let below = data.today_tabs_to_close(dup, true);
+        assert!(below.starts_with(&[b, c]) && !below.contains(&dup) && !below.contains(&a));
+        let others = data.today_tabs_to_close(b, false);
+        assert!(others.contains(&a) && others.contains(&dup) && !others.contains(&b));
+        data.pin_tab(c, None);
+        assert!(!data.today_tabs_to_close(a, false).contains(&c));
+
+        // Custom title overrides display; blank clears it.
+        data.set_tab_custom_title(c, "  Mail  ");
+        assert_eq!(data.tabs[&c].display_title(), "Mail");
+        data.reset_pinned_tab_to_origin(c);
+        assert_eq!(data.tabs[&c].display_title(), "Mail");
+        data.set_tab_custom_title(c, " ");
+        assert_eq!(data.tabs[&c].custom_title, None);
+
+        // Nested folder rename; blank rejected.
+        let parent = data.create_folder(sid, "Work".into(), None);
+        let child = data.create_folder(sid, "Sub".into(), Some(parent));
+        assert!(data.rename_folder(sid, child, " Docs "));
+        assert!(!data.rename_folder(sid, child, "   "));
+        let flat = data.active_space().unwrap().flatten_pinned();
+        assert!(flat.iter().any(|f| matches!(f, FlatPinnedItem::Folder { id, name, depth: 1, .. } if *id == child && name == "Docs")));
+    }
+
+    #[test]
+    fn today_close_archives_and_reopens_but_persistent_survives() {
+        let mut data = BrowserData::default_workspace();
+        let fav_id = data.favorites[0].tab_id;
+        let today_id = data.open_tab_in_active_space("https://example.org".into(), "Example".into(), true);
+        assert_eq!(data.active_tab_id(), Some(today_id));
+
+        assert_eq!(data.close_tab(today_id), CloseTabOutcome::ArchivedToday(today_id));
+        assert!(!data.tabs.contains_key(&today_id));
+        assert_eq!(data.archived.len(), 1);
+
+        let reopened = data.reopen_last_archived().expect("reopened");
+        assert_ne!(reopened, today_id);
+        assert_eq!(data.tabs[&reopened].url, "https://example.org");
+
+        // Closing a favorite switches away without removing the favorite
+        data.activate_tab(fav_id);
+        assert_eq!(data.close_tab(fav_id), CloseTabOutcome::SwitchedAwayFromPersistent);
+        assert!(data.is_favorite(fav_id));
+    }
+
+    #[test]
+    fn without_unpinned_tabs_strips_today_and_preserves_pinned_and_favorites() {
+        let mut data = BrowserData::default_workspace();
+        let fav_id = data.favorites[0].tab_id;
+        let pinned_id = data.open_tab_in_active_space("https://pinned.example".into(), "Pinned".into(), false);
+        data.pin_tab(pinned_id, None);
+        let today_id = data.open_tab_in_active_space("https://ephemeral.example".into(), "Today".into(), true);
+        data.toggle_split_with_tab(Some(pinned_id));
+
+        let persisted = data.without_unpinned_tabs();
+        assert!(persisted.tabs.contains_key(&fav_id));
+        assert!(persisted.tabs.contains_key(&pinned_id));
+        assert!(!persisted.tabs.contains_key(&today_id));
+        assert!(persisted.spaces.iter().all(|s| s.today.is_empty()));
+        let active_sp = persisted.active_space().unwrap();
+        assert!(active_sp.split.is_none());
+        assert_ne!(active_sp.active_tab, Some(today_id));
+    }
+
+    #[test]
+    fn split_view_and_pinned_folders_work() {
+        let mut data = BrowserData::default_workspace();
+        let first = data.active_tab_id().unwrap();
+        let second = data.open_tab_in_active_space("https://example.net".into(), "Net".into(), false);
+        data.toggle_split_with_tab(Some(second));
+        assert_eq!(data.visible_tab_ids(), vec![first, second]);
+
+        data.swap_split_panes();
+        assert_eq!(data.visible_tab_ids(), vec![second, first]);
+
+        let folder_id = data.create_folder(data.active_space_id, "Sub".into(), None);
+        data.pin_tab(second, Some(folder_id));
+        let space = data.active_space().unwrap();
+        assert!(space.contains_pinned_tab(second));
+        assert!(!space.today.contains(&second));
+    }
+
+    #[test]
+    fn auto_archive_sweeps_stale_inactive_tabs() {
+        let mut data = BrowserData::default_workspace();
+        let stale = data.open_tab_in_active_space("https://stale.example".into(), "Stale".into(), false);
+        let fresh = data.open_tab_in_active_space("https://fresh.example".into(), "Fresh".into(), true);
+        let now = Utc::now();
+        data.tabs.get_mut(&stale).unwrap().last_active_at = now - Duration::hours(24);
+        data.tabs.get_mut(&fresh).unwrap().last_active_at = now - Duration::hours(24); // active tab stays!
+
+        let swept = data.sweep_auto_archive(now);
+        assert_eq!(swept, vec![stale]);
+        assert!(!data.tabs.contains_key(&stale));
+        assert!(data.tabs.contains_key(&fresh));
+    }
+
+    #[test]
+    fn lru_evict_candidates_evicts_oldest_non_visible_non_audio_tabs() {
+        let mut data = BrowserData::default_workspace();
+        let oldest = data.open_tab_in_active_space("https://a.example".into(), "A".into(), false);
+        let audio = data.open_tab_in_active_space("https://b.example".into(), "B".into(), false);
+        let middle = data.open_tab_in_active_space("https://c.example".into(), "C".into(), false);
+        let active = data.open_tab_in_active_space("https://d.example".into(), "D".into(), true);
+        let now = Utc::now();
+        data.tabs.get_mut(&oldest).unwrap().last_active_at = now - Duration::minutes(10);
+        data.tabs.get_mut(&audio).unwrap().last_active_at = now - Duration::minutes(20);
+        data.tabs.get_mut(&audio).unwrap().is_playing_audio = true;
+        data.tabs.get_mut(&middle).unwrap().last_active_at = now - Duration::minutes(3);
+
+        let live = vec![oldest, audio, middle, active];
+        assert!(data.lru_evict_candidates(&live, 4).is_empty());
+        assert_eq!(data.lru_evict_candidates(&live, 3), vec![oldest]);
+        assert_eq!(data.lru_evict_candidates(&live, 2), vec![oldest, middle]);
+    }
+
+    #[test]
+    fn top_bar_items_and_folder_delete_work() {
+        let mut data = BrowserData::default_workspace();
+        assert!(data.is_top_bar_item_visible(TopBarItem::DevTools));
+        data.set_top_bar_item_visible(TopBarItem::DevTools, false);
+        assert!(!data.is_top_bar_item_visible(TopBarItem::DevTools));
+        data.reset_top_bar_items();
+        assert!(data.is_top_bar_item_visible(TopBarItem::DevTools));
+
+        let sid = data.active_space_id;
+        let fid = data.create_folder(sid, "Temp".into(), None);
+        let tid = data.open_tab_in_active_space("https://example.org".into(), "Ex".into(), true);
+        data.pin_tab(tid, Some(fid));
+        data.delete_folder(sid, fid);
+        assert!(data.active_space().unwrap().contains_pinned_tab(tid));
+    }
+
+    #[test]
+    fn favorite_close_keeps_favorite_and_reset_returns_to_origin() {
+        let mut data = BrowserData::default_workspace();
+        let fav_id = data.favorites[0].tab_id;
+        let origin = data.tabs[&fav_id]
+            .pinned_url
+            .clone()
+            .expect("default favorite has pinned_url");
+        let prof_id = data.favorites[0].profile_id;
+
+        // Share the same profile across two Spaces and activate the Favorite in both.
+        let s1 = data.active_space_id;
+        let s2 = data.create_space("Alt".into(), "★".into(), prof_id, SpaceTheme::presets()[1].clone());
+        data.activate_tab(fav_id);
+        data.switch_space(s1);
+        data.activate_tab(fav_id);
+
+        {
+            let tab = data.tabs.get_mut(&fav_id).unwrap();
+            tab.is_loading = true;
+            tab.is_playing_audio = true;
+            tab.can_go_back = true;
+            tab.can_go_forward = true;
+        }
+
+        // Closing the active Favorite switches all Spaces showing it away without removing it.
+        assert_eq!(data.close_tab(fav_id), CloseTabOutcome::SwitchedAwayFromPersistent);
+        assert!(data.is_favorite(fav_id));
+        assert!(data.tabs.contains_key(&fav_id));
+        assert_ne!(data.spaces.iter().find(|s| s.id == s1).unwrap().active_tab, Some(fav_id));
+        assert_ne!(data.spaces.iter().find(|s| s.id == s2).unwrap().active_tab, Some(fav_id));
+
+        let closed_tab = &data.tabs[&fav_id];
+        assert!(!closed_tab.is_loading);
+        assert!(!closed_tab.is_playing_audio);
+        assert!(!closed_tab.can_go_back);
+        assert!(!closed_tab.can_go_forward);
+
+        // Drifting away then resetting returns to origin; resetting at origin still succeeds.
+        data.tabs.get_mut(&fav_id).unwrap().url = "https://duckduckgo.com/?q=test".to_owned();
+        assert_eq!(data.reset_pinned_tab_to_origin(fav_id), Some(origin.clone()));
+        assert_eq!(data.tabs[&fav_id].url, origin);
+        assert!(data.tabs[&fav_id].is_loading);
+        assert_eq!(data.reset_pinned_tab_to_origin(fav_id), Some(origin));
+
+        // Closing a Pinned tab switches away and resets transient state without unpinning.
+        let pin_id = data.open_tab_in_active_space("https://example.org".into(), "Ex".into(), true);
+        data.pin_tab(pin_id, None);
+        data.activate_tab(pin_id);
+        {
+            let ptab = data.tabs.get_mut(&pin_id).unwrap();
+            ptab.is_loading = true;
+            ptab.is_playing_audio = true;
+        }
+        assert_eq!(data.close_tab(pin_id), CloseTabOutcome::SwitchedAwayFromPersistent);
+        assert!(data.spaces.iter().find(|s| s.id == data.active_space_id).unwrap().contains_pinned_tab(pin_id));
+        assert_ne!(data.active_tab_id(), Some(pin_id));
+        assert!(!data.tabs[&pin_id].is_loading);
+        assert!(!data.tabs[&pin_id].is_playing_audio);
+    }
+
+    #[test]
+    fn drag_and_drop_reorder_and_move_tabs_works() {
+        let mut data = BrowserData::default_workspace();
+        let f0 = data.favorites[0].tab_id;
+        let f1 = data.favorites[1].tab_id;
+        let f2 = data.favorites[2].tab_id;
+
+        // 1. Reorder Favorite f2 before f0
+        data.promote_to_favorite_at(f2, Some(f0));
+        assert_eq!(data.favorites[0].tab_id, f2);
+        assert_eq!(data.favorites[1].tab_id, f0);
+        assert_eq!(data.favorites[2].tab_id, f1);
+
+        // 2. Promote a Today tab before f0 in Favorites
+        let t_a = data.open_tab_in_active_space("https://a.example".into(), "A".into(), false);
+        let t_b = data.open_tab_in_active_space("https://b.example".into(), "B".into(), false);
+        data.promote_to_favorite_at(t_a, Some(f0));
+        assert!(data.is_favorite(t_a));
+        assert_eq!(data.favorites[0].tab_id, f2);
+        assert_eq!(data.favorites[1].tab_id, t_a);
+        assert_eq!(data.favorites[2].tab_id, f0);
+        assert!(!data.active_space().unwrap().today.contains(&t_a));
+
+        // 3. Reorder Pinned tabs inside a Folder & drag Today tab t_b into that Folder
+        let sid = data.active_space_id;
+        let fid = data.create_folder(sid, "Work".into(), None);
+        let p1 = data.open_tab_in_active_space("https://p1.example".into(), "P1".into(), false);
+        let p2 = data.open_tab_in_active_space("https://p2.example".into(), "P2".into(), false);
+        data.pin_tab(p1, Some(fid));
+        data.pin_tab(p2, Some(fid));
+        data.move_tab_to_pinned(p2, None, Some(p1));
+        data.move_tab_to_pinned(t_b, Some(fid), None);
+
+        let flat = data.active_space().unwrap().flatten_pinned();
+        let tab_order: Vec<TabId> = flat
+            .iter()
+            .filter_map(|item| match item {
+                FlatPinnedItem::Tab { tab_id, .. } => Some(*tab_id),
+                _ => None,
+            })
+            .collect();
+        let pos_p2 = tab_order.iter().position(|&id| id == p2).unwrap();
+        let pos_p1 = tab_order.iter().position(|&id| id == p1).unwrap();
+        let pos_tb = tab_order.iter().position(|&id| id == t_b).unwrap();
+        assert!(pos_p2 < pos_p1);
+        assert!(pos_p1 < pos_tb);
+        assert!(!data.active_space().unwrap().today.contains(&t_b));
+
+        // 4. Reorder Today tabs and drag Pinned tab p2 back to Today before t_c
+        let t_c = data.open_tab_in_active_space("https://c.example".into(), "C".into(), false);
+        let t_d = data.open_tab_in_active_space("https://d.example".into(), "D".into(), false);
+        data.move_tab_to_today(t_d, Some(t_c));
+        data.move_tab_to_today(p2, Some(t_c));
+
+        let today = &data.active_space().unwrap().today;
+        let pos_td = today.iter().position(|&id| id == t_d).unwrap();
+        let pos_p2_today = today.iter().position(|&id| id == p2).unwrap();
+        let pos_tc = today.iter().position(|&id| id == t_c).unwrap();
+        assert!(pos_td < pos_p2_today);
+        assert!(pos_p2_today < pos_tc);
+        assert!(data.tabs[&p2].pinned_url.is_none());
+        assert!(!data.active_space().unwrap().contains_pinned_tab(p2));
+    }
+
+    #[test]
+    fn delete_space_refuses_last_space() {
+        let mut data = BrowserData::default_workspace();
+        let second = data.spaces[1].id;
+        assert!(matches!(
+            data.delete_space(second),
+            DeleteSpaceOutcome::Deleted { .. }
+        ));
+        assert_eq!(data.spaces.len(), 1);
+        let remaining = data.spaces[0].id;
+        assert_eq!(
+            data.delete_space(remaining),
+            DeleteSpaceOutcome::CannotDeleteLastSpace
+        );
+        assert_eq!(data.spaces.len(), 1);
+    }
+
+    #[test]
+    fn delete_space_not_found_is_noop() {
+        let mut data = BrowserData::default_workspace();
+        let before_spaces = data.spaces.len();
+        let before_tabs = data.tabs.len();
+        let before_active = data.active_space_id;
+
+        assert_eq!(data.delete_space(SpaceId::new()), DeleteSpaceOutcome::NotFound);
+        assert_eq!(data.spaces.len(), before_spaces);
+        assert_eq!(data.tabs.len(), before_tabs);
+        assert_eq!(data.active_space_id, before_active);
+    }
+
+    #[test]
+    fn delete_active_space_cleans_today_and_nested_pinned_tabs_and_selects_fallback() {
+        // Deleting active space at index 0 selects the next space.
+        let mut data = BrowserData::default_workspace();
+        let s0 = data.spaces[0].id;
+        let s1 = data.spaces[1].id;
+        data.switch_space(s0);
+
+        let today_t = data.open_tab(s0, "https://today.example".into(), "Today".into(), true);
+        let top_pinned = data.open_tab(s0, "https://top-pin.example".into(), "TopPin".into(), false);
+        data.pin_tab(top_pinned, None);
+
+        let root_folder = data.create_folder(s0, "Outer".into(), None);
+        let sub_folder = data.create_folder(s0, "Inner".into(), Some(root_folder));
+        let nested_pinned =
+            data.open_tab(s0, "https://nested-pin.example".into(), "NestedPin".into(), false);
+        data.pin_tab(nested_pinned, Some(sub_folder));
+
+        let s1_today = data.spaces[1].today[0];
+        let initial_s0_tabs: Vec<TabId> = {
+            let space0 = &data.spaces[0];
+            let mut all = space0.today.clone();
+            space0.collect_pinned_tab_ids(&mut all);
+            all
+        };
+
+        match data.delete_space(s0) {
+            DeleteSpaceOutcome::Deleted {
+                name,
+                removed_tabs,
+                active_space_changed,
+            } => {
+                assert_eq!(name, "Personal");
+                assert!(active_space_changed);
+                assert!(removed_tabs.contains(&today_t));
+                assert!(removed_tabs.contains(&top_pinned));
+                assert!(removed_tabs.contains(&nested_pinned));
+                for tid in &initial_s0_tabs {
+                    assert!(removed_tabs.contains(tid));
+                    assert!(!data.tabs.contains_key(tid));
+                }
+            }
+            other => panic!("expected Deleted, got {other:?}"),
+        }
+        assert_eq!(data.active_space_id, s1);
+        assert!(data.tabs.contains_key(&s1_today));
+
+        // Deleting active middle/last space selects the previous space.
+        let prof_id = data.profiles[0].id;
+        let s2 = data.create_space(
+            "Middle".into(),
+            "★".into(),
+            prof_id,
+            SpaceTheme::presets()[2].clone(),
+        );
+        let s3 = data.create_space(
+            "Last".into(),
+            "◈".into(),
+            prof_id,
+            SpaceTheme::presets()[3].clone(),
+        );
+        data.switch_space(s2);
+        let mid_today = data.open_tab(s2, "https://mid.example".into(), "Mid".into(), true);
+        let mid_folder = data.create_folder(s2, "MidFolder".into(), None);
+        let mid_sub = data.create_folder(s2, "MidSub".into(), Some(mid_folder));
+        let mid_nested =
+            data.open_tab(s2, "https://mid-nested.example".into(), "MidNested".into(), false);
+        data.pin_tab(mid_nested, Some(mid_sub));
+
+        match data.delete_space(s2) {
+            DeleteSpaceOutcome::Deleted {
+                name,
+                removed_tabs,
+                active_space_changed,
+            } => {
+                assert_eq!(name, "Middle");
+                assert!(active_space_changed);
+                assert!(removed_tabs.contains(&mid_today));
+                assert!(removed_tabs.contains(&mid_nested));
+            }
+            other => panic!("expected Deleted, got {other:?}"),
+        }
+        assert_eq!(data.active_space_id, s1);
+        assert!(!data.tabs.contains_key(&mid_today));
+        assert!(!data.tabs.contains_key(&mid_nested));
+
+        data.switch_space(s3);
+        match data.delete_space(s3) {
+            DeleteSpaceOutcome::Deleted {
+                active_space_changed,
+                ..
+            } => assert!(active_space_changed),
+            other => panic!("expected Deleted, got {other:?}"),
+        }
+        assert_eq!(data.active_space_id, s1);
+    }
+
+    #[test]
+    fn delete_inactive_space_preserves_active_space() {
+        let mut data = BrowserData::default_workspace();
+        let s0 = data.spaces[0].id;
+        let s1 = data.spaces[1].id;
+        data.switch_space(s0);
+        let s1_extra = data.open_tab(s1, "https://inactive.example".into(), "Inactive".into(), false);
+        let s0_tab = data.spaces[0].today[0];
+
+        match data.delete_space(s1) {
+            DeleteSpaceOutcome::Deleted {
+                name,
+                removed_tabs,
+                active_space_changed,
+            } => {
+                assert_eq!(name, "Dev");
+                assert!(!active_space_changed);
+                assert!(removed_tabs.contains(&s1_extra));
+            }
+            other => panic!("expected Deleted, got {other:?}"),
+        }
+        assert_eq!(data.active_space_id, s0);
+        assert_eq!(data.spaces.len(), 1);
+        assert!(!data.tabs.contains_key(&s1_extra));
+        assert!(data.tabs.contains_key(&s0_tab));
+    }
+
+    #[test]
+    fn delete_space_preserves_profile_favorites_even_when_active_or_split() {
+        let mut data = BrowserData::default_workspace();
+        let s0 = data.spaces[0].id;
+        let fav0 = data.favorites[0].tab_id;
+        let fav1 = data.favorites[1].tab_id;
+
+        data.switch_space(s0);
+        data.activate_tab(fav0);
+        data.toggle_split_with_tab(Some(fav1));
+        assert_eq!(data.visible_tab_ids(), vec![fav0, fav1]);
+
+        let s0_today =
+            data.open_tab(s0, "https://disposable.example".into(), "Disposable".into(), false);
+
+        match data.delete_space(s0) {
+            DeleteSpaceOutcome::Deleted { removed_tabs, .. } => {
+                assert!(removed_tabs.contains(&s0_today));
+                assert!(!removed_tabs.contains(&fav0));
+                assert!(!removed_tabs.contains(&fav1));
+            }
+            other => panic!("expected Deleted, got {other:?}"),
+        }
+
+        assert!(data.is_favorite(fav0));
+        assert!(data.is_favorite(fav1));
+        assert!(data.tabs.contains_key(&fav0));
+        assert!(data.tabs.contains_key(&fav1));
+        assert!(!data.tabs.contains_key(&s0_today));
+    }
+
+    #[test]
+    fn delete_space_scrubs_cross_space_split_and_active_tab_references() {
+        let mut data = BrowserData::default_workspace();
+        let s0 = data.spaces[0].id;
+        let s1 = data.spaces[1].id;
+        let prof_id = data.profiles[0].id;
+        let s2 = data.create_space(
+            "Third".into(),
+            "★".into(),
+            prof_id,
+            SpaceTheme::presets()[2].clone(),
+        );
+
+        let t0_a = data.open_tab(s0, "https://s0a.example".into(), "S0A".into(), false);
+        let t1_keep = data.open_tab(s1, "https://s1keep.example".into(), "S1Keep".into(), true);
+        let t2_a = data.open_tab(s2, "https://s2a.example".into(), "S2A".into(), false);
+        let t2_b = data.open_tab(s2, "https://s2b.example".into(), "S2B".into(), false);
+
+        {
+            let space1 = data.spaces.iter_mut().find(|s| s.id == s1).unwrap();
+            space1.split = Some(SplitLayout::new(t0_a, t1_keep));
+            space1.active_tab = Some(t0_a);
+        }
+        {
+            let space2 = data.spaces.iter_mut().find(|s| s.id == s2).unwrap();
+            space2.active_tab = Some(t0_a);
+        }
+
+        data.switch_space(s1);
+        match data.delete_space(s0) {
+            DeleteSpaceOutcome::Deleted {
+                removed_tabs,
+                active_space_changed,
+                ..
+            } => {
+                assert!(!active_space_changed);
+                assert!(removed_tabs.contains(&t0_a));
+            }
+            other => panic!("expected Deleted, got {other:?}"),
+        }
+
+        let space1 = data.spaces.iter().find(|s| s.id == s1).unwrap();
+        assert!(space1.split.is_none());
+        assert_eq!(space1.active_tab, Some(t1_keep));
+
+        let space2 = data.spaces.iter().find(|s| s.id == s2).unwrap();
+        assert_ne!(space2.active_tab, Some(t0_a));
+        assert!(space2.active_tab.is_some_and(|id| data.tabs.contains_key(&id)));
+
+        // Also test scrubbing when all panes of a remaining space's split belong to the deleted space.
+        {
+            let space1_mut = data.spaces.iter_mut().find(|s| s.id == s1).unwrap();
+            space1_mut.split = Some(SplitLayout::new(t2_a, t2_b));
+            space1_mut.active_tab = Some(t2_a);
+        }
+        assert!(matches!(data.delete_space(s2), DeleteSpaceOutcome::Deleted { .. }));
+        let space1 = data.spaces.iter().find(|s| s.id == s1).unwrap();
+        assert!(space1.split.is_none());
+        assert_eq!(space1.active_tab, Some(t1_keep));
+    }
+
+    #[test]
+    fn reopen_archived_tab_from_deleted_space_falls_back_to_active_space() {
+        let mut data = BrowserData::default_workspace();
+        let s0 = data.spaces[0].id;
+        let s1 = data.spaces[1].id;
+
+        let t_arch = data.open_tab(
+            s1,
+            "https://archived-s1.example".into(),
+            "Archived S1".into(),
+            true,
+        );
+        assert_eq!(data.close_tab(t_arch), CloseTabOutcome::ArchivedToday(t_arch));
+        assert_eq!(data.archived.len(), 1);
+        assert_eq!(data.archived[0].space_id, s1);
+
+        data.switch_space(s0);
+        assert!(matches!(data.delete_space(s1), DeleteSpaceOutcome::Deleted { .. }));
+        assert_eq!(data.active_space_id, s0);
+
+        let reopened = data.reopen_last_archived().expect("reopened archived tab");
+        assert_eq!(data.active_space_id, s0);
+        assert_eq!(data.tabs[&reopened].url, "https://archived-s1.example");
+        assert!(
+            data.spaces
+                .iter()
+                .find(|s| s.id == s0)
+                .unwrap()
+                .today
+                .contains(&reopened)
+        );
+    }
+
+    #[test]
+    fn browser_data_extension_helpers_and_top_bar_item_work() {
+        use crate::extensions::ExtensionSource;
+
+        let mut data = BrowserData::default_workspace();
+        let p0 = data.profiles[0].id;
+        let p1 = data.profiles[1].id;
+        assert!(data.is_top_bar_item_visible(TopBarItem::Extensions));
+        assert_eq!(TopBarItem::Extensions.label(), "Extensions");
+
+        let make_ext = |profile_id: ProfileId, runtime_id: &str, name: &str| InstalledExtension {
+            runtime_id: runtime_id.to_owned(),
+            store_id: None,
+            profile_id,
+            name: name.to_owned(),
+            version: "1.0.0".to_owned(),
+            description: String::new(),
+            folder_path: String::new(),
+            managed_by_app: false,
+            enabled: true,
+            pinned_to_toolbar: false,
+            default_popup: Some("popup.html".to_owned()),
+            options_page: None,
+            icon_rel_path: None,
+            source: ExtensionSource::Unpacked,
+            badge_text: None,
+            badge_color: None,
+        };
+
+        data.upsert_extension(make_ext(p0, "ext-a", "Ext A"));
+        data.upsert_extension(make_ext(p1, "ext-a", "Ext A Other Profile"));
+        assert_eq!(data.extensions_for_profile(p0).len(), 1);
+        assert_eq!(data.extensions_for_profile(p1).len(), 1);
+
+        // Upsert deduplicates by (profile_id, runtime_id).
+        data.upsert_extension(make_ext(p0, "ext-a", "Ext A Updated"));
+        assert_eq!(data.extensions_for_profile(p0).len(), 1);
+        assert_eq!(data.extensions_for_profile(p0)[0].name, "Ext A Updated");
+
+        assert!(data.set_extension_enabled(p0, "ext-a", false));
+        assert!(!data.extensions_for_profile(p0)[0].enabled);
+        assert!(!data.set_extension_enabled(p0, "missing", true));
+
+        assert!(data.set_extension_pinned(p0, "ext-a", true));
+        assert!(data.extensions_for_profile(p0)[0].pinned_to_toolbar);
+        assert!(!data.set_extension_pinned(p0, "missing", true));
+
+        let removed = data.remove_extension(p0, "ext-a").expect("removed");
+        assert_eq!(removed.name, "Ext A Updated");
+        assert!(data.extensions_for_profile(p0).is_empty());
+        assert_eq!(data.extensions_for_profile(p1).len(), 1);
+        assert!(data.remove_extension(p0, "ext-a").is_none());
+    }
+
+    #[test]
+    fn hide_top_bar_defaults_false_and_obsidian_black_is_pure_black() {
+        let data = BrowserData::default_workspace();
+        assert!(!data.hide_top_bar);
+
+        // Simulate older persisted JSON lacking the `hide_top_bar` field.
+        let mut val = serde_json::to_value(&data).expect("serialize");
+        val.as_object_mut().expect("object").remove("hide_top_bar");
+        let parsed: BrowserData = serde_json::from_value(val).expect("deserialize");
+        assert!(!parsed.hide_top_bar);
+
+        let presets = SpaceTheme::presets();
+        assert_eq!(presets[2].name, "Deep Ocean");
+        let obsidian = presets
+            .iter()
+            .find(|p| p.name == "Obsidian Black")
+            .expect("Obsidian Black preset");
+        assert_eq!(obsidian.frame_bg, 0x000000);
+        assert_eq!(obsidian.sidebar_bg, 0x000000);
+        assert_eq!(obsidian.surface_bg, 0x111113);
+        assert_eq!(obsidian.border, 0x222226);
+        assert_eq!(obsidian.accent, 0x6c8cff);
+        assert_eq!(obsidian.text_primary, 0xf4f4f5);
+        assert_eq!(obsidian.text_muted, 0x8e8e93);
+    }
+
+    #[test]
+    fn hide_folder_counts_defaults_false() {
+        let data = BrowserData::default_workspace();
+        assert!(!data.hide_folder_counts);
+
+        let mut val = serde_json::to_value(&data).expect("serialize");
+        val.as_object_mut().expect("object").remove("hide_folder_counts");
+        let parsed: BrowserData = serde_json::from_value(val).expect("deserialize");
+        assert!(!parsed.hide_folder_counts);
+    }
+
+    #[test]
+    fn favorites_per_row_defaults_auto_and_clamps() {
+        let mut data = BrowserData::default_workspace();
+        assert_eq!(data.favorites_per_row, None);
+        assert_eq!(data.effective_favorites_per_row(240.0), 2);
+        assert_eq!(data.effective_favorites_per_row(280.0), 3);
+
+        data.favorites_per_row = Some(4);
+        assert_eq!(data.effective_favorites_per_row(240.0), 4);
+        data.favorites_per_row = Some(0);
+        assert_eq!(data.effective_favorites_per_row(240.0), 1);
+        data.favorites_per_row = Some(99);
+        assert_eq!(data.effective_favorites_per_row(240.0), 6);
+    }
+
+    #[test]
+    fn pinned_and_middle_click_close_show_new_tab_without_swapping() {
+        let mut data = BrowserData::default_workspace();
+        let t1 = data.open_tab_in_active_space("https://one.example".into(), "One".into(), true);
+        let t2 = data.open_tab_in_active_space("https://two.example".into(), "Two".into(), true);
+
+        // Middle-clicking a background Today tab keeps the active tab unchanged.
+        assert_eq!(
+            data.close_tab_without_switching(t1),
+            CloseTabOutcome::ArchivedToday(t1)
+        );
+        assert_eq!(data.active_tab_id(), Some(t2));
+
+        // Middle-clicking the active Today tab clears active_tab to None (New Tab Page) instead of swapping.
+        assert_eq!(
+            data.close_tab_without_switching(t2),
+            CloseTabOutcome::ArchivedToday(t2)
+        );
+        assert_eq!(data.active_tab_id(), None);
+
+        // Closing an active Pinned tab also clears active_tab to None instead of swapping.
+        let pin_id = data
+            .active_space()
+            .unwrap()
+            .flatten_pinned()
+            .into_iter()
+            .find_map(|item| match item {
+                FlatPinnedItem::Tab { tab_id, .. } => Some(tab_id),
+                _ => None,
+            })
+            .unwrap();
+        data.activate_tab(pin_id);
+        assert_eq!(
+            data.close_tab(pin_id),
+            CloseTabOutcome::SwitchedAwayFromPersistent
+        );
+        assert_eq!(data.active_tab_id(), None);
+        assert!(data.active_space().unwrap().contains_pinned_tab(pin_id));
+    }
+
+    #[test]
+    fn air_traffic_permissions_move_easels_and_live_folders_work() {
+        let mut data = BrowserData::default_workspace();
+        let s0 = data.spaces[0].id;
+        let s1 = data.spaces[1].id;
+
+        // Air Traffic Control rules
+        let r_gh = data.add_air_traffic_rule("  GitHub.com  ", s1);
+        let r_lin = data.add_air_traffic_rule("*.linear.app", s1);
+        let r_sheet = data.add_air_traffic_rule("docs.google.com/spreadsheets", s1);
+        assert_eq!(data.match_air_traffic_space("https://docs.github.com/en"), Some(s1));
+        assert_eq!(data.match_air_traffic_space("https://notgithub.com"), None);
+        assert_eq!(data.match_air_traffic_space("https://team.linear.app/issue/1"), Some(s1));
+        assert_eq!(data.match_air_traffic_space("https://docs.google.com/spreadsheets/d/1"), Some(s1));
+        assert_eq!(data.match_air_traffic_space("https://docs.google.com/document/d/1"), None);
+
+        assert!(data.toggle_air_traffic_rule(r_gh));
+        assert_eq!(data.match_air_traffic_space("https://github.com/rust-lang"), None);
+        assert!(data.remove_air_traffic_rule(r_lin));
+        assert_eq!(data.match_air_traffic_space("https://team.linear.app"), None);
+        assert!(data.remove_air_traffic_rule(r_sheet));
+
+        // Site permissions + Ask pruning
+        assert_eq!(
+            data.site_permission("Meet.Google.com", SitePermissionKind::Camera),
+            PermissionDecision::Ask
+        );
+        data.set_site_permission("Meet.Google.com", SitePermissionKind::Camera, PermissionDecision::Allow);
+        assert_eq!(
+            data.site_permission("meet.google.com", SitePermissionKind::Camera),
+            PermissionDecision::Allow
+        );
+        data.set_site_permission("meet.google.com", SitePermissionKind::Camera, PermissionDecision::Ask);
+        assert!(!data.site_permissions.contains_key("meet.google.com"));
+
+        // Move Today & Pinned tabs between spaces
+        let today_id = data.open_tab(s0, "https://move-today.example".into(), "Move".into(), true);
+        assert!(!data.move_tab_to_space(today_id, s0));
+        assert!(data.move_tab_to_space(today_id, s1));
+        assert!(!data.spaces.iter().find(|s| s.id == s0).unwrap().today.contains(&today_id));
+        assert!(data.spaces.iter().find(|s| s.id == s1).unwrap().today.contains(&today_id));
+        assert_eq!(data.spaces.iter().find(|s| s.id == s1).unwrap().active_tab, Some(today_id));
+        assert_ne!(data.spaces.iter().find(|s| s.id == s0).unwrap().active_tab, Some(today_id));
+
+        let fid = data.create_folder(s0, "Nested".into(), None);
+        let pin_id = data.open_tab(s0, "https://move-pin.example".into(), "Pin".into(), false);
+        data.pin_tab(pin_id, Some(fid));
+        assert!(data.move_tab_to_space(pin_id, s1));
+        assert!(!data.spaces.iter().find(|s| s.id == s0).unwrap().contains_pinned_tab(pin_id));
+        assert!(data.spaces.iter().find(|s| s.id == s1).unwrap().contains_pinned_tab(pin_id));
+
+        // Easels CRUD
+        let eid = data.create_easel("Moodboard");
+        let cid = Uuid::new_v4();
+        assert!(data.add_easel_card(
+            eid,
+            EaselCard {
+                id: cid,
+                kind: EaselCardKind::Text,
+                title: "Idea".into(),
+                content: "Minimal dark grid".into(),
+                url: None,
+                image_path: None,
+                color_hex: 0x15171C,
+                created_at: Utc::now(),
+            }
+        ));
+        assert_eq!(data.easels[0].cards.len(), 1);
+        assert!(data.delete_easel_card(eid, cid));
+        assert!(data.easels[0].cards.is_empty());
+        assert!(data.delete_easel(eid));
+        assert!(data.easels.is_empty());
+
+        // Live folder feeds
+        data.set_live_folder_feed(fid, "https://api.github.com/repos/rust-lang/rust/releases", 15);
+        assert_eq!(data.live_folder_for(fid).unwrap().refresh_minutes, 15);
+        assert!(data.remove_live_folder_feed(fid));
+        assert!(data.live_folder_for(fid).is_none());
+
+        // Backwards compatibility when persisted JSON omits new fields
+        let mut val = serde_json::to_value(&data).expect("serialize");
+        let obj = val.as_object_mut().expect("object");
+        obj.remove("easels");
+        obj.remove("air_traffic_rules");
+        obj.remove("live_folders");
+        obj.remove("site_permissions");
+        let parsed: BrowserData = serde_json::from_value(val).expect("deserialize");
+        assert!(parsed.easels.is_empty());
+        assert!(parsed.air_traffic_rules.is_empty());
+        assert!(parsed.live_folders.is_empty());
+        assert!(parsed.site_permissions.is_empty());
+    }
+
+    #[test]
+    fn tab_preserves_navigation_history_across_suspension_and_branching() {
+        let mut tab = Tab::new(
+            ProfileId::new(),
+            "https://a.example/".into(),
+            "Page A".into(),
+        );
+        tab.prepare_history_for_wake();
+        tab.apply_live_history(
+            vec![
+                TabHistoryEntry {
+                    url: "https://a.example/".into(),
+                    title: "A".into(),
+                },
+                TabHistoryEntry {
+                    url: "https://b.example/".into(),
+                    title: "B".into(),
+                },
+                TabHistoryEntry {
+                    url: "https://c.example/".into(),
+                    title: "C".into(),
+                },
+            ],
+            2,
+        );
+        assert!(tab.can_go_back);
+        assert!(!tab.can_go_forward);
+
+        // Step natively inside Chromium from C -> B before hibernating so forward history [C] exists too.
+        tab.apply_live_history(
+            vec![
+                TabHistoryEntry {
+                    url: "https://a.example/".into(),
+                    title: "A".into(),
+                },
+                TabHistoryEntry {
+                    url: "https://b.example/".into(),
+                    title: "B".into(),
+                },
+                TabHistoryEntry {
+                    url: "https://c.example/".into(),
+                    title: "C".into(),
+                },
+            ],
+            1,
+        );
+        assert!(tab.can_go_back);
+        assert!(tab.can_go_forward);
+
+        // Suspend and wake: Chromium reports only [B] at index 0.
+        tab.mark_history_suspended();
+        assert!(tab.can_go_back);
+        assert!(tab.can_go_forward);
+
+        tab.prepare_history_for_wake();
+        tab.apply_live_history(
+            vec![TabHistoryEntry {
+                url: "https://b.example/".into(),
+                title: "B".into(),
+            }],
+            0,
+        );
+        assert!(tab.can_go_back);
+        assert!(tab.can_go_forward);
+        assert_eq!(tab.nav_history.len(), 3);
+        assert!(!tab.can_engine_go_back());
+        assert!(!tab.can_engine_go_forward());
+
+        // Step back into pre-wake A and forward into pre-wake C without losing stack.
+        let back = tab.step_history_back().unwrap();
+        assert_eq!(back.url, "https://a.example/");
+        tab.apply_live_history(
+            vec![
+                TabHistoryEntry {
+                    url: "https://b.example/".into(),
+                    title: "B".into(),
+                },
+                TabHistoryEntry {
+                    url: "https://a.example/".into(),
+                    title: "A".into(),
+                },
+            ],
+            1,
+        );
+        assert!(!tab.can_go_back);
+        assert!(tab.can_go_forward);
+
+        let fwd = tab.step_history_forward().unwrap();
+        assert_eq!(fwd.url, "https://b.example/");
+        tab.apply_live_history(
+            vec![
+                TabHistoryEntry {
+                    url: "https://b.example/".into(),
+                    title: "B".into(),
+                },
+                TabHistoryEntry {
+                    url: "https://a.example/".into(),
+                    title: "A".into(),
+                },
+                TabHistoryEntry {
+                    url: "https://b.example/".into(),
+                    title: "B".into(),
+                },
+            ],
+            2,
+        );
+        // Branch to X from B: truncates C cleanly while preserving A.
+        tab.apply_live_history(
+            vec![
+                TabHistoryEntry {
+                    url: "https://b.example/".into(),
+                    title: "B".into(),
+                },
+                TabHistoryEntry {
+                    url: "https://a.example/".into(),
+                    title: "A".into(),
+                },
+                TabHistoryEntry {
+                    url: "https://b.example/".into(),
+                    title: "B".into(),
+                },
+                TabHistoryEntry {
+                    url: "https://x.example/".into(),
+                    title: "X".into(),
+                },
+            ],
+            3,
+        );
+        assert_eq!(
+            tab.nav_history.iter().map(|e| e.url.as_str()).collect::<Vec<_>>(),
+            vec!["https://a.example/", "https://b.example/", "https://x.example/"]
+        );
+        assert!(tab.can_engine_go_back());
+        assert!(!tab.can_go_forward);
+    }
+}

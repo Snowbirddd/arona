@@ -1,0 +1,17 @@
+[package]
+name = "arona_ffi"
+description = "JNI bindings exposing arc_core domain, adblock, boosts, command bar, feeds, and E2EE sync to Android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+arc_core = { path = "../arc_core" }
+base64.workspace = true
+jni = "0.21"
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
