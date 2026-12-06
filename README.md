@@ -30,11 +30,11 @@ No AI features, no telemetry, and Chromium's background services are switched of
 
 | Path | What it is |
 | --- | --- |
-| `crates/arc_motion` | Spring physics and motion presets |
-| `crates/arc_core` | Browser model, ad blocking, boosts, vault, sync, import, persistence |
-| `crates/arc_engine` | `WebEngine` trait and the CEF backend |
-| `crates/arc_ui` | GPUI window, sidebar, settings, popups |
-| `crates/arc_app` | The `arona` executable and bundled assets (icon, first-run setup page) |
+| `crates/arona_motion` | Spring physics and motion presets |
+| `crates/arona_core` | Browser model, ad blocking, boosts, vault, sync, import, persistence |
+| `crates/arona_engine` | `WebEngine` trait and the CEF backend |
+| `crates/arona_ui` | GPUI window, sidebar, settings, popups |
+| `crates/arona_app` | The `arona` executable and bundled assets (icon, first-run setup page) |
 | `crates/arona_sync_server` | Self-hosted sync server |
 | `installer/` | Self-extracting Windows installer scripts |
 | `docs/`, `PLAN.md` | Design notes and the feature plan |
@@ -51,14 +51,14 @@ Studio's C++ CMake tools include both).
 2. Build and test:
 
 ```powershell
-cargo build --release -p arc_app
+cargo build --release -p arona_app
 ```
 
 ```powershell
 cargo test --workspace
 ```
 
-Test the workspace as a whole. Running `cargo test -p arc_engine` on its own changes the feature set and
+Test the workspace as a whole. Running `cargo test -p arona_engine` on its own changes the feature set and
 makes the CEF build step fail.
 
 3. Run `target\release\arona.exe`. `libcef.dll` and the other CEF files need to be next to the executable.
@@ -99,7 +99,7 @@ The Android app (`android/`), its JNI bridge crate (`arona_ffi`) and the design 
 
 ## Notes
 
-- `crates/arc_app/assets/setup/setup-bg.webm` is the background clip for the first-run setup. It is a
+- `crates/arona_app/assets/setup/setup-bg.webm` is the background clip for the first-run setup. It is a
   placeholder: replace it with a video you have the rights to before distributing builds.
 - The installer is not code-signed, so Windows SmartScreen will warn when it is run.
 - The workspace crates declare the MIT license in `Cargo.toml`; there is no separate `LICENSE` file yet.

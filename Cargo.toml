@@ -1,11 +1,11 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/arc_motion",
-    "crates/arc_core",
-    "crates/arc_engine",
-    "crates/arc_ui",
-    "crates/arc_app",
+    "crates/arona_motion",
+    "crates/arona_core",
+    "crates/arona_engine",
+    "crates/arona_ui",
+    "crates/arona_app",
     "crates/arona_sync_server",
 ]
 

@@ -10,7 +10,7 @@ name = "arona-sync-server"
 path = "src/main.rs"
 
 [dependencies]
-arc_core = { path = "../arc_core" }
+arona_core = { path = "../arona_core" }
 flume.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

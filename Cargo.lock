@@ -251,12 +251,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
-name = "arc_app"
+name = "arg_enum_proc_macro"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ae92a5119aa49cdbcf6b9f893fe4e1d98b04ccbf82ee0584ad948a44a734dea"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "arona_app"
 version = "0.1.0"
 dependencies = [
- "arc_core",
- "arc_engine",
- "arc_ui",
+ "arona_core",
+ "arona_engine",
+ "arona_ui",
  "flume 0.11.1",
  "gpui",
  "gpui_platform",
@@ -267,7 +278,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "arc_core"
+name = "arona_core"
 version = "0.1.0"
 dependencies = [
  "adblock",
@@ -294,10 +305,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "arc_engine"
+name = "arona_engine"
 version = "0.1.0"
 dependencies = [
- "arc_core",
+ "arona_core",
  "cef",
  "dirs",
  "flate2",
@@ -311,16 +322,28 @@ dependencies = [
 ]
 
 [[package]]
-name = "arc_motion"
+name = "arona_motion"
 version = "0.1.0"
 
 [[package]]
-name = "arc_ui"
+name = "arona_sync_server"
 version = "0.1.0"
 dependencies = [
- "arc_core",
- "arc_engine",
- "arc_motion",
+ "arona_core",
+ "chrono",
+ "flume 0.11.1",
+ "rusqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "arona_ui"
+version = "0.1.0"
+dependencies = [
+ "arona_core",
+ "arona_engine",
+ "arona_motion",
  "chrono",
  "dirs",
  "flume 0.11.1",
@@ -332,29 +355,6 @@ dependencies = [
  "unicode-segmentation",
  "uuid",
  "windows 0.62.2",
-]
-
-[[package]]
-name = "arg_enum_proc_macro"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ae92a5119aa49cdbcf6b9f893fe4e1d98b04ccbf82ee0584ad948a44a734dea"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "arona_sync_server"
-version = "0.1.0"
-dependencies = [
- "arc_core",
- "chrono",
- "flume 0.11.1",
- "rusqlite",
- "serde",
- "serde_json",
 ]
 
 [[package]]

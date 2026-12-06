@@ -6,14 +6,13 @@ A fast, zero-AI, zero-telemetry, sidebar-first desktop browser for Windows, buil
 
 | Crate | Purpose |
 | :--- | :--- |
-| `crates/arc_motion` | Sub-stepped semi-implicit Euler spring physics (`Spring`, `ColorSpring`, `MotionClock`) and tuned motion presets. |
-| `crates/arc_core` | Pure-Rust browser domain model: Spaces, Profiles, Favorites, Pinned Tabs & recursive Folders, Today + Auto-Archive, Split View layouts, Search Engines, Adblock & Cosmetic rules, Boosts & Element Zapper compiler, Userscripts, Command Bar fuzzy search, password vault, sync client, importers, atomic JSON persistence. |
-| `crates/arc_engine` | Engine-agnostic `WebEngine` trait + `WebEvent` bus and the CEF backend (`cef_backend/`, Alloy mode). |
-| `crates/arc_ui` | Frameless GPUI window chrome, spring-animated Sidebar, Split View content frame, Find-in-Page bar, Boost/Shield/Theme/Library Drawer, Command Bar popup, Peek & Mini Window floating windows, PiP window, Settings pages. |
-| `crates/arc_app` | Windows binary entrypoint (`arona.exe`) with `--smoke-test` live verification mode, plus the first-run setup page. |
+| `crates/arona_motion` | Sub-stepped semi-implicit Euler spring physics (`Spring`, `ColorSpring`, `MotionClock`) and tuned motion presets. |
+| `crates/arona_core` | Pure-Rust browser domain model: Spaces, Profiles, Favorites, Pinned Tabs & recursive Folders, Today + Auto-Archive, Split View layouts, Search Engines, Adblock & Cosmetic rules, Boosts & Element Zapper compiler, Userscripts, Command Bar fuzzy search, password vault, sync client, importers, atomic JSON persistence. |
+| `crates/arona_engine` | Engine-agnostic `WebEngine` trait + `WebEvent` bus and the CEF backend (`cef_backend/`, Alloy mode). |
+| `crates/arona_ui` | Frameless GPUI window chrome, spring-animated Sidebar, Split View content frame, Find-in-Page bar, Boost/Shield/Theme/Library Drawer, Command Bar popup, Peek & Mini Window floating windows, PiP window, Settings pages. |
+| `crates/arona_app` | Windows binary entrypoint (`arona.exe`) with `--smoke-test` live verification mode, plus the first-run setup page. |
 | `crates/arona_sync_server` | Self-hosted zero-knowledge end-to-end encrypted sync server. |
 
-The `arc_*` crate names are a leftover from the project's first name; renaming them is on the v0.2 list.
 
 ## Feature Matrix (Zero AI)
 
@@ -57,13 +56,13 @@ The `arc_*` crate names are a leftover from the project's first name; renaming t
 
 ### In scope
 
-- [x] Rework the Passwords page: plain wording, grouped cards, same layout as the finished pages, no behaviour change — tier: L2 — owner: unassigned — files: `crates/arc_ui/src/settings_page/passwords.rs` — done when: it builds, tests pass, and the owner has looked at it
-- [x] Rework Profiles & Spaces, Keyboard Shortcuts and Extensions pages — tier: L3 — owner: unassigned — files: `crates/arc_ui/src/settings_page/extensions.rs` (about 1,400 lines; may be split into one file per page) — done when: same as above, and every control still works
-- [x] Rework the YouTube Tweaks and X (Twitter) Tweaks pages — tier: L2 — owner: unassigned — files: `crates/arc_ui/src/settings_page/control_panels.rs` — done when: same as above
-- [x] Settings polish: make the left-rail names match the page titles ("Request Log", "Import Browser Data"), label the three sync text fields, and replace the Sync page's "Set up your phone" card (it points at the Android app that is on ice) — tier: L2 — owner: unassigned — files: `crates/arc_ui/src/settings_page/{mod,privacy}.rs`, `crates/arc_ui/src/state/mod.rs` — done when: nothing in Settings mentions an Android app
-- [x] Apply the Settings scroll layout (scroller as a column, content centred inside) to the History and Downloads pages if it is confirmed to fix them — tier: L1 — owner: unassigned — files: `crates/arc_ui/src/history_page.rs`, `crates/arc_ui/src/downloads_page.rs` — done when: both pages scroll with long content
-- [ ] Rename the crates `arc_*` to `arona_*` (folders, package names, imports, installer scripts, README, this plan) — tier: L3 — owner: unassigned — files: whole workspace — done when: `cargo test --workspace` passes, the installer builds, no `arc_` crate name is left. Do this when the working tree has no unfinished work, because it touches almost every file
-- [ ] Keep `README.md` and this plan current after the changes above — tier: L1 — owner: unassigned — done when: both match the code
+- [x] Rework the Passwords page: plain wording, grouped cards, same layout as the finished pages, no behaviour change — tier: L2 — owner: unassigned — files: `crates/arona_ui/src/settings_page/passwords.rs` — done when: it builds, tests pass, and the owner has looked at it
+- [x] Rework Profiles & Spaces, Keyboard Shortcuts and Extensions pages — tier: L3 — owner: unassigned — files: `crates/arona_ui/src/settings_page/extensions.rs` (about 1,400 lines; may be split into one file per page) — done when: same as above, and every control still works
+- [x] Rework the YouTube Tweaks and X (Twitter) Tweaks pages — tier: L2 — owner: unassigned — files: `crates/arona_ui/src/settings_page/control_panels.rs` — done when: same as above
+- [x] Settings polish: make the left-rail names match the page titles ("Request Log", "Import Browser Data"), label the three sync text fields, and replace the Sync page's "Set up your phone" card (it points at the Android app that is on ice) — tier: L2 — owner: unassigned — files: `crates/arona_ui/src/settings_page/{mod,privacy}.rs`, `crates/arona_ui/src/state/mod.rs` — done when: nothing in Settings mentions an Android app
+- [x] Apply the Settings scroll layout (scroller as a column, content centred inside) to the History and Downloads pages if it is confirmed to fix them — tier: L1 — owner: unassigned — files: `crates/arona_ui/src/history_page.rs`, `crates/arona_ui/src/downloads_page.rs` — done when: both pages scroll with long content
+- [x] Rename the crates `arc_*` to `arona_*` (folders, package names, imports, installer scripts, README, this plan) — tier: L3 — owner: unassigned — files: whole workspace — done when: `cargo test --workspace` passes, the installer builds, no `arc_` crate name is left. Done 2026-12-06 (the `target/` and CEF build caches rebuild once)
+- [x] Keep `README.md` and this plan current after the changes above — tier: L1 — owner: unassigned — done when: both match the code
 
 ### Nice to have (only if time allows)
 
@@ -75,7 +74,7 @@ The `arc_*` crate names are a leftover from the project's first name; renaming t
 ### Parked (decided: later)
 
 **Release pipeline.** Not part of v0.2 work; the owner will schedule it.
-- Finish the auto-updater (in the working tree, not committed: `arc_core::updater`, `arc_core/build.rs`, `scripts/update-cef.ps1`, `scripts/check-updates.ps1`, installer changes) and sign what it downloads
+- Finish the auto-updater (in the working tree, not committed: `arona_core::updater`, `arona_core/build.rs`, `scripts/update-cef.ps1`, `scripts/check-updates.ps1`, installer changes) and sign what it downloads
 - Code-sign the installer (SmartScreen currently warns)
 - Add CI (build and test on GitHub), a changelog and a `LICENSE` file
 - Bump the version from 0.1.0 when a release is cut
@@ -98,8 +97,8 @@ The `arc_*` crate names are a leftover from the project's first name; renaming t
 ## v0.1 milestones (done)
 
 - [x] Scaffold multi-crate workspace (`Cargo.toml`, `PLAN.md`, `.gitignore`) — tier: L2 — owner: antigravity — files: `Cargo.toml`, `PLAN.md`, `.gitignore` — done when: workspace manifests exist
-- [x] Implement `arc_motion` spring physics engine — tier: L2 — owner: antigravity — files: `crates/arc_motion/Cargo.toml`, `crates/arc_motion/src/lib.rs` — done when: `cargo test -p arc_motion` passes
-- [x] Implement `arc_core` data model, persistence, adblocker, boosts, and command bar — tier: L2 — owner: antigravity — files: `crates/arc_core/src/*.rs` — done when: `cargo test -p arc_core` passes
-- [x] Implement `arc_engine` `WebEngine` trait and the CEF backend — tier: L3 — owner: antigravity — files: `crates/arc_engine/src/*.rs` — done when: `cargo check -p arc_engine` passes
-- [x] Implement `arc_ui` GPUI chrome, spring motion loop, drawer, command bar, and peek windows — tier: L3 — owner: antigravity — files: `crates/arc_ui/src/*.rs` — done when: `cargo check -p arc_ui` passes
-- [x] Implement `arc_app` binary and `--smoke-test` verification mode — tier: L2 — owner: antigravity — files: `crates/arc_app/src/main.rs` — done when: `cargo build --workspace` and `arona.exe --smoke-test` succeed
+- [x] Implement `arona_motion` spring physics engine — tier: L2 — owner: antigravity — files: `crates/arona_motion/Cargo.toml`, `crates/arona_motion/src/lib.rs` — done when: `cargo test -p arona_motion` passes
+- [x] Implement `arona_core` data model, persistence, adblocker, boosts, and command bar — tier: L2 — owner: antigravity — files: `crates/arona_core/src/*.rs` — done when: `cargo test -p arona_core` passes
+- [x] Implement `arona_engine` `WebEngine` trait and the CEF backend — tier: L3 — owner: antigravity — files: `crates/arona_engine/src/*.rs` — done when: `cargo check -p arona_engine` passes
+- [x] Implement `arona_ui` GPUI chrome, spring motion loop, drawer, command bar, and peek windows — tier: L3 — owner: antigravity — files: `crates/arona_ui/src/*.rs` — done when: `cargo check -p arona_ui` passes
+- [x] Implement `arona_app` binary and `--smoke-test` verification mode — tier: L2 — owner: antigravity — files: `crates/arona_app/src/main.rs` — done when: `cargo build --workspace` and `arona.exe --smoke-test` succeed

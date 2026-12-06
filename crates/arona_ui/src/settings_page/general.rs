@@ -1,0 +1,687 @@
+use super::*;
+
+pub(super) fn render_general_section(
+    win: &BrowserWindow,
+    theme: &SpaceTheme,
+    cx: &mut Context<BrowserWindow>,
+) -> AnyElement {
+    let retard_mode = win.controller.read(cx).data.retard_mode;
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(16.))
+        .child(section_heading(
+            "General",
+            "Everyday basics: your search engine, spell check, videos, and default browser.",
+            theme,
+        ))
+        .children(render_browser_pref_cards(win, theme, cx))
+        .child(
+            section_card(theme)
+                .child(card_title("Just for fun", theme))
+                .child(toggle_row(
+                    "set-retard-mode",
+                    "Retard-mode",
+                    "Comic Sans everywhere and silly messages (purely cosmetic)",
+                    retard_mode,
+                    theme,
+                    |this, _, _, cx| {
+                        this.controller.update(cx, |c, cx| {
+                            c.data.retard_mode = !c.data.retard_mode;
+                            c.save_now();
+                            cx.notify();
+                        });
+                    },
+                    cx,
+                )),
+        )
+        .into_any_element()
+}
+
+/// One setting: bold label and one plain sentence on the left, its control on the right.
+fn setting_row(
+    label: &str,
+    desc: impl Into<SharedString>,
+    control: impl IntoElement,
+    theme: &SpaceTheme,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(card_title(label, theme).font_weight(FontWeight::SEMIBOLD))
+                .child(card_note(desc, theme)),
+        )
+        .child(div().flex().flex_none().items_center().gap(px(6.)).child(control))
+}
+
+/// Label and helper sentence stacked above a wrapping row of choices.
+fn choice_group(
+    label: &str,
+    desc: impl Into<SharedString>,
+    choices: Vec<impl IntoElement>,
+    theme: &SpaceTheme,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(card_title(label, theme).font_weight(FontWeight::SEMIBOLD))
+                .child(card_note(desc, theme)),
+        )
+        .child(div().flex().flex_wrap().gap(px(8.)).children(choices))
+}
+
+const SPELLCHECK_LANGUAGES: &[(&str, &str)] = &[
+    ("en-US", "English (US)"),
+    ("en-GB", "English (UK)"),
+    ("de-DE", "Deutsch"),
+    ("fr-FR", "Français"),
+    ("es-ES", "Español"),
+    ("it-IT", "Italiano"),
+    ("nl-NL", "Nederlands"),
+    ("pt-BR", "Português (BR)"),
+    ("pl-PL", "Polski"),
+    ("sv-SE", "Svenska"),
+    ("ru-RU", "Русский"),
+];
+
+/// Search, Writing, Videos, and Default browser cards for the General section.
+fn render_browser_pref_cards(
+    win: &BrowserWindow,
+    theme: &SpaceTheme,
+    cx: &mut Context<BrowserWindow>,
+) -> Vec<AnyElement> {
+    let active_profile = win.controller.read(cx).data.active_profile().clone();
+    let engine_btns: Vec<_> = SearchEngine::presets()
+        .into_iter()
+        .enumerate()
+        .map(|(i, eng)| {
+            let is_cur = eng == active_profile.search_engine;
+            let label = eng.label().to_owned();
+            pill_btn(
+                SharedString::from(format!("set-gen-eng-{i}")),
+                &label,
+                is_cur,
+                theme,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.controller.update(cx, |c, cx| {
+                    let pid = c.data.active_profile().id;
+                    if let Some(p) = c.data.profile_mut(pid) {
+                        p.search_engine = eng.clone();
+                    }
+                    c.save_now();
+                    cx.notify();
+                });
+            }))
+        })
+        .collect();
+
+    let (suggest_on, spell_on, spell_langs, engine_label) = {
+        let d = &win.controller.read(cx).data;
+        (
+            d.search_suggestions,
+            d.spellcheck_enabled,
+            d.spellcheck_languages.clone(),
+            d.active_profile().search_engine.label().to_owned(),
+        )
+    };
+    let is_default = arona_core::default_browser::is_default_browser();
+    let auto_pip_on = win.controller.read(cx).data.auto_pip;
+
+    let lang_btns: Vec<_> = SPELLCHECK_LANGUAGES
+        .iter()
+        .map(|&(code, label)| {
+            pill_btn(
+                SharedString::from(format!("spell-lang-{code}")),
+                label,
+                spell_langs.iter().any(|l| l == code),
+                theme,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.controller
+                    .update(cx, |c, cx| c.toggle_spellcheck_language(code, cx));
+            }))
+        })
+        .collect();
+
+    vec![
+        section_card(theme)
+            .child(card_title("Search", theme))
+            .child(choice_group(
+                "Search engine",
+                format!(
+                    "Used when you type something that isn't a web address. Applies to the \"{}\" profile.",
+                    active_profile.name
+                ),
+                engine_btns,
+                theme,
+            ))
+            .child(setting_row(
+                "Search suggestions",
+                format!(
+                    "Shows ideas as you type in the Command Bar. When on, what you type (except web addresses) is sent to {engine_label}."
+                ),
+                pill_btn("set-suggest", if suggest_on { "On" } else { "Off" }, suggest_on, theme)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.controller
+                            .update(cx, |c, cx| c.set_search_suggestions(!suggest_on, cx));
+                    })),
+                theme,
+            ))
+            .into_any_element(),
+        section_card(theme)
+            .child(card_title("Writing", theme))
+            .child(setting_row(
+                "Spell check",
+                "Underlines misspelled words as you type. Right-click a word for fixes.",
+                pill_btn("set-spell", if spell_on { "On" } else { "Off" }, spell_on, theme)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.controller
+                            .update(cx, |c, cx| c.set_spellcheck_enabled(!spell_on, cx));
+                    })),
+                theme,
+            ))
+            .when(spell_on, |d| {
+                d.child(choice_group(
+                    "Languages",
+                    "Pick every language you write in.",
+                    lang_btns,
+                    theme,
+                ))
+            })
+            .into_any_element(),
+        section_card(theme)
+            .child(card_title("Videos", theme))
+            .child(setting_row(
+                "Picture-in-Picture when you switch tabs",
+                "A playing video keeps going in a small floating window, and moves back when you return to its tab.",
+                pill_btn("set-auto-pip", if auto_pip_on { "On" } else { "Off" }, auto_pip_on, theme)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.controller
+                            .update(cx, |c, cx| c.set_auto_pip(!auto_pip_on, cx));
+                    })),
+                theme,
+            ))
+            .into_any_element(),
+        section_card(theme)
+            .child(card_title("Default browser", theme))
+            .child(if is_default {
+                setting_row(
+                    "Arona is your default browser",
+                    "Links you open from other apps open here.",
+                    div(),
+                    theme,
+                )
+            } else {
+                setting_row(
+                    "Arona is not your default browser",
+                    "Make it the default so links from other apps open here. Windows will ask you to confirm.",
+                    pill_btn("set-default-browser", "Make default", true, theme).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.controller.update(cx, |c, cx| c.make_default_browser(cx));
+                        }),
+                    ),
+                    theme,
+                )
+            })
+            .into_any_element(),
+    ]
+}
+
+pub(super) fn render_appearance_section(
+    win: &BrowserWindow,
+    theme: &SpaceTheme,
+    cx: &mut Context<BrowserWindow>,
+) -> AnyElement {
+    let (space, hidden_items, sidebar_width, sidebar_collapsed, hide_top_bar, hide_folder_counts, favorites_per_row, app_icon) = {
+        let ctrl = win.controller.read(cx);
+        (
+            ctrl.data.active_space().cloned(),
+            ctrl.data.hidden_top_bar_items.clone(),
+            ctrl.data.sidebar_width,
+            ctrl.data.sidebar_collapsed,
+            ctrl.data.hide_top_bar,
+            ctrl.data.hide_folder_counts,
+            ctrl.data.favorites_per_row,
+            ctrl.data.effective_app_icon().to_owned(),
+        )
+    };
+    let browser_icon_btns: Vec<_> = arona_core::model::APP_ICON_PRESETS
+        .iter()
+        .enumerate()
+        .map(|(i, &(id, label))| {
+            pill_btn(
+                SharedString::from(format!("set-browser-icon-{i}")),
+                label,
+                app_icon == id,
+                theme,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.controller.update(cx, |c, cx| c.set_app_icon(id, cx));
+            }))
+        })
+        .collect();
+    let hover_bg = subtle_white(0.08);
+    let space_id = space.as_ref().map(|s| s.id);
+    let cur_icon = space
+        .as_ref()
+        .map(|s| s.icon.clone())
+        .unwrap_or_else(|| "✦".to_owned());
+
+    let icon_choices = ["✦", "⌘", "⚡", "🌿", "🔥", "★", "◈", "🎧"];
+    let icon_btns: Vec<_> = icon_choices
+        .iter()
+        .enumerate()
+        .map(|(i, &glyph)| {
+            let active = cur_icon == glyph;
+            pill_btn(
+                SharedString::from(format!("set-app-icon-{i}")),
+                glyph,
+                active,
+                theme,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.controller.update(cx, |c, cx| {
+                    if let Some(sp) = c.data.active_space_mut() {
+                        sp.icon = glyph.to_owned();
+                    }
+                    c.save_now();
+                    cx.notify();
+                });
+            }))
+        })
+        .collect();
+
+    let swatches: Vec<_> = SpaceTheme::presets()
+        .into_iter()
+        .enumerate()
+        .map(|(i, preset)| {
+            let is_cur = preset.name == theme.name;
+            let p_clone = preset.clone();
+            div()
+                .id(SharedString::from(format!("set-app-swatch-{i}")))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .w(px(180.))
+                .px(px(12.))
+                .py(px(10.))
+                .rounded_lg()
+                .cursor_pointer()
+                .bg(hex_rgba(preset.sidebar_bg, 0.98))
+                .border_1()
+                .border_color(if is_cur {
+                    hex_rgba(preset.accent, 1.0)
+                } else {
+                    hex_rgba(preset.border, 0.7)
+                })
+                .text_color(hex_rgba(preset.text_primary, 1.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .w(px(10.))
+                                .h(px(10.))
+                                .rounded_full()
+                                .bg(hex_rgba(preset.frame_bg, 1.0))
+                                .border_1()
+                                .border_color(hex_rgba(preset.border, 0.9)),
+                        )
+                        .child(
+                            div()
+                                .w(px(10.))
+                                .h(px(10.))
+                                .rounded_full()
+                                .bg(hex_rgba(preset.accent, 1.0)),
+                        ),
+                )
+                .child(div().text_xs().truncate().child(SharedString::from(preset.name)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    let rgb = theme_color_for_target(&p_clone, this.color_picker_target);
+                    this.color_picker_hsv = rgb_to_hsv(rgb);
+                    this.color_hex_input.update(cx, |tf, cx| {
+                        tf.set_text(format_hex_color(rgb), window, cx);
+                    });
+                    this.controller.update(cx, |c, cx| {
+                        c.set_active_space_theme(p_clone.clone(), cx);
+                    });
+                }))
+        })
+        .collect();
+
+    let active_target = win.color_picker_target;
+    let current_rgb = theme_color_for_target(theme, active_target);
+    let color_picker_el = render_color_picker(
+        "set-cp",
+        active_target,
+        current_rgb,
+        win.color_picker_hsv,
+        &win.color_hex_input,
+        theme,
+        move |target, this: &mut BrowserWindow, window, cx| {
+            this.color_picker_target = target;
+            let rgb = {
+                let ctrl = this.controller.read(cx);
+                let t = ctrl
+                    .data
+                    .active_space()
+                    .map(|s| s.theme.clone())
+                    .unwrap_or_else(|| SpaceTheme::presets()[0].clone());
+                theme_color_for_target(&t, target)
+            };
+            this.color_picker_hsv = rgb_to_hsv(rgb);
+            this.color_hex_input.update(cx, |tf, cx| {
+                tf.set_text(format_hex_color(rgb), window, cx);
+            });
+            cx.notify();
+        },
+        move |hsv, rgb, this: &mut BrowserWindow, window, cx| {
+            let target = this.color_picker_target;
+            this.color_picker_hsv = hsv;
+            this.color_hex_input.update(cx, |tf, cx| {
+                tf.set_text(format_hex_color(rgb), window, cx);
+            });
+            this.controller.update(cx, |c, cx| {
+                c.set_active_space_color(target, rgb, cx);
+            });
+        },
+        cx,
+    );
+
+    let width_presets: &[(f32, &str)] = &[(210.0, "Narrow"), (256.0, "Normal"), (310.0, "Wide")];
+    let width_btns: Vec<_> = width_presets
+        .iter()
+        .enumerate()
+        .map(|(i, &(w, label))| {
+            let active = (sidebar_width - w).abs() < 6.0;
+            pill_btn(
+                SharedString::from(format!("set-sb-w-{i}")),
+                label,
+                active,
+                theme,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.sidebar_width_spring.snap(w);
+                this.controller.update(cx, |c, cx| {
+                    c.data.sidebar_width = w;
+                    c.data.sidebar_collapsed = false;
+                    c.save_now();
+                    cx.notify();
+                });
+            }))
+        })
+        .collect();
+
+    let fav_row_choices: &[(Option<u8>, &str)] = &[
+        (None, "Auto"),
+        (Some(2), "2"),
+        (Some(3), "3"),
+        (Some(4), "4"),
+        (Some(5), "5"),
+        (Some(6), "6"),
+    ];
+    let fav_row_btns: Vec<_> = fav_row_choices
+        .iter()
+        .enumerate()
+        .map(|(i, &(val, label))| {
+            let active = favorites_per_row == val;
+            pill_btn(
+                SharedString::from(format!("set-fav-cols-{i}")),
+                label,
+                active,
+                theme,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.controller
+                    .update(cx, |c, cx| c.set_favorites_per_row(val, cx));
+            }))
+        })
+        .collect();
+
+    let topbar_btns: Vec<_> = TopBarItem::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, &item)| {
+            let visible = !hidden_items.contains(&item);
+            div()
+                .id(SharedString::from(format!("set-app-tb-{i}")))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded_lg()
+                .cursor_pointer()
+                .when(visible, |d| {
+                    d.bg(hex_rgba(theme.accent, 0.22))
+                        .border_1()
+                        .border_color(hex_rgba(theme.accent, 0.75))
+                        .text_color(hex_rgba(theme.text_primary, 0.98))
+                })
+                .when(!visible, |d| {
+                    d.bg(hex_rgba(theme.frame_bg, 0.65))
+                        .border_1()
+                        .border_color(hex_rgba(theme.border, 0.45))
+                        .text_color(hex_rgba(theme.text_muted, 0.85))
+                        .hover(move |s| s.bg(hover_bg))
+                })
+                .text_xs()
+                .child(item.glyph())
+                .child(item.label())
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.controller.update(cx, |c, cx| {
+                        c.set_top_bar_item_visible(item, !visible, cx);
+                    });
+                }))
+        })
+        .collect();
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(16.))
+        .child(section_heading(
+            "Appearance",
+            "Change how Arona looks: colors, icons, the sidebar, and the top bar.",
+            theme,
+        ))
+        .child(
+            section_card(theme)
+                .child(card_title("Theme colors", theme))
+                .child(choice_group(
+                    "Ready-made themes",
+                    "Pick a look for the Space you're in. It changes right away.",
+                    swatches,
+                    theme,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(card_title("Custom colors", theme).font_weight(FontWeight::SEMIBOLD))
+                                .child(card_note(
+                                    "Fine-tune any color by hand. Pure black (#000000) works too.",
+                                    theme,
+                                )),
+                        )
+                        .child(color_picker_el),
+                ),
+        )
+        .child(
+            section_card(theme)
+                .child(card_title("Space name and icon", theme))
+                .child(card_note("Rename the Space you're in, then pick a small icon for it.", theme))
+                .child({
+                    let space_name_tf = win
+                        .settings_inputs
+                        .as_ref()
+                        .expect("settings_inputs initialized")
+                        .space_name
+                        .clone();
+                    let space_name_save = space_name_tf.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().flex_1().child(space_name_tf))
+                        .child(
+                            pill_btn("set-sp-save-name", "Save name", true, theme).on_click(
+                                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    let name = space_name_save.read(cx).text().trim().to_owned();
+                                    if !name.is_empty()
+                                        && let Some(sid) = space_id
+                                    {
+                                        this.controller.update(cx, |c, cx| {
+                                            if let Some(sp) = c.data.spaces.iter_mut().find(|s| s.id == sid) {
+                                                sp.name = name;
+                                            }
+                                            c.save_now();
+                                            c.show_toast("Space name saved", cx);
+                                        });
+                                    }
+                                }),
+                            ),
+                        )
+                })
+                .child(div().flex().flex_wrap().gap(px(6.)).children(icon_btns)),
+        )
+        .child(
+            section_card(theme)
+                .child(card_title("Sidebar", theme))
+                .child(setting_row(
+                    "Show or hide",
+                    "The list of tabs on the left side of the window.",
+                    pill_btn(
+                        "set-sb-collapse",
+                        if sidebar_collapsed { "Show sidebar" } else { "Hide sidebar" },
+                        sidebar_collapsed,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.controller.update(cx, |c, cx| c.toggle_sidebar(cx));
+                    })),
+                    theme,
+                ))
+                .child(choice_group(
+                    "Width",
+                    "How much room the sidebar takes up.",
+                    width_btns,
+                    theme,
+                ))
+                .child(choice_group(
+                    "Favorites per row",
+                    "How many favorite site tiles fit on each row at the top of the sidebar.",
+                    fav_row_btns,
+                    theme,
+                ))
+                .child(setting_row(
+                    "Folder item counts",
+                    "Shows how many items are inside a closed pinned folder.",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            pill_btn("set-fc-show", "Show", !hide_folder_counts, theme).on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    if this.controller.read(cx).data.hide_folder_counts {
+                                        this.controller
+                                            .update(cx, |c, cx| c.toggle_folder_counts(cx));
+                                    }
+                                }),
+                            ),
+                        )
+                        .child(
+                            pill_btn("set-fc-hide", "Hide", hide_folder_counts, theme).on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    if !this.controller.read(cx).data.hide_folder_counts {
+                                        this.controller
+                                            .update(cx, |c, cx| c.toggle_folder_counts(cx));
+                                    }
+                                }),
+                            ),
+                        ),
+                    theme,
+                )),
+        )
+        .child(
+            section_card(theme)
+                .child(card_title("Top bar", theme))
+                .child(setting_row(
+                    "Show or hide",
+                    "The strip across the top of the window. Shortcut: Ctrl+Shift+B.",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                                pill_btn("set-tb-show", "Show", !hide_top_bar, theme).on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        if this.controller.read(cx).data.hide_top_bar {
+                                            this.controller
+                                                .update(cx, |c, cx| c.toggle_top_bar(cx));
+                                        }
+                                    }),
+                                ),
+                            )
+                            .child(
+                                pill_btn("set-tb-hide", "Hide", hide_top_bar, theme).on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        if !this.controller.read(cx).data.hide_top_bar {
+                                            this.controller
+                                                .update(cx, |c, cx| c.toggle_top_bar(cx));
+                                        }
+                                    }),
+                                ),
+                            ),
+                    theme,
+                ))
+                .child(setting_row(
+                    "Top bar buttons",
+                    "Click a button to show or hide it. Highlighted buttons are shown.",
+                    pill_btn("set-app-tb-reset", "Reset", false, theme).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.controller.update(cx, |c, cx| c.reset_top_bar_items(cx));
+                        }),
+                    ),
+                    theme,
+                ))
+                .child(div().flex().flex_wrap().gap(px(6.)).children(topbar_btns)),
+        )
+        .child(
+            section_card(theme)
+                .child(card_title("App icon", theme))
+                .child(card_note(
+                    "The Arona icon shown on your window and in the Windows taskbar.",
+                    theme,
+                ))
+                .child(div().flex().flex_wrap().gap(px(8.)).children(browser_icon_btns)),
+        )
+        .into_any_element()
+}

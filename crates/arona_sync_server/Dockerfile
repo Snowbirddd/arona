@@ -2,12 +2,12 @@ FROM rust:alpine AS builder
 RUN apk add --no-cache build-base musl-dev
 WORKDIR /app
 COPY Cargo.lock ./
-COPY crates/arc_core ./crates/arc_core
+COPY crates/arona_core ./crates/arona_core
 COPY crates/arona_sync_server ./crates/arona_sync_server
 RUN cat << 'EOF' > Cargo.toml
 [workspace]
 resolver = "3"
-members = ["crates/arc_core", "crates/arona_sync_server"]
+members = ["crates/arona_core", "crates/arona_sync_server"]
 
 [workspace.package]
 version = "0.1.0"

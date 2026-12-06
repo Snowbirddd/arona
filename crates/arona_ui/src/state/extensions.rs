@@ -1,0 +1,971 @@
+//! Extension lifecycle, boost/zapper/reader-mode, and adblock/filter-list methods on BrowserController.
+
+use super::*;
+
+impl BrowserController {
+    /// Toggles the floating radial/honeycomb extension bubble cluster popup near `anchor`.
+    pub fn open_extension_cluster(&mut self, anchor: Point<Pixels>, cx: &mut Context<Self>) {
+        self.extension_cluster_seq = self.extension_cluster_seq.wrapping_add(1);
+        let seq = self.extension_cluster_seq;
+
+        if let Some(prev) = self.extension_cluster_window.take() {
+            cx.spawn(async move |_, cx| {
+                let _ = cx.update(|cx| {
+                    let _ = prev.update(cx, |_, win, _| win.remove_window());
+                });
+            })
+            .detach();
+            return;
+        }
+
+        self.dismiss_pending_page_context_menu();
+        let existing_ctx = self.context_menu_window.take();
+        let profile_id = self.data.active_profile().id;
+        let entries: Vec<crate::extension_cluster::ExtensionBubbleEntry> = self
+            .data
+            .extensions_for_profile(profile_id)
+            .into_iter()
+            .filter(|ext| ext.enabled)
+            .map(|ext| crate::extension_cluster::ExtensionBubbleEntry {
+                runtime_id: ext.runtime_id.clone(),
+                name: ext.name.clone(),
+                icon: self.extension_icons.get(&ext.runtime_id).cloned(),
+                has_popup: ext.default_popup.is_some(),
+                has_options: ext.options_page.is_some(),
+            })
+            .collect();
+
+        let (win_w, win_h) = crate::extension_cluster::cluster_window_dimensions(entries.len());
+        let (display_id, anchor_bounds, display_bounds) = self.cached_anchor_bounds();
+
+        cx.spawn(async move |this, cx| {
+            let _ = cx.update(|cx| {
+                if let Some(handle) = existing_ctx {
+                    let _ = handle.update(cx, |_, window, _| {
+                        window.remove_window();
+                    });
+                }
+                let Some(controller_entity) = this.upgrade() else {
+                    return;
+                };
+                if controller_entity.read(cx).extension_cluster_seq != seq {
+                    return;
+                }
+
+                let bounds = if let Some(parent_bounds) = anchor_bounds {
+                    let x = parent_bounds.origin.x + anchor.x - px(43.0);
+                    let y = parent_bounds.origin.y + anchor.y - px(88.0);
+                    clamp_bounds_to_display(
+                        Bounds {
+                            origin: point(x, y),
+                            size: size(px(win_w), px(win_h)),
+                        },
+                        display_bounds,
+                    )
+                } else {
+                    Bounds::centered(display_id, size(px(win_w), px(win_h)), cx)
+                };
+
+                let options = WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: None,
+                    focus: true,
+                    show: true,
+                    kind: WindowKind::PopUp,
+                    is_movable: false,
+                    is_resizable: false,
+                    is_minimizable: false,
+                    display_id,
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    ..Default::default()
+                };
+
+                let ctrl_for_view = controller_entity.clone();
+                if let Ok(win_handle) = cx.open_window(options, move |window, cx| {
+                    crate::popup_frame::strip_popup_window_frame(window);
+                    cx.new(|cx| {
+                        crate::extension_cluster::ExtensionClusterWindow::new(
+                            ctrl_for_view.clone(),
+                            entries,
+                            window,
+                            cx,
+                        )
+                    })
+                }) {
+                    controller_entity.update(cx, |ctrl, _| {
+                        ctrl.extension_cluster_window = Some(win_handle.into());
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn sync_adblock_to_engine(&self) {
+        // Space switches etc. call this often; only rebuild when the inputs actually changed.
+        // Only retain raw rule strings (debug mode) while the Request Logger page is open.
+        let debug_rules =
+            self.settings_page_open && self.settings_section == SettingsSection::AdblockLogger;
+        if self.adblock.read().source_key() == self.data.adblock_source_key_with_debug(debug_rules) {
+            return;
+        }
+        let next = Arc::new(self.data.rebuild_adblock_engine_with_debug(debug_rules));
+        *self.adblock.write() = Arc::clone(&next);
+        self.engine.update_adblock(next);
+    }
+
+    /// Downloads filter lists off the UI thread. `only`: refresh just that URL/path;
+    /// otherwise every enabled list (all when `force`, else only ones older than 7 days).
+    pub fn refresh_filter_lists(&mut self, only: Option<String>, force: bool, cx: &mut Context<Self>) {
+        let now = Utc::now();
+        let subs: Vec<_> = self
+            .data
+            .filter_subscriptions
+            .iter()
+            .filter(|s| match &only {
+                Some(u) => &s.url == u,
+                None => s.enabled && (force || s.is_stale(now)),
+            })
+            .cloned()
+            .collect();
+        if subs.is_empty() {
+            return;
+        }
+        if force || only.is_some() {
+            self.show_toast(format!("Updating {} filter list(s)…", subs.len()), cx);
+        }
+        let (tx, rx) = flume::bounded(1);
+        std::thread::spawn(move || {
+            let res: Vec<_> = subs
+                .iter()
+                .map(|s| (s.url.clone(), arona_core::filter_lists::download(s)))
+                .collect();
+            let _ = tx.send(res);
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(res) = rx.recv_async().await {
+                let _ = this.update(cx, |c, cx| {
+                    let mut errors = Vec::new();
+                    for (url, r) in res {
+                        match r {
+                            Ok(count) => {
+                                if let Some(s) =
+                                    c.data.filter_subscriptions.iter_mut().find(|s| s.url == url)
+                                {
+                                    s.rule_count = count;
+                                    s.last_updated = Some(Utc::now());
+                                }
+                            }
+                            Err(e) => errors.push(e),
+                        }
+                    }
+                    c.sync_adblock_to_engine();
+                    c.apply_boost_live_to_active_tab();
+                    c.save_now();
+                    if force || only.is_some() {
+                        match errors.first() {
+                            Some(e) => c.show_toast(format!("Filter list update failed: {e}"), cx),
+                            None => c.show_toast("Filter lists updated", cx),
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn toggle_adblock_for_current_site(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = self.current_host() else {
+            return;
+        };
+        self.toggle_adblock_for_host(&host, cx);
+    }
+
+    pub fn is_adblock_disabled_for_host(&self, host: &str) -> bool {
+        let lower = host.trim().to_ascii_lowercase();
+        let clean = lower.strip_prefix("www.").unwrap_or(&lower);
+        if clean.is_empty() {
+            return false;
+        }
+        self.adblock.read().is_host_allowlisted(clean)
+            || self.data.adblock_allowlist.iter().any(|h| {
+                let hl = h.trim().to_ascii_lowercase();
+                hl.strip_prefix("www.").unwrap_or(&hl) == clean
+            })
+    }
+
+    pub fn toggle_adblock_for_host(&mut self, host: &str, cx: &mut Context<Self>) {
+        let lower = host.trim().to_ascii_lowercase();
+        let clean = lower.strip_prefix("www.").unwrap_or(&lower).to_owned();
+        if clean.is_empty() || clean.contains(char::is_whitespace) {
+            return;
+        }
+        if let Some(pos) = self.data.adblock_allowlist.iter().position(|h| {
+            let hl = h.trim().to_ascii_lowercase();
+            hl.strip_prefix("www.").unwrap_or(&hl) == clean
+        }) {
+            self.data.adblock_allowlist.remove(pos);
+            self.show_toast(format!("Shield enabled on {clean}"), cx);
+        } else {
+            self.data.adblock_allowlist.push(clean.clone());
+            self.show_toast(format!("Shield paused on {clean}"), cx);
+        }
+        self.sync_adblock_to_engine();
+        self.apply_boost_live_to_active_tab();
+        self.save_now();
+        cx.notify();
+    }
+
+    pub fn blocked_count_for_tab(&self, tab_id: TabId) -> usize {
+        self.tab_blocked_counts.get(&tab_id).copied().unwrap_or(0)
+    }
+
+    /// Launches the built-in uBO-style Element Picker overlay on the active web tab.
+    pub fn start_element_picker(&mut self, cx: &mut Context<Self>) {
+        let Some(tid) = self.data.active_tab_id() else {
+            return;
+        };
+        if !self.engine.has_view(tid) {
+            return;
+        }
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let js = arona_core::boosts::ADBLOCK_ELEMENT_PICKER_JS
+            .replace(arona_core::boosts::ADBLOCK_PICKER_NONCE_PLACEHOLDER, &nonce);
+        self.picker_armed = Some((tid, nonce));
+        self.engine.execute_script(tid, &js);
+        self.engine.focus_view(tid);
+        self.show_toast("Element Picker active — click any element to block", cx);
+    }
+
+    /// Opens the built-in uBO-style Request Logger inside Settings for `tab_id` (or active tab).
+    pub fn open_adblock_logger(&mut self, tab_id: Option<TabId>, cx: &mut Context<Self>) {
+        self.logger_tab_id = tab_id.or_else(|| self.data.active_tab_id());
+        self.open_settings_page(Some(SettingsSection::AdblockLogger), cx);
+    }
+
+    pub fn clear_adblock_logger(&mut self, tab_id: Option<TabId>, cx: &mut Context<Self>) {
+        if let Some(tid) = tab_id
+            .or(self.logger_tab_id)
+            .or_else(|| self.data.active_tab_id())
+        {
+            self.tab_network_logs.remove(&tid);
+        }
+        cx.notify();
+    }
+
+    /// Appends a custom adblock rule to My Filters, rebuilds the engine, and applies live.
+    pub fn add_adblock_rule(&mut self, rule: String, cx: &mut Context<Self>) {
+        let trimmed = rule.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        if !self.data.adblock_rules.iter().any(|r| r == &trimmed) {
+            self.data.adblock_rules.push(trimmed);
+        }
+        self.sync_adblock_to_engine();
+        self.apply_boost_live_to_active_tab();
+        self.save_now();
+        cx.notify();
+    }
+
+    pub fn open_site_info_popover(&mut self, anchor: Point<Pixels>, cx: &mut Context<Self>) {
+        let (tab_id, url) = self
+            .data
+            .active_tab()
+            .map(|t| (t.id, t.url.clone()))
+            .unwrap_or_else(|| (TabId::new(), "arona://newtab".to_owned()));
+        let existing = self.site_info_window.take();
+        let existing_ctx = self.context_menu_window.take();
+        cx.spawn(async move |this, cx| {
+            let _ = cx.update(|cx| {
+                if let Some(handle) = existing {
+                    let _ = handle.update(cx, |_, window, _| {
+                        window.remove_window();
+                    });
+                }
+                if let Some(handle) = existing_ctx {
+                    let _ = handle.update(cx, |_, window, _| {
+                        window.remove_window();
+                    });
+                }
+                let Some(ctrl_entity) = this.upgrade() else {
+                    return;
+                };
+                let handle = crate::site_info_popover::open_site_info_popover(
+                    ctrl_entity.clone(),
+                    tab_id,
+                    url,
+                    anchor,
+                    cx,
+                );
+                ctrl_entity.update(cx, |ctrl, _| {
+                    ctrl.site_info_window = handle;
+                });
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_site_permission(
+        &mut self,
+        host: &str,
+        kind: SitePermissionKind,
+        decision: PermissionDecision,
+        cx: &mut Context<Self>,
+    ) {
+        self.data.set_site_permission(host, kind, decision);
+        self.engine
+            .update_site_permissions(self.data.site_permissions.clone());
+        self.mark_dirty(cx);
+        cx.notify();
+    }
+
+    pub fn clear_site_data(&mut self, host: &str, cx: &mut Context<Self>) {
+        let clean = host.trim();
+        if clean.is_empty() {
+            return;
+        }
+        self.engine.clear_site_cookies(clean);
+        self.show_toast(format!("Cleared cookies for {clean}"), cx);
+    }
+
+    /// Captures the active live tab as a PNG into Downloads and pins an Image card to the first Easel.
+    pub fn capture_active_tab_screenshot(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.data.active_tab().cloned() else {
+            self.show_toast("No active tab to capture", cx);
+            return;
+        };
+        if arona_core::url_util::is_internal_page_url(&tab.url) || !self.engine.is_view_live(tab.id) {
+            self.show_toast("Open a webpage to capture a screenshot", cx);
+            return;
+        }
+        let dir = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
+        let stamp = Local::now().format("%Y%m%d_%H%M%S");
+        let filename = format!("Arona_Capture_{stamp}.png");
+        let dest = dir.join(&filename);
+        match self.engine.capture_view_png(tab.id, &dest) {
+            Ok(saved_path) => {
+                let easel_id = if let Some(first) = self.data.easels.first() {
+                    first.id
+                } else {
+                    self.data.create_easel("Captures")
+                };
+                let card_title = if tab.title.trim().is_empty() {
+                    display_host(&tab.url)
+                } else {
+                    tab.title.clone()
+                };
+                let card = EaselCard {
+                    id: Uuid::new_v4(),
+                    kind: EaselCardKind::Image,
+                    title: card_title,
+                    content: format!("Captured {}", display_host(&tab.url)),
+                    url: (!tab.url.is_empty()).then_some(tab.url.clone()),
+                    image_path: Some(saved_path.to_string_lossy().into_owned()),
+                    color_hex: 0x15171C,
+                    created_at: Utc::now(),
+                };
+                self.data.add_easel_card(easel_id, card);
+                self.save_now();
+                self.show_toast(format!("Captured {filename} → Downloads & Easels"), cx);
+            }
+            Err(err) => {
+                self.show_toast(format!("Screenshot failed: {err}"), cx);
+            }
+        }
+    }
+
+    /// Toggles the distraction-free offline Reader Mode overlay (`Alt+R`) on the active live tab.
+    pub fn toggle_reader_mode(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.data.active_tab() else {
+            self.show_toast("No active tab for Reader Mode", cx);
+            return;
+        };
+        if arona_core::url_util::is_internal_page_url(&tab.url) || !self.engine.is_view_live(tab.id) {
+            self.show_toast("Open an article or webpage for Reader Mode", cx);
+            return;
+        }
+        let js = compile_reader_mode_toggle_script();
+        self.engine.execute_script(tab.id, js);
+        self.show_toast("Toggled Reader Mode (Alt+R)", cx);
+    }
+
+    pub fn apply_boost_live_to_active_tab(&self) {
+        let Some(tab_id) = self.data.active_tab_id() else {
+            return;
+        };
+        let Some(tab) = self.data.tabs.get(&tab_id) else {
+            return;
+        };
+        let host = extract_host(&tab.url).unwrap_or_default();
+        let boost = self.data.boost_for_host(&host);
+        let cosmetic = self.adblock.read().cosmetic_css(&host);
+        let live_js = compile_live_boost_update(boost, &cosmetic);
+        self.engine.execute_script(tab_id, &live_js);
+
+        let full_init = self.build_init_script_for_url(&tab.url);
+        self.engine.update_init_script(tab_id, &full_init);
+    }
+
+    pub fn save_boost_and_apply(
+        &mut self,
+        host: String,
+        enabled: bool,
+        css: String,
+        js: String,
+        tint: BoostTint,
+        cx: &mut Context<Self>,
+    ) {
+        self.data
+            .upsert_boost_for_host(&host, enabled, css, js.clone(), tint);
+        self.apply_boost_live_to_active_tab();
+        if enabled && !js.trim().is_empty()
+            && let Some(tab_id) = self.data.active_tab_id()
+        {
+            self.engine.execute_script(tab_id, &js);
+        }
+        self.mark_dirty(cx);
+        self.show_toast(format!("Boost applied for {host}"), cx);
+    }
+
+    pub fn toggle_zap_mode(&mut self, cx: &mut Context<Self>) {
+        let Some(tab_id) = self.data.active_tab_id() else {
+            return;
+        };
+        self.zap_mode_active = !self.zap_mode_active;
+        let nonce = if self.zap_mode_active {
+            let n = uuid::Uuid::new_v4().simple().to_string();
+            self.zap_armed = Some((tab_id, n.clone()));
+            n
+        } else {
+            self.zap_armed = None;
+            String::new()
+        };
+        let script = compile_zap_mode_script(self.zap_mode_active, &nonce);
+        self.engine.execute_script(tab_id, &script);
+        if self.zap_mode_active {
+            self.engine.focus_view(tab_id);
+            self.show_toast("Element Zapper active — click elements to hide, Esc to exit", cx);
+        } else {
+            self.show_toast("Element Zapper exited", cx);
+        }
+        cx.notify();
+    }
+
+    pub fn add_userscript(&mut self, name: String, pattern: String, js: String, cx: &mut Context<Self>) {
+        self.data.userscripts.push(Userscript {
+            id: UserscriptId::new(),
+            name,
+            host_pattern: if pattern.trim().is_empty() {
+                "*".to_owned()
+            } else {
+                pattern
+            },
+            enabled: true,
+            js,
+        });
+        self.apply_boost_live_to_active_tab();
+        self.mark_dirty(cx);
+        self.show_toast("Userscript added", cx);
+    }
+
+    /// Phase 3 sole-blocker coexistence: on a profile's first extension sync, disable overlapping
+    /// external adblock extensions (e.g. AdGuard MV3) once if that profile's built-in shield is on.
+    /// Runs after CEF's sync so the sync cannot overwrite it.
+    pub(super) fn disable_external_adblockers_once(
+        &mut self,
+        webview_profile: &str,
+        pid: ProfileId,
+        cx: &mut Context<Self>,
+    ) {
+        let shield_on = self
+            .data
+            .profiles
+            .iter()
+            .any(|p| p.id == pid && p.adblock_enabled);
+        let done = &mut self.data.adblock_extra.disabled_external_adblockers_profiles;
+        if !shield_on || done.iter().any(|p| p == webview_profile) {
+            return;
+        }
+        done.push(webview_profile.to_owned());
+        let mut to_disable = Vec::new();
+        for ext in self.data.extensions.iter_mut().filter(|e| {
+            e.profile_id == pid
+                && e.enabled
+                && arona_core::site_controls::is_external_adblocker_extension(&e.name, &e.runtime_id)
+        }) {
+            ext.enabled = false;
+            to_disable.push(ext.runtime_id.clone());
+        }
+        for rid in &to_disable {
+            self.engine.set_extension_enabled(webview_profile, rid, false);
+        }
+        if !to_disable.is_empty() {
+            self.show_toast(
+                "Disabled overlapping adblock extension(s) — built-in shield is active",
+                cx,
+            );
+        }
+    }
+
+    pub(super) fn profile_id_for_webview(&self, webview_profile: &str) -> Option<ProfileId> {
+        self.data
+            .profiles
+            .iter()
+            .find(|p| p.webview_profile == webview_profile)
+            .map(|p| p.id)
+    }
+
+    pub(super) fn cache_extension_icon(&mut self, ext: &InstalledExtension) {
+        if ext.folder_path.is_empty() {
+            return;
+        }
+        if let Some(rel) = ext.icon_rel_path.as_deref()
+            && let Some(icon_path) = resolve_safe_rel_path(Path::new(&ext.folder_path), rel)
+            && let Some(img) = load_image_from_path(&icon_path)
+        {
+            self.extension_icons.insert(ext.runtime_id.clone(), img);
+        }
+    }
+
+    /// Scans local Chromium browser profiles for extensions and syncs runtime extensions for the active profile.
+    pub fn refresh_extensions_discovery(&mut self, cx: &mut Context<Self>) {
+        if self.browser_profiles.is_empty() {
+            self.browser_profiles = discover_browser_profiles();
+        }
+        self.discovered_browser_extensions = discover_chromium_extensions(&self.browser_profiles);
+        let profile = self.data.active_profile().clone();
+        if !profile.incognito {
+            self.engine.list_extensions(&profile.webview_profile);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn spawn_managed_extension_install<F>(
+        &mut self,
+        status_msg: String,
+        folder_prefix: &str,
+        cx: &mut Context<Self>,
+        work: F,
+    ) where
+        F: FnOnce(&Path) -> Result<(ParsedManifest, ExtensionSource, Option<String>), String>
+            + Send
+            + 'static,
+    {
+        let profile = self.data.active_profile().clone();
+        if profile.incognito {
+            let msg = "Extensions cannot be installed in a Private/Incognito profile".to_owned();
+            self.extension_status_msg = Some(msg.clone());
+            self.show_toast(msg, cx);
+            return;
+        }
+
+        self.extension_install_busy = true;
+        self.extension_status_msg = Some(status_msg);
+        cx.notify();
+
+        let dest_dir = self
+            .extensions_dir
+            .join(format!("{folder_prefix}_{}", Uuid::new_v4().simple()));
+        let dest_for_thread = dest_dir.clone();
+        let (tx, rx) = flume::bounded(1);
+        std::thread::spawn(move || {
+            let res = work(&dest_for_thread);
+            if res.is_err() {
+                let _ = std::fs::remove_dir_all(&dest_for_thread);
+            }
+            let _ = tx.send(res);
+        });
+
+        let profile_id = profile.id;
+        let webview_profile = profile.webview_profile;
+        cx.spawn(async move |this, cx| {
+            let recv = rx.recv_async().await;
+            let _ = this.update(cx, |ctrl, cx| match recv {
+                Ok(Ok((manifest, source, store_id))) => {
+                    let folder_key = normalize_ext_folder_key(&dest_dir);
+                    let folder_str = dest_dir.to_string_lossy().into_owned();
+                    ctrl.pending_extension_installs.insert(
+                        (webview_profile.clone(), folder_key),
+                        (profile_id, manifest.clone(), source, store_id, true),
+                    );
+                    ctrl.extension_status_msg =
+                        Some(format!("Registering \"{}\" in Arona...", manifest.name));
+                    ctrl.engine.add_extension(&webview_profile, &folder_str);
+                    cx.notify();
+                }
+                Ok(Err(err)) => {
+                    ctrl.extension_install_busy = false;
+                    let msg = format!("Extension install failed: {err}");
+                    ctrl.extension_status_msg = Some(msg.clone());
+                    ctrl.show_toast(msg, cx);
+                }
+                Err(_) => {
+                    ctrl.extension_install_busy = false;
+                    let msg = "Extension install task aborted unexpectedly".to_owned();
+                    ctrl.extension_status_msg = Some(msg.clone());
+                    ctrl.show_toast(msg, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Downloads and installs a Chrome Web Store or Edge Add-ons extension from a URL or 32-char ID.
+    pub fn install_extension_from_store_input(&mut self, raw: String, cx: &mut Context<Self>) {
+        let Some((store_kind, ext_id)) = parse_store_extension_target(&raw) else {
+            let msg =
+                "Enter a valid 32-char extension ID or Chrome Web Store / Edge Add-ons URL"
+                    .to_owned();
+            self.extension_status_msg = Some(msg.clone());
+            self.show_toast(msg, cx);
+            return;
+        };
+
+        let source = match store_kind {
+            StoreKind::ChromeWebStore => ExtensionSource::ChromeWebStore,
+            StoreKind::EdgeAddons => ExtensionSource::EdgeAddons,
+        };
+        let prefix = ext_id.clone();
+        let status = format!("Downloading extension {ext_id}...");
+        self.spawn_managed_extension_install(status, &prefix, cx, move |dest_dir| {
+            let bytes = download_store_crx(store_kind, &ext_id)?;
+            let (manifest, crx_store_id) = extract_crx_or_zip_to_dir(&bytes, dest_dir)?;
+            // Pin the package to the ID that was requested: a mismatched key means the
+            // download is not the extension the user asked for.
+            if crx_store_id.as_deref().is_some_and(|id| id != ext_id) {
+                return Err(format!(
+                    "Downloaded package ID {} does not match requested {ext_id}",
+                    crx_store_id.unwrap_or_default()
+                ));
+            }
+            Ok((manifest, source, Some(ext_id)))
+        });
+    }
+
+    /// Extracts and installs a local `.crx` or `.zip` extension archive into managed storage.
+    pub fn install_extension_from_archive(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let status = format!("Extracting {}...", path.display());
+        self.spawn_managed_extension_install(status, "pkg", cx, move |dest_dir| {
+            let bytes = std::fs::read(&path)
+                .map_err(|e| format!("Failed reading {}: {e}", path.display()))?;
+            // Unverified: no store ID is claimed for a local package.
+            let manifest = extract_local_archive_to_dir(&bytes, dest_dir)?;
+            Ok((manifest, ExtensionSource::CrxOrZip, None))
+        });
+    }
+
+    /// Installs an unpacked extension directory, optionally copying it into managed storage.
+    pub fn install_extension_from_unpacked_folder(
+        &mut self,
+        src_dir: PathBuf,
+        copy_to_managed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if copy_to_managed || folder_has_reserved_chromium_entries(&src_dir) {
+            let status = format!("Copying {}...", src_dir.display());
+            self.spawn_managed_extension_install(status, "unpacked", cx, move |dest_dir| {
+                copy_unpacked_extension_to_managed_dir(&src_dir, dest_dir)?;
+                // Unverified source: never let its manifest key claim another extension's ID.
+                arona_core::extensions::strip_manifest_key(dest_dir)?;
+                let manifest = parse_extension_manifest(dest_dir)?;
+                Ok((manifest, ExtensionSource::Unpacked, None))
+            });
+            return;
+        }
+
+        // Loaded in place, so its manifest can't be changed: refuse if it would take over the
+        // ID of an extension that is already installed.
+        let runtime_id = arona_core::extensions::compute_chromium_extension_id(&src_dir);
+        if self
+            .data
+            .extensions
+            .iter()
+            .any(|e| e.runtime_id == runtime_id)
+        {
+            let msg = format!(
+                "This folder uses the ID of an installed extension ({runtime_id}); remove that one first"
+            );
+            self.extension_status_msg = Some(msg.clone());
+            self.show_toast(msg, cx);
+            return;
+        }
+
+        let profile = self.data.active_profile().clone();
+        if profile.incognito {
+            let msg = "Extensions cannot be installed in a Private/Incognito profile".to_owned();
+            self.extension_status_msg = Some(msg.clone());
+            self.show_toast(msg, cx);
+            return;
+        }
+
+        match parse_extension_manifest(&src_dir) {
+            Ok(manifest) => {
+                let folder_key = normalize_ext_folder_key(&src_dir);
+                let folder_str = src_dir.to_string_lossy().into_owned();
+                self.extension_install_busy = true;
+                self.extension_status_msg =
+                    Some(format!("Registering \"{}\" in Arona...", manifest.name));
+                self.pending_extension_installs.insert(
+                    (profile.webview_profile.clone(), folder_key),
+                    (profile.id, manifest, ExtensionSource::Unpacked, None, false),
+                );
+                self.engine.add_extension(&profile.webview_profile, &folder_str);
+                cx.notify();
+            }
+            Err(err) => {
+                let msg = format!("Invalid unpacked extension: {err}");
+                self.extension_status_msg = Some(msg.clone());
+                self.show_toast(msg, cx);
+            }
+        }
+    }
+
+    /// Imports a locally discovered Chromium browser extension by index into managed storage.
+    pub fn import_discovered_browser_extension(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let Some(discovered) = self.discovered_browser_extensions.get(idx).cloned() else {
+            return;
+        };
+        let status = format!("Importing \"{}\"...", discovered.name);
+        let prefix = discovered.store_id.clone();
+        self.spawn_managed_extension_install(status, &prefix, cx, move |dest_dir| {
+            let manifest =
+                copy_unpacked_extension_to_managed_dir(&discovered.folder_path, dest_dir)?;
+            Ok((
+                manifest,
+                ExtensionSource::ImportedBrowser(discovered.browser_label),
+                Some(discovered.store_id),
+            ))
+        });
+    }
+
+    /// Toggles enabled/disabled state in the active profile's WebView2 extension runtime.
+    pub fn toggle_extension_enabled(&mut self, runtime_id: String, cx: &mut Context<Self>) {
+        let profile = self.data.active_profile().clone();
+        if profile.incognito {
+            self.show_toast("Extensions are unavailable in Private/Incognito profiles", cx);
+            return;
+        }
+        let Some(ext) = self
+            .data
+            .extensions_for_profile(profile.id)
+            .into_iter()
+            .find(|e| e.runtime_id == runtime_id)
+        else {
+            return;
+        };
+        let next_enabled = !ext.enabled;
+        self.engine
+            .set_extension_enabled(&profile.webview_profile, &runtime_id, next_enabled);
+    }
+
+    /// Toggles whether an extension is pinned as a top-bar toolbar icon for the active profile.
+    pub fn toggle_extension_pin(&mut self, runtime_id: String, cx: &mut Context<Self>) {
+        let profile_id = self.data.active_profile().id;
+        let Some(cur_pinned) = self
+            .data
+            .extensions_for_profile(profile_id)
+            .into_iter()
+            .find(|e| e.runtime_id == runtime_id)
+            .map(|e| e.pinned_to_toolbar)
+        else {
+            return;
+        };
+        if self
+            .data
+            .set_extension_pinned(profile_id, &runtime_id, !cur_pinned)
+        {
+            self.save_now();
+            cx.notify();
+        }
+    }
+
+    /// Requests WebView2 to uninstall and remove `runtime_id` from the active profile.
+    pub fn remove_extension(&mut self, runtime_id: String, cx: &mut Context<Self>) {
+        let profile = self.data.active_profile().clone();
+        if profile.incognito {
+            self.show_toast("Extensions are unavailable in Private/Incognito profiles", cx);
+            return;
+        }
+        self.engine
+            .remove_extension(&profile.webview_profile, &runtime_id);
+    }
+
+    /// Opens an extension's `default_popup` in a compact `ExtensionPopup` floating window, or falls back.
+    pub fn open_extension_popup(&mut self, runtime_id: String, cx: &mut Context<Self>) {
+        let profile = self.data.active_profile().clone();
+        let ext_opt = self
+            .data
+            .extensions_for_profile(profile.id)
+            .into_iter()
+            .find(|e| e.runtime_id == runtime_id)
+            .cloned();
+        let Some(ext) = ext_opt else {
+            self.open_settings_page(Some(SettingsSection::Extensions), cx);
+            return;
+        };
+        if let Some(popup) = ext.default_popup.as_deref() {
+            if !ext.enabled {
+                self.show_toast(format!("\"{}\" is currently disabled", ext.name), cx);
+                return;
+            }
+            let rel = popup.trim_start_matches('/');
+            let native_loaded = self
+                .engine
+                .is_extension_loaded_in_runtime(&profile.webview_profile, &ext.runtime_id);
+            let scheme = if native_loaded {
+                "chrome-extension"
+            } else {
+                "arona-ext"
+            };
+            let url = format!("{scheme}://{}/{rel}", ext.runtime_id);
+            self.open_peek_window(url, PeekMode::ExtensionPopup, cx);
+            if !native_loaded {
+                self.show_toast(
+                    "Opened extension preview — restart Arona once to activate full chrome.* APIs",
+                    cx,
+                );
+            }
+        } else if ext.options_page.is_some() {
+            self.open_extension_options(runtime_id, cx);
+        } else {
+            self.open_settings_page(Some(SettingsSection::Extensions), cx);
+        }
+    }
+
+    /// Opens an extension's `options_page` in a new browser tab, or opens Extension Settings if absent.
+    pub fn open_extension_options(&mut self, runtime_id: String, cx: &mut Context<Self>) {
+        let profile = self.data.active_profile().clone();
+        let ext_opt = self
+            .data
+            .extensions_for_profile(profile.id)
+            .into_iter()
+            .find(|e| e.runtime_id == runtime_id)
+            .cloned();
+        let Some(ext) = ext_opt else {
+            self.open_settings_page(Some(SettingsSection::Extensions), cx);
+            return;
+        };
+        if let Some(options) = ext.options_page.as_deref() {
+            if !ext.enabled {
+                self.show_toast(format!("\"{}\" is currently disabled", ext.name), cx);
+                return;
+            }
+            let rel = options.trim_start_matches('/');
+            let native_loaded = self
+                .engine
+                .is_extension_loaded_in_runtime(&profile.webview_profile, &ext.runtime_id);
+            let scheme = if native_loaded {
+                "chrome-extension"
+            } else {
+                "arona-ext"
+            };
+            let url = format!("{scheme}://{}/{rel}", ext.runtime_id);
+            self.open_url_in_new_tab(url, true, cx);
+            if !native_loaded {
+                self.show_toast(
+                    "Opened extension preview — restart Arona once to activate full chrome.* APIs",
+                    cx,
+                );
+            }
+        } else {
+            self.open_settings_page(Some(SettingsSection::Extensions), cx);
+        }
+    }
+
+    /// Pushes updated init scripts and executes live site-control CSS/JS on every live open tab.
+    pub fn apply_site_controls_to_open_tabs(&mut self) {
+        let targets: Vec<(TabId, String)> = self
+            .data
+            .tabs
+            .values()
+            .filter(|t| self.engine.has_view(t.id))
+            .map(|t| (t.id, t.url.clone()))
+            .collect();
+        for (tid, url) in targets {
+            let init_js = self.build_init_script_for_url(&url);
+            self.engine.update_init_script(tid, &init_js);
+            if let Some(host) = extract_host(&url)
+                && let Some(panel_js) = self.data.compile_site_controls_for_host(&host)
+            {
+                self.engine.execute_script(tid, &panel_js);
+            }
+        }
+    }
+
+    pub fn update_adblock_extra(
+        &mut self,
+        f: impl FnOnce(&mut arona_core::site_controls::AdblockExtraSettings),
+        cx: &mut Context<Self>,
+    ) {
+        f(&mut self.data.adblock_extra);
+        // block_popups / cosmetic_filtering live on the engine (part of its source key).
+        self.sync_adblock_to_engine();
+        self.apply_boost_live_to_active_tab();
+        self.apply_site_controls_to_open_tabs();
+        self.mark_dirty(cx);
+        cx.notify();
+    }
+
+    pub fn update_x_control_panel(
+        &mut self,
+        f: impl FnOnce(&mut arona_core::site_controls::XControlPanelSettings),
+        cx: &mut Context<Self>,
+    ) {
+        f(&mut self.data.x_control_panel);
+        self.apply_site_controls_to_open_tabs();
+        self.mark_dirty(cx);
+        cx.notify();
+    }
+
+    pub fn update_youtube_control_panel(
+        &mut self,
+        f: impl FnOnce(&mut arona_core::site_controls::YouTubeControlPanelSettings),
+        cx: &mut Context<Self>,
+    ) {
+        f(&mut self.data.youtube_control_panel);
+        self.apply_site_controls_to_open_tabs();
+        self.mark_dirty(cx);
+        cx.notify();
+    }
+
+    /// Toggles a curated AdGuard / EasyList preset filter subscription, adding and downloading it on first enable.
+    pub fn toggle_preset_filter_list(
+        &mut self,
+        name: &str,
+        url: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let now_enabled = if let Some(sub) = self
+            .data
+            .filter_subscriptions
+            .iter_mut()
+            .find(|s| s.url == url)
+        {
+            sub.enabled = !sub.enabled;
+            sub.enabled
+        } else {
+            self.data
+                .filter_subscriptions
+                .push(arona_core::filter_lists::FilterSubscription::new(
+                    name, url, true,
+                ));
+            true
+        };
+        self.sync_adblock_to_engine();
+        self.mark_dirty(cx);
+        cx.notify();
+        if now_enabled {
+            let needs_fetch = self
+                .data
+                .filter_subscriptions
+                .iter()
+                .find(|s| s.url == url)
+                .is_some_and(|s| s.load_cached().is_none() || s.last_updated.is_none());
+            if needs_fetch {
+                self.refresh_filter_lists(Some(url.to_owned()), true, cx);
+            }
+        }
+    }
+}

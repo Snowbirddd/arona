@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use arc_core::sync::{
+use arona_core::sync::{
     EncryptedSyncBlob, SyncCollection, SyncServerPairing, build_sync_pairing_uri,
     normalize_sync_server_url,
 };

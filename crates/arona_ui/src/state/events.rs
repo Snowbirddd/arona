@@ -1,0 +1,1506 @@
+//! Web event handling, context menus, command bar execution, and shortcut dispatch on BrowserController.
+
+use super::*;
+
+impl BrowserController {
+    pub fn start_recording_shortcut(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        self.recording_shortcut = Some(id);
+        cx.notify();
+    }
+
+    /// Applies a chord captured while recording; rejects conflicts and modifier-less chords.
+    pub fn record_shortcut_chord(&mut self, chord: String, cx: &mut Context<Self>) {
+        let Some(id) = self.recording_shortcut else {
+            return;
+        };
+        if chord == "Escape" {
+            self.recording_shortcut = None;
+            cx.notify();
+            return;
+        }
+        if !arona_core::shortcuts::is_bindable(&chord) {
+            self.show_toast("Shortcuts need Ctrl or Alt (or a function key)", cx);
+            return;
+        }
+        let taken = arona_core::shortcuts::BINDINGS.iter().find(|(other, _, _)| {
+            *other != id
+                && arona_core::shortcuts::binding_for(other, &self.data.shortcut_overrides) == chord
+        });
+        if let Some((_, label, _)) = taken {
+            self.show_toast(format!("{chord} is already used by \"{label}\""), cx);
+            return;
+        }
+        self.recording_shortcut = None;
+        self.data.shortcut_overrides.insert(id.to_owned(), chord);
+        self.apply_shortcut_overrides(cx);
+    }
+
+    pub fn reset_shortcut(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        match id {
+            Some(id) => {
+                self.data.shortcut_overrides.remove(id);
+            }
+            None => self.data.shortcut_overrides.clear(),
+        }
+        self.recording_shortcut = None;
+        self.apply_shortcut_overrides(cx);
+    }
+
+    pub(super) fn apply_shortcut_overrides(&mut self, cx: &mut Context<Self>) {
+        arona_core::shortcuts::set_overrides(&self.data.shortcut_overrides);
+        self.save_now();
+        cx.notify();
+    }
+
+    /// Dismisses any pending CEF page context menu callback so it never hangs.
+    pub fn dismiss_pending_page_context_menu(&mut self) {
+        if let Some(req_id) = self.pending_page_context_menu_id.take() {
+            self.engine.dismiss_page_context_menu(req_id);
+        }
+    }
+
+    /// Opens a floating right-click context menu outside active GPUI entity/window leases.
+    pub fn open_context_menu(
+        &mut self,
+        anchor_in_window: Point<Pixels>,
+        items: Vec<ContextMenuItem>,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss_pending_page_context_menu();
+        self.open_context_menu_inner(anchor_in_window, false, None, items, cx);
+    }
+
+    /// Opens a floating GPUI context menu for a webpage right-click reported by CEF.
+    pub fn open_page_context_menu(
+        &mut self,
+        mut info: arona_engine::PageContextMenuInfo,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss_pending_page_context_menu();
+        if let Some(tab) = self.data.tabs.get(&info.tab_id) {
+            info.can_go_back |= tab.can_go_back;
+            info.can_go_forward |= tab.can_go_forward;
+        }
+        let items = crate::context_menu::build_page_context_menu(&info);
+        if items.is_empty() {
+            self.engine.dismiss_page_context_menu(info.request_id);
+            return;
+        }
+        self.pending_page_context_menu_id = Some(info.request_id);
+        let peek_win = self.peek_sessions.get(&info.tab_id).map(|p| p.window_handle);
+        let anchor_px = point(px(info.client_x_px as f32), px(info.client_y_px as f32));
+        self.open_context_menu_inner(anchor_px, true, peek_win, items, cx);
+    }
+
+    pub(super) fn open_context_menu_inner(
+        &mut self,
+        anchor_in_window: Point<Pixels>,
+        anchor_is_physical_px: bool,
+        override_window: Option<AnyWindowHandle>,
+        items: Vec<ContextMenuItem>,
+        cx: &mut Context<Self>,
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        self.context_menu_seq = self.context_menu_seq.wrapping_add(1);
+        let seq = self.context_menu_seq;
+        let existing = self.context_menu_window.take();
+        let (display_id, anchor_bounds, display_bounds) = self.cached_anchor_bounds();
+        let (menu_w, menu_h) = menu_dimensions(&items);
+
+        cx.spawn(async move |this, cx| {
+            let _ = cx.update(|cx| {
+                if let Some(handle) = existing {
+                    let _ = handle.update(cx, |_, window, _| {
+                        window.remove_window();
+                    });
+                }
+                let Some(controller_entity) = this.upgrade() else {
+                    return;
+                };
+                if controller_entity.read(cx).context_menu_seq != seq {
+                    return;
+                }
+
+                let mut resolved_display_id = display_id;
+                let mut resolved_anchor_bounds = anchor_bounds;
+                let mut resolved_display_bounds = display_bounds;
+                let mut resolved_anchor = anchor_in_window;
+
+                if anchor_is_physical_px {
+                    let target_win = override_window
+                        .or_else(|| controller_entity.read(cx).main_window_handle);
+                    if let Some(win_handle) = target_win
+                        && let Ok((scale, win_bounds, disp)) = win_handle.update(cx, |_, window, cx| {
+                            (
+                                window.scale_factor(),
+                                window.bounds(),
+                                window.display(cx).map(|d| (d.id(), d.bounds())),
+                            )
+                        })
+                    {
+                        let scale = if scale.is_finite() && scale > 0.0 {
+                            scale
+                        } else {
+                            1.0
+                        };
+                        resolved_anchor = point(
+                            px(f32::from(anchor_in_window.x) / scale),
+                            px(f32::from(anchor_in_window.y) / scale),
+                        );
+                        resolved_anchor_bounds = Some(win_bounds);
+                        if let Some((did, dbounds)) = disp {
+                            resolved_display_id = Some(did);
+                            resolved_display_bounds = Some(dbounds);
+                        }
+                    }
+                }
+
+                let bounds = if let Some(parent_bounds) = resolved_anchor_bounds {
+                    let offset = px(MENU_OUTER_PAD - 2.0);
+                    let x = parent_bounds.origin.x + resolved_anchor.x - offset;
+                    let y = parent_bounds.origin.y + resolved_anchor.y - offset;
+                    clamp_bounds_to_display(
+                        Bounds {
+                            origin: point(x, y),
+                            size: size(px(menu_w), px(menu_h)),
+                        },
+                        resolved_display_bounds,
+                    )
+                } else {
+                    Bounds::centered(resolved_display_id, size(px(menu_w), px(menu_h)), cx)
+                };
+
+                let options = WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: None,
+                    focus: true,
+                    show: true,
+                    kind: WindowKind::PopUp,
+                    is_movable: false,
+                    is_resizable: false,
+                    is_minimizable: false,
+                    display_id: resolved_display_id,
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    ..Default::default()
+                };
+
+                let ctrl_for_view = controller_entity.clone();
+                if let Ok(win_handle) = cx.open_window(options, move |window, cx| {
+                    crate::popup_frame::strip_popup_window_frame(window);
+                    cx.new(|cx| {
+                        ContextMenuWindow::new(ctrl_for_view.clone(), items, window, cx)
+                    })
+                }) {
+                    controller_entity.update(cx, |ctrl, _| {
+                        ctrl.context_menu_window = Some(win_handle.into());
+                    });
+                } else {
+                    controller_entity.update(cx, |ctrl, _| {
+                        ctrl.dismiss_pending_page_context_menu();
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn execute_context_menu_action(
+        &mut self,
+        action: ContextMenuAction,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(action, ContextMenuAction::CefMenuCommand(_, _)) {
+            self.dismiss_pending_page_context_menu();
+        }
+        match action {
+            ContextMenuAction::SwitchTab(tid) => self.activate_tab(tid, cx),
+            ContextMenuAction::PinTab(tid, fid) => self.pin_tab(tid, fid, cx),
+            ContextMenuAction::UnpinTab(tid) => self.unpin_tab(tid, cx),
+            ContextMenuAction::ResetPinnedOrigin(tid) => self.reset_pinned_to_origin(tid, cx),
+            ContextMenuAction::AddFavorite(tid) => self.promote_to_favorite(tid, cx),
+            ContextMenuAction::DemoteFavorite(tid) => self.demote_favorite(tid, cx),
+            ContextMenuAction::MoveFavoriteToPinned(tid) => {
+                self.data.move_favorite_to_pinned(tid);
+                self.save_now();
+                cx.notify();
+            }
+            ContextMenuAction::OpenInSplit(tid) => self.toggle_split_with_tab(Some(tid), cx),
+            ContextMenuAction::OpenInPeek(url) => self.open_peek_window(url, PeekMode::Peek, cx),
+            ContextMenuAction::CopyUrl(url) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(url));
+                self.show_toast("Copied URL to clipboard", cx);
+            }
+            ContextMenuAction::ReloadTab(tid) => self.engine.reload(tid),
+            ContextMenuAction::ToggleMuteTab(tid) => self.toggle_mute_tab(tid, cx),
+            ContextMenuAction::TogglePictureInPicture(tid) => {
+                self.toggle_picture_in_picture(tid, cx);
+            }
+            ContextMenuAction::CloseTab(tid) => self.close_tab(tid, cx),
+            ContextMenuAction::CloseAndUnpinTab(tid) => {
+                match self.data.close_and_unpin_tab(tid) {
+                    CloseTabOutcome::ArchivedToday(closed_id) | CloseTabOutcome::Removed(closed_id) => {
+                        self.mru_tabs.retain(|&id| id != closed_id);
+                        self.clear_tab_runtime_stats(closed_id);
+                        self.engine.close_view(closed_id);
+                        self.save_now();
+                        self.ensure_visible_views_created();
+                        self.show_toast("Tab closed (Ctrl+Shift+T to reopen)", cx);
+                    }
+                    CloseTabOutcome::SwitchedAwayFromPersistent => {
+                        self.mru_tabs.retain(|&id| id != tid);
+                        self.save_now();
+                        self.ensure_visible_views_created();
+                        cx.notify();
+                    }
+                    CloseTabOutcome::NotFound => {}
+                }
+            }
+            ContextMenuAction::PinActiveTabToFolder(fid) => {
+                if let Some(active) = self.data.active_tab_id() {
+                    self.pin_tab(active, Some(fid), cx);
+                }
+            }
+            ContextMenuAction::ToggleFolder(sid, fid) => {
+                self.data.toggle_folder(sid, fid);
+                self.save_now();
+                cx.notify();
+            }
+            ContextMenuAction::ToggleFolderCounts => self.toggle_folder_counts(cx),
+            ContextMenuAction::NewSubfolder(sid, parent) => {
+                let fid = self.data.create_folder(sid, "New Folder".to_owned(), Some(parent));
+                self.save_now();
+                self.start_sidebar_rename(SidebarRename::Folder(sid, fid), cx);
+            }
+            ContextMenuAction::RenameFolder(sid, fid) => {
+                self.start_sidebar_rename(SidebarRename::Folder(sid, fid), cx);
+            }
+            ContextMenuAction::RenameTab(tid) => {
+                self.start_sidebar_rename(SidebarRename::Tab(tid), cx);
+            }
+            ContextMenuAction::DuplicateTab(tid) => {
+                if let Some(new_id) = self.data.duplicate_tab(tid) {
+                    self.record_mru(new_id);
+                    self.mark_dirty(cx);
+                    self.ensure_visible_views_created();
+                    cx.notify();
+                }
+            }
+            ContextMenuAction::CloseOtherTabs(tid) => {
+                let ids = self.data.today_tabs_to_close(tid, false);
+                self.close_tabs_batch(tid, ids, cx);
+            }
+            ContextMenuAction::CloseTabsBelow(tid) => {
+                let ids = self.data.today_tabs_to_close(tid, true);
+                self.close_tabs_batch(tid, ids, cx);
+            }
+            ContextMenuAction::DeleteFolder(sid, fid) => {
+                self.data.delete_folder(sid, fid);
+                self.save_now();
+                self.show_toast("Folder removed (pinned tabs kept)", cx);
+            }
+            ContextMenuAction::OpenSpaceTheme(sid) => {
+                if self.data.active_space_id != sid {
+                    self.switch_space(sid, cx);
+                }
+                self.settings_page_open = false;
+                self.downloads_page_open = false;
+                self.revealed_password_ids.clear();
+                self.active_drawer = Some(DrawerTab::SpaceTheme);
+                cx.notify();
+            }
+            ContextMenuAction::DeleteSpace(sid) => self.delete_space(sid, cx),
+            ContextMenuAction::NewSpace => {
+                self.execute_action(BrowserAction::NewSpace, cx);
+            }
+            ContextMenuAction::RemoveTopBarItem(it) => self.set_top_bar_item_visible(it, false, cx),
+            ContextMenuAction::ShowTopBarItem(it) => self.set_top_bar_item_visible(it, true, cx),
+            ContextMenuAction::ToggleTopBar => self.toggle_top_bar(cx),
+            ContextMenuAction::OpenTopBarSettings => {
+                self.open_settings_page(Some(SettingsSection::Appearance), cx);
+            }
+            ContextMenuAction::OpenExtensionPopup(id) => self.open_extension_popup(id, cx),
+            ContextMenuAction::OpenExtensionOptions(id) => self.open_extension_options(id, cx),
+            ContextMenuAction::OpenExtensionsSettings => {
+                self.open_settings_page(Some(SettingsSection::Extensions), cx);
+            }
+            ContextMenuAction::AutofillEntry(tid, entry_id) => {
+                self.autofill_entry_into_tab(tid, entry_id, cx);
+            }
+            ContextMenuAction::OpenPasswordVault => {
+                self.open_settings_page(Some(SettingsSection::Passwords), cx);
+            }
+            ContextMenuAction::MoveTabToSpace(tid, sid) => self.move_tab_to_space(tid, sid, cx),
+            ContextMenuAction::RefreshLiveFolder(fid) => self.refresh_live_folder(fid, cx),
+            ContextMenuAction::RemoveLiveFolderFeed(fid) => self.remove_live_folder_feed(fid, cx),
+            ContextMenuAction::OpenLiveFoldersSettings => {
+                self.open_settings_page(Some(SettingsSection::Profiles), cx);
+            }
+            ContextMenuAction::PageOpenUrl(_tid, url, activate) => {
+                self.open_url_in_new_tab(url, activate, cx);
+            }
+            ContextMenuAction::PageOpenUrlInSplit(url) => {
+                self.open_url_in_split(url, cx);
+            }
+            ContextMenuAction::PageSaveUrl(tid, url) => {
+                self.engine.start_download_url(tid, &url);
+            }
+            ContextMenuAction::PageGoBack(tid) => {
+                self.go_back(tid, cx);
+            }
+            ContextMenuAction::PageGoForward(tid) => {
+                self.go_forward(tid, cx);
+            }
+            ContextMenuAction::PageToggleReaderMode => {
+                self.toggle_reader_mode(cx);
+            }
+            ContextMenuAction::PageCaptureScreenshot => {
+                self.capture_active_tab_screenshot(cx);
+            }
+            ContextMenuAction::PageSearchSelection(text) => {
+                let url = resolve_input(text.trim(), &self.data.active_profile().search_engine);
+                self.open_url_in_new_tab(url, true, cx);
+            }
+            ContextMenuAction::PageInspectAt(tid, x, y) => {
+                self.engine.inspect_element_at(tid, x, y);
+            }
+            ContextMenuAction::CefMenuCommand(req_id, cmd_id) => {
+                if self.pending_page_context_menu_id == Some(req_id) {
+                    self.pending_page_context_menu_id = None;
+                }
+                self.engine.run_page_context_menu_command(req_id, cmd_id);
+            }
+        }
+    }
+
+    /// Opens or focuses the centered floating Command Bar popup window (`Ctrl+T` / `Ctrl+L`).
+    pub fn open_command_bar(
+        &mut self,
+        initial_text: String,
+        mode: CommandBarMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.command_bar_seq = self.command_bar_seq.wrapping_add(1);
+        let seq = self.command_bar_seq;
+        let existing = self.command_bar_window.take();
+        let main_h = self.main_window_handle;
+
+        // Close existing command bar if already open so Ctrl+T acts cleanly as toggle.
+        if existing.is_some() && mode == CommandBarMode::NewTab && initial_text.is_empty() {
+            cx.spawn(async move |_, cx| {
+                let _ = cx.update(|cx| {
+                    if let Some(handle) = existing {
+                        let _ = handle.update(cx, |_, window, _| {
+                            window.remove_window();
+                        });
+                    }
+                    if let Some(main_h) = main_h {
+                        let _ = main_h.update(cx, |_, window, _| window.activate_window());
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+
+        let (display_id, anchor_bounds, display_bounds) = self.cached_anchor_bounds();
+
+        cx.spawn(async move |this, cx| {
+            let _ = cx.update(|cx| {
+                if let Some(handle) = existing {
+                    let _ = handle.update(cx, |_, window, _| {
+                        window.remove_window();
+                    });
+                }
+                let Some(controller_entity) = this.upgrade() else {
+                    return;
+                };
+                if controller_entity.read(cx).command_bar_seq != seq {
+                    return;
+                }
+
+                let width = px(620.);
+                let height = px(436.);
+                let bounds = if let Some(parent_bounds) = anchor_bounds {
+                    let x = parent_bounds.origin.x + (parent_bounds.size.width - width) * 0.5;
+                    let y = parent_bounds.origin.y + px(76.);
+                    clamp_bounds_to_display(
+                        Bounds {
+                            origin: point(x, y),
+                            size: size(width, height),
+                        },
+                        display_bounds,
+                    )
+                } else {
+                    Bounds::centered(display_id, size(width, height), cx)
+                };
+
+                let options = WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: None,
+                    focus: true,
+                    show: true,
+                    kind: WindowKind::PopUp,
+                    is_movable: false,
+                    is_resizable: false,
+                    is_minimizable: false,
+                    display_id,
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    ..Default::default()
+                };
+
+                let ctrl_for_view = controller_entity.clone();
+                if let Ok(win_handle) = cx.open_window(options, move |window, cx| {
+                    crate::popup_frame::strip_popup_window_frame(window);
+                    cx.new(|cx| {
+                        CommandBarWindow::new(ctrl_for_view.clone(), initial_text, mode, window, cx)
+                    })
+                }) {
+                    controller_entity.update(cx, |ctrl, _| {
+                        ctrl.command_bar_window = Some(win_handle.into());
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn execute_command(&mut self, kind: CommandKind, split: bool, peek: bool, cx: &mut Context<Self>) {
+        match kind {
+            CommandKind::SwitchTab(tab_id) => {
+                if split {
+                    self.toggle_split_with_tab(Some(tab_id), cx);
+                } else if peek {
+                    if let Some(url) = self.data.tabs.get(&tab_id).map(|t| t.url.clone()) {
+                        self.open_peek_window(url, PeekMode::Peek, cx);
+                    }
+                } else {
+                    self.activate_tab(tab_id, cx);
+                }
+            }
+            CommandKind::SwitchSpace(space_id) => self.switch_space(space_id, cx),
+            CommandKind::NavigateUrl(url) | CommandKind::SearchWeb(url) | CommandKind::OpenHistory(url) => {
+                if peek {
+                    self.open_peek_window(url, PeekMode::Peek, cx);
+                } else if split {
+                    self.open_url_in_split(url, cx);
+                } else {
+                    self.open_url_in_new_tab(url, true, cx);
+                }
+            }
+            CommandKind::Action(action) => self.execute_action(action, cx),
+        }
+    }
+
+    pub fn execute_action(&mut self, action: BrowserAction, cx: &mut Context<Self>) {
+        match action {
+            BrowserAction::NewWindow => self.open_new_browser_window(cx),
+            BrowserAction::NewSpace => {
+                let n = self.data.spaces.len() + 1;
+                self.create_space(format!("Space {n}"), "◆".to_owned(), cx);
+            }
+            BrowserAction::NewProfile => {
+                let n = self.data.profiles.len() + 1;
+                let pid = self.data.create_profile(format!("Profile {n}"), false);
+                if let Some(space) = self.data.active_space_mut() {
+                    space.profile_id = pid;
+                }
+                self.mark_dirty(cx);
+                self.show_toast(format!("Switched Space to Profile {n}"), cx);
+            }
+            BrowserAction::ToggleSidebar => self.toggle_sidebar(cx),
+            BrowserAction::ToggleTopBar => self.toggle_top_bar(cx),
+            BrowserAction::ToggleFolderCounts => self.toggle_folder_counts(cx),
+            BrowserAction::ToggleSplitView => self.toggle_split_with_tab(None, cx),
+            BrowserAction::SwapSplitPanes => {
+                self.data.swap_split_panes();
+                self.mark_dirty(cx);
+                cx.notify();
+            }
+            BrowserAction::OpenBoostStudio => self.toggle_drawer(DrawerTab::BoostStudio, cx),
+            BrowserAction::OpenAdblockPanel => self.toggle_drawer(DrawerTab::Adblock, cx),
+            BrowserAction::OpenSpaceTheme => self.toggle_drawer(DrawerTab::SpaceTheme, cx),
+            BrowserAction::OpenLibrary => self.toggle_drawer(DrawerTab::Library, cx),
+            BrowserAction::OpenDownloads => self.open_downloads_page(cx),
+            BrowserAction::OpenEasels => self.open_easels_page(cx),
+            BrowserAction::OpenSettings => self.open_settings_page(None, cx),
+            BrowserAction::OpenExtensions => {
+                self.open_settings_page(Some(SettingsSection::Extensions), cx);
+            }
+            BrowserAction::OpenPasswords => {
+                self.open_settings_page(Some(SettingsSection::Passwords), cx);
+            }
+            BrowserAction::AutofillPassword => {
+                self.trigger_autofill_for_active_tab(None, cx);
+            }
+            BrowserAction::ImportBrowserData | BrowserAction::ImportFromZen => {
+                self.open_settings_page(Some(SettingsSection::Import), cx);
+            }
+            BrowserAction::OpenMiniWindow => {
+                self.open_peek_window("https://duckduckgo.com".into(), PeekMode::MiniWindow, cx);
+            }
+            BrowserAction::ClearTodayTabs => self.clear_today_tabs(cx),
+            BrowserAction::ReopenClosedTab => self.reopen_last_archived(cx),
+            BrowserAction::CopyCurrentUrl => self.copy_active_url(cx),
+            BrowserAction::CaptureScreenshot => self.capture_active_tab_screenshot(cx),
+            BrowserAction::ToggleReaderMode => self.toggle_reader_mode(cx),
+            BrowserAction::OpenSiteInfo => self.open_site_info_popover(point(px(140.), px(44.)), cx),
+            BrowserAction::RecentTabSwitcher => self.open_or_step_tab_switcher(1, cx),
+            BrowserAction::ToggleFindInPage => {
+                self.find_bar_open = !self.find_bar_open;
+                if self.find_bar_open {
+                    self.find_focus_pending = true;
+                } else if let Some(tid) = self.data.active_tab_id() {
+                    self.engine.clear_find(tid);
+                }
+                cx.notify();
+            }
+            BrowserAction::TogglePictureInPicture => {
+                if let Some(tid) = self.data.active_tab_id() {
+                    self.toggle_picture_in_picture(tid, cx);
+                }
+            }
+            BrowserAction::OpenDevTools => {
+                if let Some(tid) = self.data.active_tab_id() {
+                    self.engine.open_devtools(tid);
+                }
+            }
+            BrowserAction::ToggleAdblockForSite => self.toggle_adblock_for_current_site(cx),
+            BrowserAction::ReloadTab => {
+                if let Some(tid) = self.data.active_tab_id() {
+                    self.engine.reload(tid);
+                }
+            }
+            BrowserAction::ToggleMuteTab => {
+                if let Some(tid) = self.data.active_tab_id() {
+                    self.toggle_mute_tab(tid, cx);
+                }
+            }
+            BrowserAction::ZoomIn => self.adjust_zoom(Some(0.1), cx),
+            BrowserAction::ZoomOut => self.adjust_zoom(Some(-0.1), cx),
+            BrowserAction::ZoomReset => self.adjust_zoom(None, cx),
+            BrowserAction::PrintPage => {
+                if let Some(tid) = self.data.active_tab_id() {
+                    self.engine.print_page(tid);
+                }
+            }
+            BrowserAction::ToggleFullscreen => self.request_fullscreen(!self.fullscreen, cx),
+            BrowserAction::SavePageAs => {
+                if let Some(tab) = self.data.active_tab()
+                    && arona_core::url_util::is_web_url(&tab.url)
+                {
+                    // ponytail: tabs use the Alloy runtime, so Chrome's IDC_SAVE_PAGE is unavailable;
+                    // this saves the page HTML through the regular download path (Save As dialog).
+                    self.engine.start_download_url(tab.id, &tab.url);
+                }
+            }
+            BrowserAction::OpenHistory => self.open_history_page(cx),
+            BrowserAction::GeneratePassword => self.generate_password_to_clipboard(cx),
+        }
+    }
+
+    pub fn handle_shortcut(&mut self, source_tab: Option<TabId>, key: ShortcutKey, cx: &mut Context<Self>) {
+        // Route Peek/Mini Window shortcuts locally when applicable.
+        if let Some(tid) = source_tab
+            && self.peek_sessions.contains_key(&tid)
+        {
+            match key {
+                ShortcutKey::CloseTab | ShortcutKey::Escape => self.close_peek_session(tid, cx),
+                ShortcutKey::Reload => self.engine.reload(tid),
+                ShortcutKey::GoBack => self.engine.go_back(tid),
+                ShortcutKey::GoForward => self.engine.go_forward(tid),
+                ShortcutKey::DevTools => self.engine.open_devtools(tid),
+                ShortcutKey::AutofillPassword => self.trigger_autofill_for_tab(tid, None, cx),
+                _ => {}
+            }
+            return;
+        }
+
+        match key {
+            ShortcutKey::CommandBar => {
+                self.open_command_bar(String::new(), CommandBarMode::NewTab, cx);
+            }
+            ShortcutKey::EditUrl => {
+                let current = self.data.active_tab().map(|t| t.url.clone()).unwrap_or_default();
+                self.open_command_bar(current, CommandBarMode::EditCurrentUrl, cx);
+            }
+            ShortcutKey::ToggleSidebar => self.toggle_sidebar(cx),
+            ShortcutKey::ToggleTopBar => self.toggle_top_bar(cx),
+            ShortcutKey::NewWindow => self.open_new_browser_window(cx),
+            ShortcutKey::CloseTab => {
+                if let Some(tid) = self.data.active_tab_id() {
+                    self.close_tab(tid, cx);
+                }
+            }
+            ShortcutKey::ReopenClosedTab => self.reopen_last_archived(cx),
+            ShortcutKey::CopyUrl => self.copy_active_url(cx),
+            ShortcutKey::FindInPage => self.execute_action(BrowserAction::ToggleFindInPage, cx),
+            ShortcutKey::CaptureScreenshot => self.capture_active_tab_screenshot(cx),
+            ShortcutKey::ToggleSplitView => self.toggle_split_with_tab(None, cx),
+            ShortcutKey::OpenMiniWindow => self.execute_action(BrowserAction::OpenMiniWindow, cx),
+            ShortcutKey::ToggleBoostStudio => self.toggle_drawer(DrawerTab::BoostStudio, cx),
+            ShortcutKey::ToggleReaderMode => self.toggle_reader_mode(cx),
+            ShortcutKey::OpenDownloads => self.toggle_downloads_page(cx),
+            ShortcutKey::OpenSettings => self.toggle_settings_page(None, cx),
+            ShortcutKey::TogglePictureInPicture => {
+                if let Some(tid) = self.data.active_tab_id() {
+                    self.toggle_picture_in_picture(tid, cx);
+                }
+            }
+            ShortcutKey::Reload => {
+                if let Some(tid) = self.data.active_tab_id() {
+                    self.engine.reload(tid);
+                }
+            }
+            ShortcutKey::DevTools => {
+                if let Some(tid) = self.data.active_tab_id() {
+                    self.engine.open_devtools(tid);
+                }
+            }
+            ShortcutKey::GoBack => {
+                if let Some(tid) = self.data.active_tab_id() {
+                    self.go_back(tid, cx);
+                }
+            }
+            ShortcutKey::GoForward => {
+                if let Some(tid) = self.data.active_tab_id() {
+                    self.go_forward(tid, cx);
+                }
+            }
+            ShortcutKey::PrevSpace => self.cycle_space(-1, cx),
+            ShortcutKey::NextSpace => self.cycle_space(1, cx),
+            ShortcutKey::SwitchFavorite(idx) => {
+                let pid = self.data.active_profile().id;
+                let favs: Vec<TabId> = self
+                    .data
+                    .favorites
+                    .iter()
+                    .filter(|f| f.profile_id == pid)
+                    .map(|f| f.tab_id)
+                    .collect();
+                if let Some(&tid) = favs.get(idx as usize) {
+                    self.activate_tab(tid, cx);
+                }
+            }
+            ShortcutKey::PrevTab => self.open_or_step_tab_switcher(-1, cx),
+            ShortcutKey::NextTab => self.open_or_step_tab_switcher(1, cx),
+            ShortcutKey::ZoomIn => self.adjust_zoom(Some(0.1), cx),
+            ShortcutKey::ZoomOut => self.adjust_zoom(Some(-0.1), cx),
+            ShortcutKey::ZoomReset => self.adjust_zoom(None, cx),
+            ShortcutKey::AutofillPassword => self.trigger_autofill_for_active_tab(None, cx),
+            ShortcutKey::Print => self.execute_action(BrowserAction::PrintPage, cx),
+            ShortcutKey::ToggleFullscreen => self.execute_action(BrowserAction::ToggleFullscreen, cx),
+            ShortcutKey::OpenHistory => self.open_history_page(cx),
+            ShortcutKey::Escape => {
+                if self.fullscreen {
+                    self.request_fullscreen(false, cx);
+                } else if self.find_bar_open {
+                    self.find_bar_open = false;
+                    if let Some(tid) = self.data.active_tab_id() {
+                        self.engine.clear_find(tid);
+                    }
+                    cx.notify();
+                } else if self.settings_page_open {
+                    self.close_settings_page(cx);
+                } else if self.downloads_page_open {
+                    self.close_downloads_page(cx);
+                } else if self.active_drawer.is_some() {
+                    self.active_drawer = None;
+                    cx.notify();
+                } else if self.pending_password_save.take().is_some() {
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    pub fn handle_web_event(&mut self, event: WebEvent, cx: &mut Context<Self>) {
+        match event {
+            WebEvent::EnvironmentReady => {
+                self.environment_ready = true;
+                // Re-hydrate persisted extensions for every non-incognito profile so Chrome
+                // Web Store / unpacked installs survive browser restarts reliably.
+                let profiles: Vec<(ProfileId, String)> = self
+                    .data
+                    .profiles
+                    .iter()
+                    .filter(|p| !p.incognito)
+                    .map(|p| (p.id, p.webview_profile.clone()))
+                    .collect();
+                for (pid, wv_profile) in profiles {
+                    let persisted: Vec<(String, String, bool)> = self
+                        .data
+                        .extensions
+                        .iter()
+                        .filter(|e| e.profile_id == pid && !e.folder_path.is_empty())
+                        .map(|e| (e.runtime_id.clone(), e.folder_path.clone(), e.enabled))
+                        .collect();
+                    for (rt_id, folder, enabled) in persisted {
+                        if Path::new(&folder).join("manifest.json").is_file() {
+                            self.engine.add_extension(&wv_profile, &folder);
+                            if !enabled {
+                                self.engine.set_extension_enabled(&wv_profile, &rt_id, false);
+                            }
+                        }
+                    }
+                    self.engine.list_extensions(&wv_profile);
+                }
+                self.ensure_visible_views_created();
+                cx.notify();
+            }
+            WebEvent::EnvironmentError(err) => {
+                self.environment_error = Some(err.clone());
+                tracing::error!("{err}");
+                cx.notify();
+            }
+            WebEvent::ViewReady { tab_id } => {
+                let _ = tab_id;
+                cx.notify();
+            }
+            WebEvent::ViewFocused { tab_id } => {
+                self.record_mru(tab_id);
+                if let Some(space) = self.data.active_space_mut()
+                    && let Some(split) = &mut space.split
+                    && let Some(idx) = split.panes.iter().position(|&id| id == tab_id)
+                {
+                    split.focused_pane = idx;
+                    space.active_tab = Some(tab_id);
+                    self.mark_dirty(cx);
+                    cx.notify();
+                }
+            }
+            WebEvent::NavigationStarting { tab_id, url } => {
+                self.tab_blocked_counts.remove(&tab_id);
+                self.tab_network_logs.remove(&tab_id);
+                if let Some(peek) = self.peek_sessions.get_mut(&tab_id) {
+                    peek.url = url;
+                    peek.is_loading = true;
+                } else if let Some(tab) = self.data.tabs.get_mut(&tab_id) {
+                    tab.url = url;
+                    tab.is_loading = true;
+                    tab.is_playing_audio = false;
+                    tab.media_title = None;
+                }
+                cx.notify();
+            }
+            WebEvent::NavigationCompleted { tab_id, success } => {
+                if let Some(peek) = self.peek_sessions.get_mut(&tab_id) {
+                    peek.is_loading = false;
+                } else if let Some(tab) = self.data.tabs.get_mut(&tab_id) {
+                    tab.is_loading = false;
+                    let u = tab.url.clone();
+                    let t = tab.title.clone();
+                    self.data.record_history(&u, &t);
+                    self.mark_dirty(cx);
+                }
+                if success {
+                    self.push_autofill_candidates(tab_id);
+                }
+                cx.notify();
+            }
+            WebEvent::UrlChanged { tab_id, url } => {
+                if let Some(peek) = self.peek_sessions.get_mut(&tab_id) {
+                    peek.url = url;
+                } else if let Some(tab) = self.data.tabs.get_mut(&tab_id) {
+                    tab.url = url.clone();
+                    let full_init = self.build_init_script_for_url(&url);
+                    self.engine.update_init_script(tab_id, &full_init);
+                    self.mark_dirty(cx);
+                }
+                self.push_autofill_candidates(tab_id);
+                cx.notify();
+            }
+            WebEvent::FullscreenModeChanged { tab_id, fullscreen } => {
+                if self.data.active_tab_id() == Some(tab_id) && fullscreen != self.fullscreen {
+                    self.fullscreen_request = Some(fullscreen);
+                    cx.notify();
+                }
+            }
+            WebEvent::TitleChanged { tab_id, title } => {
+                if let Some(peek) = self.peek_sessions.get_mut(&tab_id) {
+                    peek.title = title;
+                } else if let Some(tab) = self.data.tabs.get_mut(&tab_id) {
+                    tab.title = title.clone();
+                    tab.update_current_nav_title(&title);
+                    let u = tab.url.clone();
+                    self.data.record_history(&u, &title);
+                    self.mark_dirty(cx);
+                }
+                cx.notify();
+            }
+            WebEvent::FaviconChanged {
+                tab_id,
+                favicon_url,
+                png_bytes,
+            } => {
+                let mut changed = false;
+                if let Some(tab) = self.data.tabs.get_mut(&tab_id)
+                    && !favicon_url.is_empty()
+                {
+                    tab.favicon_url = Some(favicon_url);
+                    self.mark_dirty(cx);
+                    changed = true;
+                }
+                let tab_url = self
+                    .data
+                    .tabs
+                    .get(&tab_id)
+                    .map(|t| t.url.clone())
+                    .or_else(|| self.peek_sessions.get(&tab_id).map(|p| p.url.clone()));
+                if let Some(bytes) = png_bytes
+                    && bytes.len() >= 8
+                    && &bytes[..8] == b"\x89PNG\r\n\x1a\n"
+                    && let Some(url) = tab_url
+                    && let Some(host) = store::normalize_favicon_host(&url)
+                {
+                    let _ = std::fs::create_dir_all(&self.favicon_cache_dir);
+                    let path = store::favicon_cache_path(&self.favicon_cache_dir, &host);
+                    let _ = std::fs::write(&path, &bytes);
+                    self.favicons
+                        .insert(host, Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
+            }
+            WebEvent::HistoryChanged {
+                tab_id,
+                can_go_back,
+                can_go_forward,
+            } => {
+                if let Some(peek) = self.peek_sessions.get_mut(&tab_id) {
+                    peek.can_go_back = can_go_back;
+                    peek.can_go_forward = can_go_forward;
+                } else if let Some(tab) = self.data.tabs.get_mut(&tab_id) {
+                    if tab.nav_history.is_empty() && tab.pending_history_jump.is_none() {
+                        tab.can_go_back = can_go_back;
+                        tab.can_go_forward = can_go_forward;
+                    } else {
+                        tab.sync_nav_flags();
+                    }
+                }
+                cx.notify();
+            }
+            WebEvent::SessionHistoryUpdated {
+                tab_id,
+                entries,
+                current_index,
+            } => {
+                if let Some(tab) = self.data.tabs.get_mut(&tab_id) {
+                    tab.apply_live_history(entries, current_index);
+                    self.mark_dirty(cx);
+                    cx.notify();
+                }
+            }
+            WebEvent::MediaState {
+                tab_id,
+                title,
+                playing,
+            } => {
+                if let Some(tab) = self.data.tabs.get_mut(&tab_id) {
+                    tab.is_playing_audio = playing;
+                    tab.media_title = Some(title);
+                    cx.notify();
+                }
+            }
+            WebEvent::AutofillProbe { tab_id } => {
+                self.push_autofill_candidates(tab_id);
+            }
+            WebEvent::AutofillRequested { tab_id, entry_id } => {
+                self.handle_autofill_request(tab_id, &entry_id, cx);
+            }
+            WebEvent::AutofillResult {
+                filled_username,
+                filled_password,
+                ..
+            } => {
+                if !filled_username && !filled_password {
+                    self.show_toast("No login input field detected on page", cx);
+                }
+            }
+            WebEvent::LoginSubmitted {
+                tab_id,
+                username,
+                password,
+            } => {
+                if !self.data.active_profile().incognito
+                    && !password.is_empty()
+                    && let Some(url) = self.tab_url_for(tab_id)
+                    && (url.starts_with("http://") || url.starts_with("https://"))
+                    && !self
+                        .password_vault
+                        .has_exact_credential(&url, &username, &password)
+                {
+                    let is_update = !username.trim().is_empty()
+                        && self.password_vault.has_username_for_url(&url, &username);
+                    let host = display_host(&url);
+                    self.pending_password_save = Some(PendingPasswordSave {
+                        tab_id,
+                        url,
+                        host,
+                        username,
+                        password,
+                        is_update,
+                    });
+                    cx.notify();
+                }
+            }
+            WebEvent::NewWindowRequested {
+                tab_id,
+                url,
+                activate,
+            } => {
+                let opener = self.tab_url_for(tab_id).unwrap_or_default();
+                if is_web_openable_url(&url, &opener) {
+                    self.open_url_in_new_tab(url, activate, cx);
+                } else {
+                    tracing::warn!(?tab_id, "blocked page-initiated open of non-web URL");
+                }
+            }
+            WebEvent::PageContextMenuRequested(info) => {
+                self.open_page_context_menu(info, cx);
+            }
+            WebEvent::PeekRequested { tab_id, url } => {
+                // Page-posted: only web URLs, only from a tab on screen, one Peek at a time.
+                if is_http_url(&url)
+                    && self.data.visible_tab_ids().contains(&tab_id)
+                    && self.peek_sessions.is_empty()
+                {
+                    self.open_peek_window(url, PeekMode::Peek, cx);
+                }
+            }
+            WebEvent::SetupFinished { tab_id, choices } => {
+                self.finish_first_run_setup(tab_id, choices, cx);
+            }
+            WebEvent::ElementZapped {
+                tab_id,
+                selector,
+                nonce,
+            } => {
+                // Only while the user has the Zapper on for this tab, with its session token, and
+                // only a plain selector (it is joined into a persisted CSS rule).
+                let armed = self.zap_mode_active
+                    && self
+                        .zap_armed
+                        .as_ref()
+                        .is_some_and(|(t, n)| *t == tab_id && !nonce.is_empty() && *n == nonce);
+                if armed
+                    && let Some(selector) = arona_core::boosts::validate_zap_selector(&selector)
+                    && let Some(host) = self
+                    .data
+                    .tabs
+                    .get(&tab_id)
+                    .and_then(|t| extract_host(&t.url))
+                {
+                    self.data.add_zapped_selector(&host, selector.clone());
+                    self.apply_boost_live_to_active_tab();
+                    self.mark_dirty(cx);
+                    self.show_toast(format!("Zapped {selector}"), cx);
+                }
+            }
+            WebEvent::ZapModeExited { .. } => {
+                self.zap_mode_active = false;
+                self.zap_armed = None;
+                cx.notify();
+            }
+            WebEvent::AdBlocked { tab_id, url, host } => {
+                *self.tab_blocked_counts.entry(tab_id).or_insert(0) += 1;
+                if self.recent_blocked.len() >= 48 {
+                    self.recent_blocked.pop_back();
+                }
+                let blocked_host = extract_host(&url).unwrap_or(url);
+                self.recent_blocked.push_front((blocked_host, host));
+                cx.notify();
+            }
+            WebEvent::NetworkLogged {
+                tab_id,
+                url,
+                host,
+                kind,
+                action,
+                matched_rule,
+            } => {
+                let log = self.tab_network_logs.entry(tab_id).or_default();
+                if log.len() >= 200 {
+                    log.pop_back();
+                }
+                log.push_front(NetworkLogEntry {
+                    url,
+                    host,
+                    kind,
+                    action,
+                    matched_rule,
+                    timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                });
+                if self.settings_page_open
+                    && self.settings_section == SettingsSection::AdblockLogger
+                {
+                    cx.notify();
+                }
+            }
+            WebEvent::AdblockFilterPicked { tab_id, rule, nonce } => {
+                // Only the picker the user launched (matching tab + one-shot token) may add a
+                // rule, and only a host-scoped cosmetic one: page JS can reach this bridge too.
+                let armed = self
+                    .picker_armed
+                    .as_ref()
+                    .is_some_and(|(t, n)| *t == tab_id && !nonce.is_empty() && *n == nonce);
+                if armed {
+                    self.picker_armed = None;
+                    let host = self
+                        .tab_url_for(tab_id)
+                        .and_then(|u| arona_core::url_util::extract_host(&u))
+                        .unwrap_or_default();
+                    match arona_core::boosts::validate_picked_rule(&rule, &host) {
+                        Some(rule) => {
+                            self.add_adblock_rule(rule.clone(), cx);
+                            self.show_toast(format!("Filter added: {rule}"), cx);
+                        }
+                        None => self.show_toast("Picked rule rejected", cx),
+                    }
+                }
+            }
+            WebEvent::DownloadStarted {
+                cef_id,
+                filename,
+                url,
+                save_path,
+                ..
+            } => {
+                if let Some(cid) = cef_id
+                    && let Some(existing) = self
+                        .data
+                        .downloads
+                        .iter_mut()
+                        .rev()
+                        .find(|d| d.cef_download_id == Some(cid))
+                {
+                    if !filename.is_empty() {
+                        existing.filename = filename.clone();
+                    }
+                    if !url.is_empty() {
+                        existing.url = url;
+                    }
+                    if !save_path.is_empty() {
+                        existing.save_path = save_path;
+                    }
+                } else {
+                    self.data.downloads.push(DownloadEntry {
+                        id: Uuid::new_v4(),
+                        filename: filename.clone(),
+                        url,
+                        started_at: Utc::now(),
+                        save_path,
+                        received_bytes: 0,
+                        total_bytes: 0,
+                        status: DownloadStatus::InProgress,
+                        speed_bps: 0,
+                        cef_download_id: cef_id,
+                        paused: false,
+                    });
+                }
+                self.mark_dirty(cx);
+                self.show_toast(format!("Downloading {filename}"), cx);
+            }
+            WebEvent::DownloadUpdated {
+                cef_id,
+                filename,
+                url,
+                save_path,
+                received_bytes,
+                total_bytes,
+                speed_bps,
+                is_in_progress,
+                is_complete,
+                is_canceled,
+                is_interrupted,
+                is_paused,
+            } => {
+                let next_status = if is_complete {
+                    DownloadStatus::Completed
+                } else if is_canceled {
+                    DownloadStatus::Canceled
+                } else if is_interrupted {
+                    DownloadStatus::Interrupted
+                } else if is_in_progress {
+                    DownloadStatus::InProgress
+                } else {
+                    DownloadStatus::Completed
+                };
+                // If the user canceled the Save-As dialog before any bytes downloaded, drop the entry cleanly.
+                if next_status == DownloadStatus::Canceled && received_bytes == 0 {
+                    self.data
+                        .downloads
+                        .retain(|d| d.cef_download_id != Some(cef_id));
+                    self.mark_dirty(cx);
+                    cx.notify();
+                    return;
+                }
+                let mut completed_name: Option<String> = None;
+                let mut matched_id: Option<Uuid> = None;
+                if let Some(entry) = self
+                    .data
+                    .downloads
+                    .iter_mut()
+                    .rev()
+                    .find(|d| d.cef_download_id == Some(cef_id))
+                {
+                    matched_id = Some(entry.id);
+                    let was_in_progress = entry.status == DownloadStatus::InProgress;
+                    if !filename.is_empty() {
+                        entry.filename = filename.clone();
+                    }
+                    if !save_path.is_empty() {
+                        entry.save_path = save_path;
+                    }
+                    entry.received_bytes = received_bytes;
+                    if total_bytes > 0 {
+                        entry.total_bytes = total_bytes;
+                    }
+                    entry.speed_bps = if next_status == DownloadStatus::InProgress {
+                        speed_bps
+                    } else {
+                        0
+                    };
+                    entry.status = next_status;
+                    entry.paused = is_paused && next_status == DownloadStatus::InProgress;
+                    if next_status != DownloadStatus::InProgress {
+                        entry.cef_download_id = None;
+                        if was_in_progress && next_status == DownloadStatus::Completed {
+                            completed_name = Some(entry.filename.clone());
+                        }
+                    }
+                } else {
+                    self.data.downloads.push(DownloadEntry {
+                        id: Uuid::new_v4(),
+                        filename: filename.clone(),
+                        url,
+                        started_at: Utc::now(),
+                        save_path,
+                        received_bytes,
+                        total_bytes,
+                        status: next_status,
+                        speed_bps: if next_status == DownloadStatus::InProgress {
+                            speed_bps
+                        } else {
+                            0
+                        },
+                        cef_download_id: (next_status == DownloadStatus::InProgress)
+                            .then_some(cef_id),
+                        paused: is_paused,
+                    });
+                }
+                // Remove any stray duplicate entries sharing the same `cef_id`.
+                if let Some(keep_id) = matched_id {
+                    self.data
+                        .downloads
+                        .retain(|d| d.id == keep_id || d.cef_download_id != Some(cef_id));
+                }
+                if next_status != DownloadStatus::InProgress {
+                    self.mark_dirty(cx);
+                }
+                if let Some(done_name) = completed_name {
+                    self.show_toast(format!("Downloaded {done_name} (Ctrl+J)"), cx);
+                } else {
+                    cx.notify();
+                }
+            }
+            WebEvent::AcceleratorKey { tab_id, key } => {
+                self.handle_shortcut(Some(tab_id), key, cx);
+            }
+            WebEvent::ExtensionsSynced {
+                profile_name,
+                extensions,
+            } => {
+                if let Some(pid) = self.profile_id_for_webview(&profile_name) {
+                    let runtime_ids: HashSet<&str> =
+                        extensions.iter().map(|e| e.id.as_str()).collect();
+                    self.data
+                        .extensions
+                        .retain(|e| e.profile_id != pid || runtime_ids.contains(e.runtime_id.as_str()));
+
+                    for rt in extensions {
+                        let existing = self
+                            .data
+                            .extensions
+                            .iter()
+                            .find(|e| e.profile_id == pid && e.runtime_id == rt.id)
+                            .cloned();
+                        let updated = match existing {
+                            Some(mut prev) => {
+                                prev.enabled = rt.is_enabled;
+                                if prev.name.trim().is_empty() && !rt.name.trim().is_empty() {
+                                    prev.name = rt.name;
+                                }
+                                prev
+                            }
+                            None => {
+                                let folder = rt.folder_path.clone().unwrap_or_default();
+                                let parsed = (!folder.is_empty())
+                                    .then(|| parse_extension_manifest(Path::new(&folder)).ok())
+                                    .flatten();
+                                let name = parsed
+                                    .as_ref()
+                                    .map(|p| p.name.clone())
+                                    .filter(|n| !n.trim().is_empty())
+                                    .unwrap_or(rt.name);
+                                let managed = !folder.is_empty()
+                                    && is_strict_subpath(Path::new(&folder), &self.extensions_dir);
+                                InstalledExtension {
+                                    runtime_id: rt.id.clone(),
+                                    store_id: Some(rt.id),
+                                    profile_id: pid,
+                                    name,
+                                    version: parsed
+                                        .as_ref()
+                                        .map(|p| p.version.clone())
+                                        .unwrap_or_default(),
+                                    description: parsed
+                                        .as_ref()
+                                        .map(|p| p.description.clone())
+                                        .unwrap_or_default(),
+                                    folder_path: folder,
+                                    managed_by_app: managed,
+                                    enabled: rt.is_enabled,
+                                    pinned_to_toolbar: true,
+                                    default_popup: parsed
+                                        .as_ref()
+                                        .and_then(|p| p.default_popup.clone()),
+                                    options_page: parsed
+                                        .as_ref()
+                                        .and_then(|p| p.options_page.clone()),
+                                    icon_rel_path: parsed
+                                        .as_ref()
+                                        .and_then(|p| p.icon_rel_path.clone()),
+                                    source: ExtensionSource::ChromeWebStore,
+                                    badge_text: parsed
+                                        .as_ref()
+                                        .and_then(|p| p.default_badge.clone()),
+                                    badge_color: None,
+                                }
+                            }
+                        };
+                        self.cache_extension_icon(&updated);
+                        self.data.upsert_extension(updated);
+                    }
+                    self.disable_external_adblockers_once(&profile_name, pid, cx);
+                    self.mark_dirty(cx);
+                    cx.notify();
+                }
+            }
+            WebEvent::ExtensionAdded {
+                profile_name,
+                folder_path,
+                extension,
+            } => {
+                self.extension_install_busy = false;
+                let folder_key = normalize_ext_folder_key(Path::new(&folder_path));
+                let pending = self
+                    .pending_extension_installs
+                    .remove(&(profile_name.clone(), folder_key));
+                let was_pending = pending.is_some();
+
+                let (profile_id, parsed, source, store_id, managed_by_app) = match pending {
+                    Some(meta) => meta,
+                    None => {
+                        let pid = self
+                            .profile_id_for_webview(&profile_name)
+                            .unwrap_or_else(|| self.data.active_profile().id);
+                        let p = Path::new(&folder_path);
+                        let parsed = parse_extension_manifest(p).unwrap_or(ParsedManifest {
+                            name: extension.name.clone(),
+                            version: String::new(),
+                            description: String::new(),
+                            default_popup: None,
+                            options_page: None,
+                            icon_rel_path: None,
+                            default_badge: None,
+                            manifest_version: 3,
+                        });
+                        let managed = !folder_path.is_empty()
+                            && is_strict_subpath(p, &self.extensions_dir);
+                        (pid, parsed, ExtensionSource::Unpacked, None, managed)
+                    }
+                };
+
+                let already_present = self
+                    .data
+                    .extensions
+                    .iter()
+                    .any(|e| e.profile_id == profile_id && e.runtime_id == extension.id);
+                let prev_pinned = self
+                    .data
+                    .extensions
+                    .iter()
+                    .find(|e| e.profile_id == profile_id && e.runtime_id == extension.id)
+                    .map(|e| e.pinned_to_toolbar);
+                let name = if parsed.name.trim().is_empty() {
+                    extension.name.clone()
+                } else {
+                    parsed.name
+                };
+                let hot_id = extension.id.clone();
+                let installed = InstalledExtension {
+                    runtime_id: extension.id,
+                    store_id,
+                    profile_id,
+                    name: name.clone(),
+                    version: parsed.version,
+                    description: parsed.description,
+                    folder_path,
+                    managed_by_app,
+                    enabled: extension.is_enabled,
+                    pinned_to_toolbar: prev_pinned.unwrap_or(true),
+                    default_popup: parsed.default_popup,
+                    options_page: parsed.options_page,
+                    icon_rel_path: parsed.icon_rel_path,
+                    source,
+                    badge_text: parsed.default_badge,
+                    badge_color: None,
+                };
+                self.cache_extension_icon(&installed);
+                self.data.upsert_extension(installed);
+                self.engine.hot_inject_extension(&profile_name, &hot_id);
+                if was_pending || !already_present {
+                    self.extension_status_msg = Some(format!("Installed \"{name}\""));
+                    self.save_now();
+                    self.show_toast(format!("Installed extension \"{name}\""), cx);
+                } else {
+                    cx.notify();
+                }
+            }
+            WebEvent::ExtensionToggled {
+                profile_name,
+                extension_id,
+                enabled,
+            } => {
+                if let Some(pid) = self.profile_id_for_webview(&profile_name)
+                    && self.data.set_extension_enabled(pid, &extension_id, enabled)
+                {
+                    self.save_now();
+                    cx.notify();
+                }
+            }
+            WebEvent::ExtensionRemoved {
+                profile_name,
+                extension_id,
+            } => {
+                self.extension_install_busy = false;
+                if let Some(pid) = self.profile_id_for_webview(&profile_name)
+                    && let Some(removed) = self.data.remove_extension(pid, &extension_id)
+                {
+                    if removed.managed_by_app && !removed.folder_path.is_empty() {
+                        let folder = Path::new(&removed.folder_path);
+                        let still_used = self
+                            .data
+                            .extensions
+                            .iter()
+                            .any(|e| e.folder_path == removed.folder_path);
+                        if !still_used && is_strict_subpath(folder, &self.extensions_dir) {
+                            let _ = std::fs::remove_dir_all(folder);
+                        }
+                    }
+                    let icon_still_used = self
+                        .data
+                        .extensions
+                        .iter()
+                        .any(|e| e.runtime_id == extension_id);
+                    if !icon_still_used {
+                        self.extension_icons.remove(&extension_id);
+                    }
+                    self.extension_status_msg = Some(format!("Removed \"{}\"", removed.name));
+                    self.save_now();
+                    self.show_toast(format!("Removed extension \"{}\"", removed.name), cx);
+                }
+            }
+            WebEvent::ExtensionError {
+                profile_name,
+                message,
+            } => {
+                self.extension_install_busy = false;
+                let failed_keys: Vec<(String, String)> = self
+                    .pending_extension_installs
+                    .keys()
+                    .filter(|(p, _)| p == &profile_name)
+                    .cloned()
+                    .collect();
+                for key in failed_keys {
+                    if let Some((_, _, _, _, managed)) =
+                        self.pending_extension_installs.remove(&key)
+                        && managed
+                    {
+                        let folder = Path::new(&key.1);
+                        if is_strict_subpath(folder, &self.extensions_dir) {
+                            let _ = std::fs::remove_dir_all(folder);
+                        }
+                    }
+                }
+                self.extension_status_msg = Some(message.clone());
+                self.show_toast(format!("Extension error: {message}"), cx);
+            }
+            WebEvent::InstallStoreExtensionRequested { tab_id, url } => {
+                // Only from a store page the user is looking at.
+                let tab_allowed = self.data.active_tab_id() == Some(tab_id)
+                    && self
+                        .tab_url_for(tab_id)
+                        .is_some_and(|tab_url| is_allowed_store_origin_url(&tab_url));
+                let url_allowed = is_allowed_store_origin_url(&url)
+                    && parse_store_extension_target(&url).is_some();
+                if tab_allowed && url_allowed {
+                    self.install_extension_from_store_input(url, cx);
+                } else {
+                    tracing::warn!(
+                        tab_id = ?tab_id,
+                        "ignored InstallStoreExtensionRequested from non-store origin or invalid store URL"
+                    );
+                }
+            }
+            WebEvent::PipNoVideo { tab_id } => self.pip_no_video(tab_id, cx),
+            WebEvent::PipVideoSize {
+                tab_id,
+                width,
+                height,
+            } => self.pip_video_size(tab_id, width, height, cx),
+        }
+    }
+}
+
+fn is_http_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// Pages may only open web URLs in new tabs (no `arona://`, `file://`, `about:`, `chrome://`).
+/// Extension pages may also open pages of their own extension scheme.
+fn is_web_openable_url(url: &str, opener_url: &str) -> bool {
+    if is_http_url(url) {
+        return true;
+    }
+    let lower = url.trim().to_ascii_lowercase();
+    let opener = opener_url.trim().to_ascii_lowercase();
+    ["chrome-extension://", "arona-ext://"]
+        .iter()
+        .any(|s| lower.starts_with(s) && opener.starts_with(s))
+}
+
+#[cfg(test)]
+mod web_open_tests {
+    use super::is_web_openable_url;
+
+    #[test]
+    fn pages_only_open_web_urls() {
+        assert!(is_web_openable_url("https://example.com/", "https://a.test/"));
+        for bad in [
+            "arona://sync?server=https://evil.test&passphrase=x",
+            "file://attacker/share/x",
+            "about:settings",
+            "chrome://gpu",
+            "arona-ext://abc/popup.html",
+        ] {
+            assert!(!is_web_openable_url(bad, "https://a.test/"), "{bad}");
+        }
+        assert!(is_web_openable_url("chrome-extension://abc/o.html", "chrome-extension://abc/p.html"));
+    }
+}

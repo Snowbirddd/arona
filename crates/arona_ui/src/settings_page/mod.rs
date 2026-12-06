@@ -1,0 +1,766 @@
+//! Full-viewport Settings Page (`Ctrl+,` or Settings buttons). Left rail groups the
+//! `SettingsSection`s into Browser, Privacy & Security, Account & Data, Add-ons and Advanced.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use arona_core::extensions::{ExtensionSource, InstalledExtension};
+use arona_core::sync::{SyncCollection, SyncServerPairing, build_sync_pairing_uri};
+use arona_core::url_util::display_host;
+use arona_core::{FolderId, SearchEngine, SidebarNode, Space, SpaceId, SpaceTheme, TopBarItem};
+use arona_motion::ColorRgba;
+use chrono::{DateTime, Local, Utc};
+use gpui::{
+    AnyElement, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Image, InteractiveElement,
+    ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, img, prelude::*, px,
+};
+
+use crate::browser_window::BrowserWindow;
+use crate::color_picker::{format_hex_color, render_color_picker, rgb_to_hsv};
+use crate::state::{BrowserController, SettingsSection};
+use crate::text_field::{TextField, TextFieldEvent};
+use crate::theme_util::{hairline, hex_rgba, icon_btn, subtle_white, theme_color_for_target};
+use arona_core::password_vault::{
+    AddressEntry, CardEntry, PasswordGenOptions, generate_password,
+};
+use uuid::Uuid;
+
+mod adblock;
+mod control_panels;
+mod extensions;
+mod general;
+mod passwords;
+mod privacy;
+
+/// Persistent GPUI inputs rendered inside the full-page Settings view.
+pub struct SettingsInputs {
+    pub space_name: Entity<TextField>,
+    pub new_profile_name: Entity<TextField>,
+    pub password_search: Entity<TextField>,
+    pub new_pw_url: Entity<TextField>,
+    pub new_pw_user: Entity<TextField>,
+    pub new_pw_pass: Entity<TextField>,
+    pub history_search: Entity<TextField>,
+    pub adblock_rule: Entity<TextField>,
+    pub filter_list_url: Entity<TextField>,
+    pub import_csv_path: Entity<TextField>,
+    pub import_folder_path: Entity<TextField>,
+    pub gecko_primary_pw: Entity<TextField>,
+    pub extension_store_input: Entity<TextField>,
+    pub air_traffic_pattern: Entity<TextField>,
+    pub live_folder_url: Entity<TextField>,
+    pub sync_server_url: Entity<TextField>,
+    pub sync_auth_token: Entity<TextField>,
+    pub sync_passphrase: Entity<TextField>,
+    pub selected_air_traffic_space: Option<SpaceId>,
+    pub selected_live_folder: Option<FolderId>,
+    /// Name, organization, street, city, postal code, region, country, email, phone.
+    pub address_fields: [Entity<TextField>; 9],
+    /// Cardholder name, number (masked input), expiry month, expiry year. No CVV field by design.
+    pub card_fields: [Entity<TextField>; 4],
+    pub editing_address: Option<Uuid>,
+    pub editing_card: Option<Uuid>,
+    last_space: Option<SpaceId>,
+    last_sync_snapshot: Option<(String, String, String)>,
+}
+
+impl SettingsInputs {
+    pub fn new(window: &mut Window, cx: &mut Context<BrowserWindow>) -> (Self, Vec<Subscription>) {
+        let password_search =
+            cx.new(|cx| TextField::new("Filter logins by site or username...", false, window, cx));
+        let history_search =
+            cx.new(|cx| TextField::new("Search browsing history...", false, window, cx));
+
+        let sub_pw = cx.subscribe_in(&password_search, window, |_, _, ev, _, cx| {
+            if matches!(ev, TextFieldEvent::Changed(_)) {
+                cx.notify();
+            }
+        });
+        let sub_hist = cx.subscribe_in(&history_search, window, |_, _, ev, _, cx| {
+            if matches!(ev, TextFieldEvent::Changed(_)) {
+                cx.notify();
+            }
+        });
+
+        let extension_store_input = cx.new(|cx| {
+            TextField::new(
+                "Paste Chrome Web Store / Edge Add-ons URL or 32-char ID...",
+                false,
+                window,
+                cx,
+            )
+        });
+        let sub_ext_store = cx.subscribe_in(&extension_store_input, window, |this, tf, ev, window, cx| {
+            if let TextFieldEvent::Submit(raw) = ev {
+                let trimmed = raw.trim().to_owned();
+                if !trimmed.is_empty() {
+                    tf.update(cx, |input, cx| input.set_text("", window, cx));
+                    this.controller.update(cx, |c, cx| {
+                        c.install_extension_from_store_input(trimmed, cx);
+                    });
+                }
+            }
+        });
+
+        let air_traffic_pattern = cx.new(|cx| {
+            TextField::new(
+                "Host or pattern (e.g. github.com, *.linear.app, docs.rs/rust)...",
+                false,
+                window,
+                cx,
+            )
+        });
+        let sub_atc = cx.subscribe_in(&air_traffic_pattern, window, |this, tf, ev, window, cx| {
+            if let TextFieldEvent::Submit(raw) = ev {
+                let pattern = raw.trim().to_owned();
+                if !pattern.is_empty() {
+                    let target_space = this
+                        .settings_inputs
+                        .as_ref()
+                        .and_then(|s| s.selected_air_traffic_space)
+                        .unwrap_or_else(|| this.controller.read(cx).data.active_space_id);
+                    tf.update(cx, |input, cx| input.set_text("", window, cx));
+                    this.controller.update(cx, |c, cx| {
+                        c.add_air_traffic_rule(pattern, target_space, cx);
+                    });
+                }
+            }
+        });
+
+        let live_folder_url = cx.new(|cx| {
+            TextField::new(
+                "RSS, Atom, or GitHub JSON feed URL (https://...)...",
+                false,
+                window,
+                cx,
+            )
+        });
+        let sub_live_folder = cx.subscribe_in(&live_folder_url, window, |this, tf, ev, window, cx| {
+            if let TextFieldEvent::Submit(raw) = ev {
+                let url = raw.trim().to_owned();
+                if !url.is_empty()
+                    && let Some(fid) = this
+                        .settings_inputs
+                        .as_ref()
+                        .and_then(|s| s.selected_live_folder)
+                {
+                    tf.update(cx, |input, cx| input.set_text("", window, cx));
+                    this.controller.update(cx, |c, cx| {
+                        c.set_live_folder_feed(fid, url, 30, cx);
+                    });
+                }
+            }
+        });
+
+        let inputs = Self {
+            space_name: cx.new(|cx| TextField::new("Space name", false, window, cx)),
+            new_profile_name: cx.new(|cx| TextField::new("New profile name", false, window, cx)),
+            password_search,
+            new_pw_url: cx.new(|cx| TextField::new("https://example.com", false, window, cx)),
+            new_pw_user: cx.new(|cx| TextField::new("Username or email", false, window, cx)),
+            new_pw_pass: cx.new(|cx| TextField::new("Password", false, window, cx)),
+            history_search,
+            adblock_rule: cx.new(|cx| {
+                TextField::new("||ads.example.com^ or ##.banner", false, window, cx)
+            }),
+            filter_list_url: cx.new(|cx| {
+                TextField::new("https://example.com/list.txt or C:\\path\\list.txt", false, window, cx)
+            }),
+            import_csv_path: cx.new(|cx| {
+                TextField::new("Select or paste a CSV / JSON password file path...", false, window, cx)
+            }),
+            import_folder_path: cx.new(|cx| {
+                TextField::new("Custom browser profile folder (or History / places.sqlite)...", false, window, cx)
+            }),
+            gecko_primary_pw: cx.new(|cx| {
+                TextField::new("Optional Firefox/Zen Primary Password (leave empty if none)", false, window, cx)
+            }),
+            extension_store_input,
+            air_traffic_pattern,
+            live_folder_url,
+            sync_server_url: cx.new(|cx| {
+                TextField::new("https://sync.example.com or http://192.168.1.50:8787", false, window, cx)
+            }),
+            sync_auth_token: cx.new(|cx| {
+                TextField::new("Optional Bearer token (ARONA_SYNC_TOKEN)", false, window, cx)
+            }),
+            sync_passphrase: cx.new(|cx| {
+                TextField::new("E2EE recovery passphrase (never leaves your devices)", true, window, cx)
+            }),
+            selected_air_traffic_space: None,
+            selected_live_folder: None,
+            address_fields: [
+                "Full name",
+                "Organization",
+                "Street address",
+                "City",
+                "Postal code",
+                "State / region",
+                "Country",
+                "Email",
+                "Phone",
+            ]
+            .map(|ph| cx.new(|cx| TextField::new(ph, false, window, cx))),
+            card_fields: [
+                ("Name on card", false),
+                ("Card number", true),
+                ("MM", false),
+                ("YYYY", false),
+            ]
+            .map(|(ph, secure)| cx.new(|cx| TextField::new(ph, secure, window, cx))),
+            editing_address: None,
+            editing_card: None,
+            last_space: None,
+            last_sync_snapshot: None,
+        };
+
+        (inputs, vec![sub_pw, sub_hist, sub_ext_store, sub_atc, sub_live_folder])
+    }
+
+    pub fn sync_from_state(
+        &mut self,
+        controller: &Entity<BrowserController>,
+        window: &mut Window,
+        cx: &mut Context<BrowserWindow>,
+    ) {
+        let (cur_space_id, space_name, theme, valid_space_ids, active_folder_ids) = {
+            let ctrl = controller.read(cx);
+            let active_space = ctrl.data.active_space();
+            let space_name = active_space.map(|s| s.name.clone()).unwrap_or_default();
+            let theme = active_space
+                .map(|s| s.theme.clone())
+                .unwrap_or_else(|| SpaceTheme::presets()[0].clone());
+            let valid_space_ids: Vec<SpaceId> = ctrl.data.spaces.iter().map(|s| s.id).collect();
+            let mut active_folders = Vec::new();
+            if let Some(sp) = active_space {
+                collect_folders_in_nodes(&sp.pinned, &mut active_folders);
+            }
+            let active_folder_ids: Vec<FolderId> =
+                active_folders.into_iter().map(|(id, _)| id).collect();
+            (
+                ctrl.data.active_space_id,
+                space_name,
+                theme,
+                valid_space_ids,
+                active_folder_ids,
+            )
+        };
+
+        for tf in [
+            &self.space_name,
+            &self.new_profile_name,
+            &self.password_search,
+            &self.new_pw_url,
+            &self.new_pw_user,
+            &self.new_pw_pass,
+            &self.history_search,
+            &self.adblock_rule,
+            &self.filter_list_url,
+            &self.import_csv_path,
+            &self.import_folder_path,
+            &self.gecko_primary_pw,
+            &self.extension_store_input,
+            &self.air_traffic_pattern,
+            &self.live_folder_url,
+            &self.sync_server_url,
+            &self.sync_auth_token,
+            &self.sync_passphrase,
+        ]
+        .into_iter()
+        .chain(&self.address_fields)
+        .chain(&self.card_fields)
+        {
+            tf.update(cx, |input, cx| {
+                input.set_colors(
+                    theme.frame_bg,
+                    theme.border,
+                    theme.accent,
+                    theme.text_primary,
+                    theme.text_muted,
+                    cx,
+                );
+            });
+        }
+
+        if self
+            .selected_air_traffic_space
+            .is_none_or(|id| !valid_space_ids.contains(&id))
+        {
+            self.selected_air_traffic_space = Some(cur_space_id);
+        }
+        if self
+            .selected_live_folder
+            .is_none_or(|fid| !active_folder_ids.contains(&fid))
+        {
+            self.selected_live_folder = active_folder_ids.first().copied();
+        }
+
+        if self.last_space != Some(cur_space_id) {
+            self.last_space = Some(cur_space_id);
+            self.space_name
+                .update(cx, |tf, cx| tf.set_text(space_name, window, cx));
+        }
+
+        let sync_snap = {
+            let s = &controller.read(cx).sync_config;
+            (
+                s.server_url.clone(),
+                s.auth_token.clone(),
+                s.passphrase.clone(),
+            )
+        };
+        if self.last_sync_snapshot.as_ref() != Some(&sync_snap) {
+            let (u, t, p) = sync_snap.clone();
+            self.last_sync_snapshot = Some(sync_snap);
+            self.sync_server_url
+                .update(cx, |tf, cx| tf.set_text(u, window, cx));
+            self.sync_auth_token
+                .update(cx, |tf, cx| tf.set_text(t, window, cx));
+            self.sync_passphrase
+                .update(cx, |tf, cx| tf.set_text(p, window, cx));
+        }
+    }
+}
+
+pub(super) fn collect_folders_in_nodes(nodes: &[SidebarNode], out: &mut Vec<(FolderId, String)>) {
+    for node in nodes {
+        if let SidebarNode::Folder {
+            id, name, children, ..
+        } = node
+        {
+            out.push((*id, name.clone()));
+            collect_folders_in_nodes(children, out);
+        }
+    }
+}
+
+pub(super) fn folder_name_across_spaces(spaces: &[Space], folder_id: FolderId) -> String {
+    fn find_in_nodes(nodes: &[SidebarNode], target: FolderId) -> Option<String> {
+        for node in nodes {
+            if let SidebarNode::Folder {
+                id, name, children, ..
+            } = node
+            {
+                if *id == target {
+                    return Some(name.clone());
+                }
+                if let Some(found) = find_in_nodes(children, target) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+    for sp in spaces {
+        if let Some(name) = find_in_nodes(&sp.pinned, folder_id) {
+            return format!("{} · {}", sp.name, name);
+        }
+    }
+    format!("Folder {}", &folder_id.0.to_string()[..8])
+}
+
+pub(super) fn format_sync_timestamp(dt: DateTime<Utc>) -> String {
+    let mins = (Utc::now() - dt).num_minutes();
+    if mins < 1 {
+        "Just now".to_owned()
+    } else if mins < 60 {
+        format!("{mins}m ago")
+    } else if mins < 24 * 60 {
+        format!("{}h ago", mins / 60)
+    } else {
+        let local: DateTime<Local> = dt.into();
+        local.format("%b %d, %H:%M").to_string()
+    }
+}
+
+// Linear-inspired neutral dark palette constants for crisp, high-contrast settings chrome.
+pub(super) const LINEAR_CANVAS: u32 = 0x0E0F12;
+pub(super) const LINEAR_RAIL: u32 = 0x111216;
+pub(super) const LINEAR_CARD: u32 = 0x15171C;
+pub(super) const LINEAR_CTRL: u32 = 0x1C1E26;
+
+pub(super) fn section_card(_theme: &SpaceTheme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .p(px(20.))
+        .rounded_lg()
+        .bg(hex_rgba(LINEAR_CARD, 1.0))
+        .border_1()
+        .border_color(subtle_white(0.08))
+}
+
+fn row_text(label: SharedString, desc: SharedString) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .flex_1()
+        .min_w_0()
+        .child(
+            div()
+                .text_sm()
+                .text_color(hex_rgba(0xF5F6FA, 0.96))
+                .child(label),
+        )
+        .when(!desc.is_empty(), |d| {
+            d.child(
+                div()
+                    .text_xs()
+                    .line_height(px(17.))
+                    .text_color(hex_rgba(0xA4A9B6, 0.95))
+                    .child(desc),
+            )
+        })
+}
+
+pub(super) fn pill_btn(
+    id: impl Into<ElementId>,
+    label: &str,
+    selected: bool,
+    theme: &SpaceTheme,
+) -> gpui::Stateful<Div> {
+    let hover_bg = subtle_white(0.09);
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(28.))
+        .px(px(12.))
+        .rounded_md()
+        .text_xs()
+        .cursor_pointer()
+        .when(selected, |d| {
+            d.bg(hex_rgba(theme.accent, 0.18))
+                .border_1()
+                .border_color(hex_rgba(theme.accent, 0.55))
+                .text_color(hex_rgba(0xF5F6FA, 1.0))
+        })
+        .when(!selected, |d| {
+            d.bg(hex_rgba(LINEAR_CTRL, 0.9))
+                .border_1()
+                .border_color(subtle_white(0.08))
+                .text_color(hex_rgba(0xC8CDD8, 0.92))
+                .hover(move |s| s.bg(hover_bg))
+        })
+        .child(label.to_owned())
+}
+
+pub(super) fn section_heading(title: &str, subtitle: &str, _theme: &SpaceTheme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .pb(px(14.))
+        .border_b_1()
+        .border_color(subtle_white(0.08))
+        .child(
+            div()
+                .text_xl()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(hex_rgba(0xF5F6FA, 1.0))
+                .child(title.to_owned()),
+        )
+        .when(!subtitle.is_empty(), |d| {
+            d.child(
+                div()
+                    .text_sm()
+                    .text_color(hex_rgba(0xA4A9B6, 0.95))
+                    .child(subtitle.to_owned()),
+            )
+        })
+}
+
+/// Renders the Linear-styled Settings tab (`arona://settings`) inside the content viewport.
+pub fn render_settings_page(
+    win: &mut BrowserWindow,
+    _frame_bg: ColorRgba,
+    _accent: ColorRgba,
+    window: &mut Window,
+    cx: &mut Context<BrowserWindow>,
+) -> AnyElement {
+    win.ensure_settings_inputs(window, cx);
+    if let Some(inputs) = &mut win.settings_inputs {
+        inputs.sync_from_state(&win.controller, window, cx);
+    }
+
+    let (section, theme) = {
+        let ctrl = win.controller.read(cx);
+        let theme = ctrl
+            .data
+            .active_space()
+            .map(|s| s.theme.clone())
+            .unwrap_or_else(|| SpaceTheme::presets()[0].clone());
+        (ctrl.settings_section, theme)
+    };
+
+    let hover_bg = subtle_white(0.055);
+    let make_nav_group = |group_label: &'static str,
+                          items: &[SettingsSection],
+                          cx: &mut Context<BrowserWindow>| {
+        let rows: Vec<_> = items
+            .iter()
+            .map(|&sec| {
+                let active = sec == section;
+                div()
+                    .id(SharedString::from(format!("settings-nav-{sec:?}")))
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(32.))
+                    .px(px(10.))
+                    .rounded_md()
+                    .text_size(px(13.))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .when(active, |d| {
+                        d.bg(subtle_white(0.08))
+                            .text_color(hex_rgba(0xF5F6FA, 1.0))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(0.))
+                                    .top(px(8.))
+                                    .w(px(2.))
+                                    .h(px(16.))
+                                    .rounded_full()
+                                    .bg(hex_rgba(theme.accent, 0.95)),
+                            )
+                    })
+                    .when(!active, |d| {
+                        d.text_color(hex_rgba(0xA4A9B6, 0.96))
+                            .hover(move |s| s.bg(hover_bg).text_color(hex_rgba(0xE2E5EE, 1.0)))
+                    })
+                    .child(
+                        div()
+                            .w(px(16.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .opacity(if active { 0.95 } else { 0.65 })
+                            .child(sec.icon()),
+                    )
+                    .child(sec.label())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.controller
+                            .update(cx, |c, cx| c.open_settings_page(Some(sec), cx));
+                    }))
+            })
+            .collect();
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(
+                div()
+                    .px(px(10.))
+                    .pb(px(4.))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(hex_rgba(0x7C8190, 0.95))
+                    .child(group_label),
+            )
+            .children(rows)
+    };
+
+    let nav_browser = make_nav_group(
+        "BROWSER",
+        &[
+            SettingsSection::General,
+            SettingsSection::Appearance,
+            SettingsSection::Profiles,
+            SettingsSection::Shortcuts,
+        ],
+        cx,
+    );
+    let nav_privacy = make_nav_group(
+        "PRIVACY & SECURITY",
+        &[
+            SettingsSection::Passwords,
+            SettingsSection::HistoryPrivacy,
+            SettingsSection::Adblock,
+        ],
+        cx,
+    );
+    let nav_data = make_nav_group(
+        "ACCOUNT & DATA",
+        &[SettingsSection::Sync, SettingsSection::Import],
+        cx,
+    );
+    let nav_addons = make_nav_group(
+        "ADD-ONS",
+        &[
+            SettingsSection::Extensions,
+            SettingsSection::ControlPanelYouTube,
+            SettingsSection::ControlPanelX,
+        ],
+        cx,
+    );
+    let nav_advanced = make_nav_group("ADVANCED", &[SettingsSection::AdblockLogger], cx);
+
+    let left_rail = div()
+        .flex()
+        .flex_col()
+        .justify_between()
+        .w(px(208.))
+        .flex_none()
+        .h_full()
+        .bg(hex_rgba(LINEAR_RAIL, 1.0))
+        .border_r_1()
+        .border_color(subtle_white(0.06))
+        .px(px(12.))
+        .py(px(18.))
+        .child(
+            div()
+                .id("settings-nav-scroll")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .gap(px(16.))
+                .child(
+                    div()
+                        .px(px(10.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(hex_rgba(0xF5F6FA, 0.98))
+                                .child("Settings"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(hex_rgba(0x8A8F9E, 0.95))
+                                .child("Customize your browser"),
+                        ),
+                )
+                .child(nav_browser)
+                .child(nav_privacy)
+                .child(nav_data)
+                .child(nav_addons)
+                .child(nav_advanced),
+        )
+        .child(
+            div()
+                .px(px(10.))
+                .pt(px(10.))
+                .border_t_1()
+                .border_color(subtle_white(0.05))
+                .text_xs()
+                .text_color(hex_rgba(0x8A8F9E, 0.9))
+                .child("Your data stays on this computer."),
+        );
+
+    let body = match section {
+        SettingsSection::General => general::render_general_section(win, &theme, cx),
+        SettingsSection::Appearance => general::render_appearance_section(win, &theme, cx),
+        SettingsSection::Profiles => extensions::render_profiles_section(win, &theme, cx),
+        SettingsSection::Shortcuts => extensions::render_shortcuts_section(win, &theme, cx),
+        SettingsSection::Passwords => passwords::render_passwords_section(win, &theme, cx),
+        SettingsSection::HistoryPrivacy => privacy::render_history_privacy_section(win, &theme, cx),
+        SettingsSection::Adblock => adblock::render_adblock_section(win, &theme, cx).into_any_element(),
+        SettingsSection::AdblockLogger => {
+            adblock::render_adblock_logger_section(win, &theme, cx).into_any_element()
+        }
+        SettingsSection::ControlPanelYouTube => {
+            control_panels::render_youtube_control_panel_section(win, &theme, cx).into_any_element()
+        }
+        SettingsSection::ControlPanelX => {
+            control_panels::render_x_control_panel_section(win, &theme, cx).into_any_element()
+        }
+        SettingsSection::Sync => privacy::render_sync_section(win, &theme, cx),
+        SettingsSection::Import => privacy::render_import_section(win, &theme, cx),
+        SettingsSection::Extensions => extensions::render_extensions_section(win, &theme, cx),
+    };
+
+    div()
+        .flex()
+        .flex_1()
+        .h_full()
+        .overflow_hidden()
+        .bg(hex_rgba(LINEAR_CANVAS, 1.0))
+        .child(left_rail)
+        .child(
+            div()
+                .id("settings-content-scroll")
+                .flex_1()
+                .h_full()
+                .min_h_0()
+                .overflow_y_scroll()
+                .bg(hex_rgba(LINEAR_CANVAS, 1.0))
+                // Column (like the drawer's scroller) so the page's height is its content's
+                // height and can exceed the window; a row here sized it to the window.
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .w_full()
+                        .max_w(px(820.))
+                        .px(px(40.))
+                        .py(px(32.))
+                        .gap(px(22.))
+                        .child(body),
+                ),
+        )
+        .into_any_element()
+}
+
+pub(super) fn card_title(text: &str, theme: &SpaceTheme) -> Div {
+    div()
+        .text_base()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(hex_rgba(theme.text_primary, 1.0))
+        .child(text.to_owned())
+}
+
+pub(super) fn card_note(text: impl Into<SharedString>, _theme: &SpaceTheme) -> Div {
+    // Fixed light grey instead of theme.text_muted: some space themes make muted text too dim
+    // on the dark settings cards.
+    div()
+        .text_xs()
+        .line_height(px(17.))
+        .text_color(hex_rgba(0xA4A9B6, 0.95))
+        .child(text.into())
+}
+
+pub(super) fn toggle_row(
+    id: &'static str,
+    label: &'static str,
+    desc: &'static str,
+    enabled: bool,
+    theme: &SpaceTheme,
+    on_toggle: impl Fn(&mut BrowserWindow, &ClickEvent, &mut Window, &mut Context<BrowserWindow>) + 'static,
+    cx: &mut Context<BrowserWindow>,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(16.))
+        .py(px(10.))
+        .border_b_1()
+        .border_color(subtle_white(0.05))
+        .child(row_text(label.into(), desc.into()))
+        .child(
+            pill_btn(id, if enabled { "On" } else { "Off" }, enabled, theme)
+                .flex_none()
+                .min_w(px(48.))
+                .on_click(cx.listener(on_toggle)),
+        )
+}
