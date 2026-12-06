@@ -1,7 +1,7 @@
-//! Arc Boosts (CSS/JS/Tint/Element Zapper), Userscripts, and page bridge script compiler.
+//! Boosts (CSS/JS/Tint/Element Zapper), Userscripts, and page bridge script compiler.
 //!
 //! Zero AI hooks. Uses local `window.chrome.webview.postMessage` only for:
-//! - Shift+Click -> Arc Peek
+//! - Shift+Click -> Peek
 //! - Boost Element Zapper selector capture
 //! - `<video>/<audio>` play/pause telemetry for the local Mini Media Player
 
@@ -1148,7 +1148,7 @@ const post = (payload) => {{
   }} catch (_) {{}}
 }};
 
-// 1. Shift+Click -> Arc Peek
+// 1. Shift+Click -> Peek
 window.addEventListener('click', (e) => {{
   if (!e.shiftKey || e.button !== 0) return;
   const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;

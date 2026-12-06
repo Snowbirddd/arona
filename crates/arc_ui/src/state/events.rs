@@ -537,8 +537,8 @@ impl BrowserController {
             BrowserAction::ImportBrowserData | BrowserAction::ImportFromZen => {
                 self.open_settings_page(Some(SettingsSection::Import), cx);
             }
-            BrowserAction::OpenLittleArc => {
-                self.open_peek_window("https://duckduckgo.com".into(), PeekMode::LittleArc, cx);
+            BrowserAction::OpenMiniWindow => {
+                self.open_peek_window("https://duckduckgo.com".into(), PeekMode::MiniWindow, cx);
             }
             BrowserAction::ClearTodayTabs => self.clear_today_tabs(cx),
             BrowserAction::ReopenClosedTab => self.reopen_last_archived(cx),
@@ -601,7 +601,7 @@ impl BrowserController {
     }
 
     pub fn handle_shortcut(&mut self, source_tab: Option<TabId>, key: ShortcutKey, cx: &mut Context<Self>) {
-        // Route Peek/Little Arc window shortcuts locally when applicable.
+        // Route Peek/Mini Window shortcuts locally when applicable.
         if let Some(tid) = source_tab
             && self.peek_sessions.contains_key(&tid)
         {
@@ -638,7 +638,7 @@ impl BrowserController {
             ShortcutKey::FindInPage => self.execute_action(BrowserAction::ToggleFindInPage, cx),
             ShortcutKey::CaptureScreenshot => self.capture_active_tab_screenshot(cx),
             ShortcutKey::ToggleSplitView => self.toggle_split_with_tab(None, cx),
-            ShortcutKey::OpenLittleArc => self.execute_action(BrowserAction::OpenLittleArc, cx),
+            ShortcutKey::OpenMiniWindow => self.execute_action(BrowserAction::OpenMiniWindow, cx),
             ShortcutKey::ToggleBoostStudio => self.toggle_drawer(DrawerTab::BoostStudio, cx),
             ShortcutKey::ToggleReaderMode => self.toggle_reader_mode(cx),
             ShortcutKey::OpenDownloads => self.toggle_downloads_page(cx),

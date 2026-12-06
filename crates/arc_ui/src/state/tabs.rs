@@ -1749,7 +1749,7 @@ impl BrowserController {
         )
     }
 
-    /// Opens a floating Arc Peek (`Shift+Click`) or Little Arc (`Ctrl+Alt+N`) window.
+    /// Opens a floating Peek (`Shift+Click`) or Mini Window (`Ctrl+Alt+N`) window.
     pub fn open_peek_window(&mut self, url: String, mode: PeekMode, cx: &mut Context<Self>) {
         let resolved = if url.trim().is_empty() {
             "https://duckduckgo.com".to_owned()
@@ -1768,7 +1768,7 @@ impl BrowserController {
 
                 let (w, h): (Pixels, Pixels) = match mode {
                     PeekMode::Peek => (px(940.), px(640.)),
-                    PeekMode::LittleArc => (px(680.), px(720.)),
+                    PeekMode::MiniWindow => (px(680.), px(720.)),
                     PeekMode::ExtensionPopup => (px(420.), px(560.)),
                 };
                 let bounds = if let Some(parent_bounds) = anchor_bounds {
@@ -1790,7 +1790,7 @@ impl BrowserController {
                     titlebar: Some(TitlebarOptions {
                         title: Some(match mode {
                             PeekMode::Peek => "Arona Peek".into(),
-                            PeekMode::LittleArc => "Little Arona".into(),
+                            PeekMode::MiniWindow => "Mini Window".into(),
                             PeekMode::ExtensionPopup => "Extension".into(),
                         }),
                         appears_transparent: true,

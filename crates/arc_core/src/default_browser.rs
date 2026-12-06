@@ -91,7 +91,7 @@ pub fn ensure_registered(exe: &str) -> Result<(), String> {
         (format!(r"{CLIENT_KEY}\DefaultIcon"), None, &icon),
         (format!(r"{CLIENT_KEY}\shell\open\command"), None, &shell_cmd),
         (caps.clone(), Some("ApplicationName"), APP_NAME),
-        (caps.clone(), Some("ApplicationDescription"), "Arona — fast, zero-AI Arc-inspired desktop browser"),
+        (caps.clone(), Some("ApplicationDescription"), "Arona — fast, zero-AI desktop browser"),
         (caps.clone(), Some("ApplicationIcon"), &icon),
         (format!(r"{caps}\Startmenu"), Some("StartMenuInternet"), APP_NAME),
         (format!(r"{caps}\URLAssociations"), Some("http"), PROG_ID),

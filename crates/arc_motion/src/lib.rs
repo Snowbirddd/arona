@@ -44,7 +44,7 @@ impl SpringConfig {
     }
 }
 
-/// Arc & Orbit-tuned spring presets for distinct motion roles.
+/// Orbit-tuned spring presets for distinct motion roles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpringPreset {
     /// Crisp interactive transitions: active pills, icon feedback.
@@ -132,7 +132,7 @@ pub struct Spring {
 }
 
 impl Spring {
-    /// Initializes a settled spring at `initial` with an Arc `SpringPreset`.
+    /// Initializes a settled spring at `initial` with a `SpringPreset`.
     pub const fn new(initial: f32, preset: SpringPreset) -> Self {
         Self::with_config(initial, preset.config())
     }

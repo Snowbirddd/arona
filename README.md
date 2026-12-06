@@ -2,7 +2,7 @@
 
 Fully Vibecoded dont know coding for shit, beware. [Aronaring](https://youtu.be/i0MmYvlQfgE?si=BN0E8bTyovZY_ATm)
 
-A fast, zero-AI, zero-telemetry desktop browser for Windows, inspired by Arc. Written in Rust with
+A fast, zero-AI, zero-telemetry, sidebar-first desktop browser for Windows. Written in Rust with
 [GPUI](https://www.gpui.rs/) for the interface and spring-physics animation, and
 [Chromium Embedded Framework (CEF)](https://bitbucket.org/chromiumembedded/cef) for web pages.
 
@@ -12,7 +12,7 @@ A fast, zero-AI, zero-telemetry desktop browser for Windows, inspired by Arc. Wr
 
 - **Spaces and profiles**: separate colour themes, cookies and storage per profile; favorites, pinned tabs,
   nested folders, "Today" tabs with auto-archive, and Reopen Last Closed Tab.
-- **Split view** (2-4 panes), command bar (`Ctrl+T` / `Ctrl+L`), Peek and Little Arc floating windows.
+- **Split view** (2-4 panes), command bar (`Ctrl+T` / `Ctrl+L`), Peek and Mini Window floating windows.
 - **Built-in ad blocker**: network and cosmetic filtering, per-site pause, filter-list subscriptions,
   your own rules, and a request log. No extension needed.
 - **Boosts**: per-site CSS, colour tints, Element Zapper and user JavaScript, plus userscripts.

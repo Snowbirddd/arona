@@ -188,7 +188,7 @@ impl CommandBarWindow {
     ) {
         let in_place = self.mode == CommandBarMode::EditCurrentUrl && !split && !peek;
         let opens_popup =
-            peek || matches!(kind, CommandKind::Action(arc_core::BrowserAction::OpenLittleArc));
+            peek || matches!(kind, CommandKind::Action(arc_core::BrowserAction::OpenMiniWindow));
         self.controller.update(cx, |ctrl, cx| match &kind {
             CommandKind::NavigateUrl(url) | CommandKind::SearchWeb(url) if in_place => {
                 ctrl.navigate_active_tab(url.clone(), cx);

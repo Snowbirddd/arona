@@ -197,7 +197,7 @@ Set-ItemProperty -Path $ClientReg -Name '(Default)' -Value $AppName
 Set-ItemProperty -Path "$ClientReg\DefaultIcon" -Name '(Default)' -Value $IconLocation
 Set-ItemProperty -Path "$ClientReg\shell\open\command" -Name '(Default)' -Value "`"$ExeDest`""
 Set-ItemProperty -Path "$ClientReg\Capabilities" -Name 'ApplicationName' -Value $AppName
-Set-ItemProperty -Path "$ClientReg\Capabilities" -Name 'ApplicationDescription' -Value 'Arona — fast, zero-AI Arc-inspired desktop browser'
+Set-ItemProperty -Path "$ClientReg\Capabilities" -Name 'ApplicationDescription' -Value 'Arona — fast, zero-AI desktop browser'
 Set-ItemProperty -Path "$ClientReg\Capabilities" -Name 'ApplicationIcon' -Value $IconLocation
 Set-ItemProperty -Path "$ClientReg\Capabilities\Startmenu" -Name 'StartMenuInternet' -Value $AppName
 Set-ItemProperty -Path "$ClientReg\Capabilities\URLAssociations" -Name 'http' -Value 'AronaURL'

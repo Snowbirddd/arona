@@ -1,4 +1,4 @@
-//! Core Arc browser domain model: Profiles, Spaces, Favorites, Pinned Folders,
+//! Core browser domain model: Profiles, Spaces, Favorites, Pinned Folders,
 //! Today Tabs + Auto-Archive, Split View, Boosts, Userscripts, and History.
 
 use std::collections::{HashMap, HashSet};
@@ -62,7 +62,7 @@ const fn default_live_folder_refresh() -> u32 {
     30
 }
 
-/// Visual card kind placed inside an Arc Easel board.
+/// Visual card kind placed inside an Easel board.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum EaselCardKind {
     #[default]
@@ -242,7 +242,7 @@ pub struct Profile {
     pub auto_archive_hours: u32,
 }
 
-/// Arc-style Space color palette (animated smoothly via `ColorSpring` on Space switch).
+/// Space color palette (animated smoothly via `ColorSpring` on Space switch).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpaceTheme {
     pub name: String,
@@ -575,7 +575,7 @@ pub struct Tab {
     pub url: String,
     pub pinned_url: Option<String>,
     pub title: String,
-    /// User-chosen title that overrides the page title in the sidebar (Arc-style rename).
+    /// User-chosen title that overrides the page title in the sidebar (custom rename).
     #[serde(default)]
     pub custom_title: Option<String>,
     pub favicon_url: Option<String>,
@@ -936,7 +936,7 @@ impl SplitLayout {
     }
 }
 
-/// An Arc Space bound to a Profile and Theme, containing Pinned folders/tabs and Today tabs.
+/// A Space bound to a Profile and Theme, containing Pinned folders/tabs and Today tabs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Space {
     pub id: SpaceId,
@@ -1104,7 +1104,7 @@ impl BoostTint {
     }
 }
 
-/// Per-host Arc Boost (custom CSS, JS, zapped selectors, and visual tint).
+/// Per-host Boost (custom CSS, JS, zapped selectors, and visual tint).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Boost {
     pub id: BoostId,
@@ -1357,7 +1357,7 @@ fn default_spellcheck_languages() -> Vec<String> {
 }
 
 impl BrowserData {
-    /// Creates an out-of-the-box Arc workspace with Personal & Dev spaces, Favorites, and a Reading folder.
+    /// Creates an out-of-the-box workspace with Personal & Dev spaces, Favorites, and a Reading folder.
     pub fn default_workspace() -> Self {
         let themes = SpaceTheme::presets();
         let personal_profile = Profile {
@@ -1664,7 +1664,7 @@ impl BrowserData {
                     split.focused_pane = idx;
                 } else {
                     // Clicking a sidebar tab exits split view smoothly unless user chose Open in Split,
-                    // keeping active tab clean just like Arc.
+                    // keeping the active tab clean.
                     space.split = None;
                 }
             }

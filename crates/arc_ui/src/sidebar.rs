@@ -1,4 +1,4 @@
-//! Arc left sidebar: navigation controls, URL pill, Favorites grid, Pinned Folders,
+//! Left sidebar: navigation controls, URL pill, Favorites grid, Pinned Folders,
 //! Today list + Clear sweep, Mini Media Player, Space & Profile dock, and resize handle.
 
 use std::collections::{HashMap, HashSet};

@@ -1,4 +1,4 @@
-//! Arc content viewport: frameless top window bar, Find-in-Page bar, Split View headers/dividers,
+//! Content viewport: frameless top window bar, Find-in-Page bar, Split View headers/dividers,
 //! empty state, and physical-pixel WebView2 bounds synchronization.
 
 use std::sync::Arc;

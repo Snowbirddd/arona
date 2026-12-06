@@ -1,4 +1,4 @@
-# `arc-gpui` — Arc Browser Replacement in Rust + GPUI
+# `arc-gpui` — Arona: a sidebar-first browser in Rust + GPUI
 
 A fast, zero-AI, zero-telemetry desktop browser built with **Rust** and **GPUI** (`gpui = "0.2.2"`) for spring-physics-driven motion, backed by an engine-agnostic `WebEngine` trait with a CEF (Chromium Embedded Framework) backend.
 
@@ -6,17 +6,17 @@ A fast, zero-AI, zero-telemetry desktop browser built with **Rust** and **GPUI**
 
 | Crate | Purpose |
 | :--- | :--- |
-| `crates/arc_motion` | Sub-stepped semi-implicit Euler spring physics (`Spring`, `ColorSpring`, `MotionClock`) and Arc-tuned motion presets. |
+| `crates/arc_motion` | Sub-stepped semi-implicit Euler spring physics (`Spring`, `ColorSpring`, `MotionClock`) and tuned motion presets. |
 | `crates/arc_core` | Pure-Rust browser domain model: Spaces, Profiles, Favorites, Pinned Tabs & recursive Folders, Today + Auto-Archive, Split View layouts, Search Engines, Adblock & Cosmetic rules, Boosts & Element Zapper compiler, Userscripts, Command Bar fuzzy search, atomic JSON persistence. |
 | `crates/arc_engine` | Engine-agnostic `WebEngine` trait + `WebEvent` bus and the CEF backend (`cef_backend.rs`, Alloy mode). |
-| `crates/arc_ui` | Frameless GPUI window chrome, spring-animated Sidebar, Split View content frame, Find-in-Page bar, Boost/Shield/Theme/Library Drawer, Command Bar popup, Peek & Little Arc floating windows. |
+| `crates/arc_ui` | Frameless GPUI window chrome, spring-animated Sidebar, Split View content frame, Find-in-Page bar, Boost/Shield/Theme/Library Drawer, Command Bar popup, Peek & Mini Window floating windows. |
 | `crates/arc_app` | Windows binary entrypoint (`arc-gpui`) with `--smoke-test` live verification mode. |
 
-## Arc Feature Parity Matrix (Zero AI)
+## Feature Matrix (Zero AI)
 
 | Feature | v0.1 MVP | v0.2+ Roadmap |
 | :--- | :---: | :---: |
-| Frameless Arc tinted bezel & dynamic Space themes (`ColorSpring`) | ✅ | — |
+| Frameless tinted bezel & dynamic Space themes (`ColorSpring`) | ✅ | — |
 | Spring-animated collapsible Sidebar (`Ctrl+S`) + drag resize + left-edge reveal | ✅ | — |
 | Spaces & Isolated Profiles (cookies/storage/search/archive policy per profile) | ✅ | — |
 | Favorites grid (profile-scoped quick icons) | ✅ | — |
@@ -25,7 +25,7 @@ A fast, zero-AI, zero-telemetry desktop browser built with **Rust** and **GPUI**
 | Reopen Last Archived Tab (`Ctrl+Shift+T`) & Library Archive/History/Downloads | ✅ | — |
 | Split View (2–4 panes, draggable ratio divider, swap panes, per-pane controls) | ✅ | — |
 | Command Bar (`Ctrl+T` / `Ctrl+L` / `>` actions / `Shift+Enter` split / `Alt+Enter` peek) | ✅ | — |
-| Arc Peek (`Shift+Click` links) & Little Arc (`Ctrl+Alt+N`) floating windows | ✅ | — |
+| Peek (`Shift+Click` links) & Mini Window (`Ctrl+Alt+N`) floating windows | ✅ | — |
 | Boosts (live CSS, tints, font/scale/colour controls, Element Zapper, custom JS) + Userscripts | ✅ | — |
 | Built-in Rust Adblocker (network filter + cosmetic CSS + per-site allowlist + EasyList-style subscriptions & file import) | ✅ | — |
 | Mini Media Player (background audio indicator, mute, jump-to-tab) + detached PiP window & auto-PiP | ✅ | — |

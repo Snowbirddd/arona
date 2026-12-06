@@ -1,4 +1,4 @@
-//! Floating Arc Peek (`Shift+Click`) and Little Arc (`Ctrl+Alt+N`) windows.
+//! Floating Peek (`Shift+Click`) and Mini Window (`Ctrl+Alt+N`) windows.
 
 use std::time::Duration;
 
@@ -21,7 +21,7 @@ const PEEK_BEZEL_PAD: f32 = 6.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeekMode {
     Peek,
-    LittleArc,
+    MiniWindow,
     ExtensionPopup,
 }
 
@@ -57,7 +57,7 @@ impl PeekWindow {
         window.activate_window();
 
         let mut subs = Vec::new();
-        let url_input = if mode == PeekMode::LittleArc {
+        let url_input = if mode == PeekMode::MiniWindow {
             let input = cx.new(|cx| {
                 let mut tf =
                     TextField::new("Enter URL or search...", false, window, cx).with_colors(
@@ -307,7 +307,7 @@ impl Render for PeekWindow {
                             .hover(|s| s.bg(hex_rgba(theme.accent, 0.35)))
                             .tooltip(tip("Promote to Space Tab"))
                             .child(match self.mode {
-                                PeekMode::LittleArc => "Move to Space",
+                                PeekMode::MiniWindow => "Move to Space",
                                 PeekMode::Peek | PeekMode::ExtensionPopup => "Expand to Tab",
                             })
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

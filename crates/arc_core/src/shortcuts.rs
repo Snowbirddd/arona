@@ -19,7 +19,7 @@ pub const BINDINGS: &[(&str, &str, &str)] = &[
     ("reload", "Reload Page", "Ctrl+R"),
     ("copy_url", "Copy Active URL", "Ctrl+Shift+C"),
     ("new_window", "New Window", "Ctrl+N"),
-    ("open_little_arc", "Little Arona Window", "Ctrl+Alt+N"),
+    ("open_little_arc", "Mini Window", "Ctrl+Alt+N"),
     ("toggle_sidebar", "Toggle Sidebar", "Ctrl+S"),
     ("toggle_top_bar", "Toggle Top Toolbar", "Ctrl+Shift+B"),
     ("toggle_split_view", "Toggle Split View", "Ctrl+\\"),

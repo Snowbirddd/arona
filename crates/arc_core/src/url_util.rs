@@ -4,7 +4,7 @@ use url::Url;
 
 use crate::model::SearchEngine;
 
-/// Canonical internal URL for the Arc Easels visual board page.
+/// Canonical internal URL for the Easels visual board page.
 pub const EASELS_URL: &str = "arona://easels";
 pub const HISTORY_URL: &str = "arona://history";
 

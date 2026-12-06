@@ -1,4 +1,4 @@
-//! GPUI-based Arc browser interface and spring-motion compositor.
+//! GPUI-based browser interface and spring-motion compositor.
 
 pub use gpui;
 

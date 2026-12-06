@@ -1,4 +1,4 @@
-//! Binary entrypoint for `arona`: an Arc-inspired browser in Rust + GPUI (zero AI).
+//! Binary entrypoint for `arona`: a minimal sidebar browser in Rust + GPUI (zero AI).
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -955,7 +955,7 @@ fn main() {
                     })
                     .await;
 
-                    // Phase 2: Open a new tab and launch Little Arc, waiting for both controllers.
+                    // Phase 2: Open a new tab and launch the Mini Window, waiting for both controllers.
                     cx.update(|cx| {
                         ctrl_smoke.update(cx, |ctrl, cx| {
                             ctrl.open_command_bar(String::new(), CommandBarMode::NewTab, cx);
@@ -967,7 +967,7 @@ fn main() {
                             );
                             ctrl.open_peek_window(
                                 "https://duckduckgo.com".into(),
-                                PeekMode::LittleArc,
+                                PeekMode::MiniWindow,
                                 cx,
                             );
                         });
@@ -988,7 +988,7 @@ fn main() {
                     })
                     .await;
 
-                    // Phase 3: Close Little Arc after readiness, toggle TopBar/Settings/Context Menu.
+                    // Phase 3: Close the Mini Window after readiness, toggle TopBar/Settings/Context Menu.
                     let peek_opened = cx.update(|cx| {
                         ctrl_smoke.update(cx, |ctrl, cx| {
                             let peek_ok = !ctrl.peek_sessions.is_empty();

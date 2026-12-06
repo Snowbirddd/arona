@@ -38,7 +38,7 @@ pub enum ShortcutKey {
     FindInPage,
     CaptureScreenshot,
     ToggleSplitView,
-    OpenLittleArc,
+    OpenMiniWindow,
     ToggleBoostStudio,
     ToggleReaderMode,
     OpenDownloads,
@@ -78,7 +78,7 @@ impl ShortcutKey {
             "find_in_page" => Self::FindInPage,
             "capture_screenshot" => Self::CaptureScreenshot,
             "toggle_split_view" => Self::ToggleSplitView,
-            "open_little_arc" => Self::OpenLittleArc,
+            "open_little_arc" => Self::OpenMiniWindow,
             "toggle_boost_studio" => Self::ToggleBoostStudio,
             "toggle_reader_mode" => Self::ToggleReaderMode,
             "open_downloads" => Self::OpenDownloads,
@@ -405,7 +405,7 @@ pub struct WebViewConfig {
     pub init_script: String,
 }
 
-/// Engine-agnostic interface between Arc UI (`arc_ui`) and the underlying Chromium runtime.
+/// Engine-agnostic interface between the UI (`arc_ui`) and the underlying Chromium runtime.
 pub trait WebEngine {
     fn backend_name(&self) -> &'static str;
     fn event_receiver(&self) -> flume::Receiver<WebEvent>;

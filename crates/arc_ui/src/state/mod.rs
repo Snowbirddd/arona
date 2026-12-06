@@ -235,13 +235,13 @@ impl SettingsSection {
     }
 }
 
-/// Global handle allowing popup windows (Command Bar, Peek, Little Arc) to drive the main browser.
+/// Global handle allowing popup windows (Command Bar, Peek, Mini Window) to drive the main browser.
 #[derive(Clone)]
 pub struct SharedBrowser(pub Entity<BrowserController>);
 
 impl Global for SharedBrowser {}
 
-/// Tracks live popup windows backed by temporary WebView2 instances (Peek & Little Arc).
+/// Tracks live popup windows backed by temporary WebView2 instances (Peek & Mini Window).
 pub struct PeekSession {
     pub window_handle: AnyWindowHandle,
     pub tab_id: TabId,
