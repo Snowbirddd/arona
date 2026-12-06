@@ -1,0 +1,8 @@
+{
+  "cef_crate_version": "150.2.1",
+  "cef_sdk_version": "150.0.30-7871_obsproject.3563+gabc1ece+chromium-150.0.7871.287",
+  "chromium_version": "150.0.7871.287",
+  "source": "obsproject/custom",
+  "sha256": "local-existing",
+  "wrapper_patches_dir": "patches/cef-wrapper"
+}

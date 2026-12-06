@@ -1,0 +1,5 @@
+[toolchain]
+# Pinned to locally installed rustc 1.100.0 so offline builds work without downloading
+# (latest upstream stable is 1.100.1).
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]

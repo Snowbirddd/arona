@@ -3,28 +3,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const CEF_RUNTIME_FILES: &[&str] = &[
-    "chrome_100_percent.pak",
-    "chrome_200_percent.pak",
-    "chrome_elf.dll",
-    "d3dcompiler_47.dll",
-    "dxcompiler.dll",
-    "dxil.dll",
-    "icudtl.dat",
-    "libcef.dll",
-    "libEGL.dll",
-    "libGLESv2.dll",
-    "resources.pak",
-    "v8_context_snapshot.bin",
-    "vk_swiftshader.dll",
-    "vk_swiftshader_icd.json",
-    "vulkan-1.dll",
-];
-
 fn main() {
-    println!("cargo:rerun-if-changed=assets/arona.rc");
+    println!("cargo:rerun-if-changed=../../installer/cef-runtime-files.txt");
     println!("cargo:rerun-if-changed=assets/arona.ico");
     println!("cargo:rerun-if-env-changed=CEF_PATH");
+    println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -37,12 +20,53 @@ fn main() {
     sync_cef_runtime(&manifest_dir, &out_dir);
 }
 
+fn parse_semver_triplet(version: &str) -> (u16, u16, u16) {
+    let core = version.split(&['-', '+'][..]).next().unwrap_or(version);
+    let mut parts = core.split('.');
+    let major = parts.next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
+    (major, minor, patch)
+}
+
+fn generate_rc_contents(version: &str) -> String {
+    let (major, minor, patch) = parse_semver_triplet(version);
+    format!(
+        r#"1 ICON "arona.ico"
+
+1 VERSIONINFO
+FILEVERSION     {major},{minor},{patch},0
+PRODUCTVERSION  {major},{minor},{patch},0
+FILEOS          0x40004
+FILETYPE        0x1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "Arona\0"
+            VALUE "FileDescription",  "Arona\0"
+            VALUE "FileVersion",      "{major}.{minor}.{patch}.0\0"
+            VALUE "InternalName",     "arona\0"
+            VALUE "OriginalFilename", "arona.exe\0"
+            VALUE "ProductName",      "Arona\0"
+            VALUE "ProductVersion",   "{major}.{minor}.{patch}.0\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
+"#
+    )
+}
+
 fn embed_windows_resources(manifest_dir: &Path, out_dir: &Path) {
     let assets_dir = manifest_dir.join("assets");
-    let rc_file = assets_dir.join("arona.rc");
     let ico_file = assets_dir.join("arona.ico");
-    if !rc_file.is_file() || !ico_file.is_file() {
-        println!("cargo:warning=Missing assets/arona.rc or assets/arona.ico; skipping Windows icon embedding");
+    if !ico_file.is_file() {
+        println!("cargo:warning=Missing assets/arona.ico; skipping Windows icon embedding");
         return;
     }
 
@@ -51,14 +75,26 @@ fn embed_windows_resources(manifest_dir: &Path, out_dir: &Path) {
         return;
     };
 
+    let pkg_version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".to_string());
+    let generated_rc_path = out_dir.join("arona_generated.rc");
+    if let Err(err) = fs::write(&generated_rc_path, generate_rc_contents(&pkg_version)) {
+        println!(
+            "cargo:warning=Failed to write {} ({err}); skipping Windows icon embedding",
+            generated_rc_path.display()
+        );
+        return;
+    }
+
     let res_path = out_dir.join("arona.res");
 
     let status = Command::new(&rc_exe)
         .current_dir(&assets_dir)
         .arg("/nologo")
+        .arg("/i")
+        .arg(&assets_dir)
         .arg("/fo")
         .arg(&res_path)
-        .arg("arona.rc")
+        .arg(&generated_rc_path)
         .status();
 
     match status {
@@ -72,6 +108,31 @@ fn embed_windows_resources(manifest_dir: &Path, out_dir: &Path) {
             println!("cargo:warning=Failed to run rc.exe ({err}); skipping Windows icon embedding");
         }
     }
+}
+
+fn load_cef_runtime_files(manifest_dir: &Path) -> Vec<String> {
+    let list_path = manifest_dir
+        .join("..")
+        .join("..")
+        .join("installer")
+        .join("cef-runtime-files.txt");
+    let contents = match fs::read_to_string(&list_path) {
+        Ok(c) => c,
+        Err(err) => {
+            println!(
+                "cargo:warning=Failed to read CEF runtime manifest at {} ({err})",
+                list_path.display()
+            );
+            return Vec::new();
+        }
+    };
+
+    contents
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(ToOwned::to_owned)
+        .collect()
 }
 
 fn sync_cef_runtime(manifest_dir: &Path, out_dir: &Path) {
@@ -92,10 +153,10 @@ fn sync_cef_runtime(manifest_dir: &Path, out_dir: &Path) {
         return;
     };
 
-    for name in CEF_RUNTIME_FILES {
-        let src = cef_dir.join(name);
+    for name in load_cef_runtime_files(manifest_dir) {
+        let src = cef_dir.join(&name);
         if src.is_file() {
-            copy_if_changed(&src, &profile_dir.join(name));
+            copy_if_changed(&src, &profile_dir.join(&name));
         }
     }
 
