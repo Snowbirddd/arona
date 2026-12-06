@@ -1,4 +1,53 @@
 use super::*;
+use arc_core::site_controls::{XControlPanelSettings, YouTubeControlPanelSettings};
+
+/// One On/Off row for a YouTube option. `set` flips the field it controls.
+fn yt_toggle(
+    id: &'static str,
+    label: &'static str,
+    desc: &'static str,
+    on: bool,
+    set: fn(&mut YouTubeControlPanelSettings),
+    theme: &SpaceTheme,
+    cx: &mut Context<BrowserWindow>,
+) -> Div {
+    toggle_row(
+        id,
+        label,
+        desc,
+        on,
+        theme,
+        move |this, _, _, cx| {
+            this.controller
+                .update(cx, |c, cx| c.update_youtube_control_panel(set, cx));
+        },
+        cx,
+    )
+}
+
+/// One On/Off row for an X option. `set` flips the field it controls.
+fn x_toggle(
+    id: &'static str,
+    label: &'static str,
+    desc: &'static str,
+    on: bool,
+    set: fn(&mut XControlPanelSettings),
+    theme: &SpaceTheme,
+    cx: &mut Context<BrowserWindow>,
+) -> Div {
+    toggle_row(
+        id,
+        label,
+        desc,
+        on,
+        theme,
+        move |this, _, _, cx| {
+            this.controller
+                .update(cx, |c, cx| c.update_x_control_panel(set, cx));
+        },
+        cx,
+    )
+}
 
 pub(super) fn render_youtube_control_panel_section(
     win: &BrowserWindow,
@@ -6,224 +55,147 @@ pub(super) fn render_youtube_control_panel_section(
     cx: &mut Context<BrowserWindow>,
 ) -> Div {
     let cfg = win.controller.read(cx).data.youtube_control_panel.clone();
+    let on = cfg.enabled;
 
     div()
         .flex()
         .flex_col()
         .gap(px(14.))
         .child(section_heading(
-            "Control Panel for YouTube",
-            "Built-in YouTube cleanup & playback tweaks — applies live to open YouTube tabs without an extension.",
+            "YouTube Tweaks",
+            "Clean up YouTube and change how it plays. Changes apply to open YouTube tabs right away. No extension needed.",
             theme,
         ))
         .child(
-            section_card(theme)
-                .child(card_title("Status", theme))
-                .child(toggle_row(
-                    "cpyt-enabled",
-                    "Enable Control Panel for YouTube",
-                    "Master switch for all YouTube layout and playback tweaks below",
-                    cfg.enabled,
-                    theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_youtube_control_panel(|s| s.enabled = !s.enabled, cx);
-                        });
-                    },
-                    cx,
-                )),
+            section_card(theme).child(yt_toggle(
+                "cpyt-enabled",
+                if on { "YouTube Tweaks: On" } else { "YouTube Tweaks: Off" },
+                if on {
+                    "The options below are applied on YouTube."
+                } else {
+                    "Nothing below is applied on YouTube. Turn this on to use the options."
+                },
+                on,
+                |s| s.enabled = !s.enabled,
+                theme,
+                cx,
+            )),
         )
         .child(
             section_card(theme)
-                .child(card_title("Feed & Discovery", theme))
-                .child(toggle_row(
+                .when(!on, |d| d.opacity(0.55))
+                .child(card_title("Home and recommendations", theme))
+                .child(yt_toggle(
                     "cpyt-shorts",
                     "Hide Shorts",
-                    "Hide Shorts shelves, Shorts sidebar link, and Shorts in feeds & search",
+                    "Removes Shorts from feeds and search results, and the Shorts link in the sidebar.",
                     cfg.hide_shorts,
+                    |s| s.hide_shorts = !s.hide_shorts,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_youtube_control_panel(|s| s.hide_shorts = !s.hide_shorts, cx);
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(yt_toggle(
                     "cpyt-home",
-                    "Hide Home Feed",
-                    "Hide algorithmic recommendations on the YouTube homepage",
+                    "Hide the home feed",
+                    "Hides the recommended videos on the YouTube home page.",
                     cfg.hide_home_feed,
+                    |s| s.hide_home_feed = !s.hide_home_feed,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_youtube_control_panel(
-                                |s| s.hide_home_feed = !s.hide_home_feed,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(yt_toggle(
                     "cpyt-related",
-                    "Hide Related Videos Sidebar",
-                    "Hide the right-hand Up Next recommendations on watch pages",
+                    "Hide suggested videos next to a video",
+                    "Hides the \"Up next\" list on the right of the watch page.",
                     cfg.hide_related_videos,
+                    |s| s.hide_related_videos = !s.hide_related_videos,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_youtube_control_panel(
-                                |s| s.hide_related_videos = !s.hide_related_videos,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(yt_toggle(
                     "cpyt-mixes",
-                    "Hide Mixes & Radio Playlists",
-                    "Remove auto-generated YouTube Mixes from feeds and sidebar",
+                    "Hide Mixes and radio playlists",
+                    "Removes the playlists YouTube makes for you from feeds and the sidebar.",
                     cfg.hide_mixes,
+                    |s| s.hide_mixes = !s.hide_mixes,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_youtube_control_panel(|s| s.hide_mixes = !s.hide_mixes, cx);
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(yt_toggle(
                     "cpyt-playables",
-                    "Hide Playables Shelves",
-                    "Hide YouTube Playables mini-game cards in feeds",
+                    "Hide Playables",
+                    "Hides the mini-game cards in feeds.",
                     cfg.hide_playables,
+                    |s| s.hide_playables = !s.hide_playables,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_youtube_control_panel(
-                                |s| s.hide_playables = !s.hide_playables,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(yt_toggle(
                     "cpyt-merch",
-                    "Hide Merch, Tickets & Paid Promotions",
-                    "Hide merch/ticket shelves, members-only cards, and paid promotion overlays",
+                    "Hide merch, tickets and paid promotions",
+                    "Hides merch and ticket shelves, members-only cards and paid promotion labels.",
                     cfg.hide_merch_and_promotions,
+                    |s| s.hide_merch_and_promotions = !s.hide_merch_and_promotions,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_youtube_control_panel(
-                                |s| s.hide_merch_and_promotions = !s.hide_merch_and_promotions,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 )),
         )
         .child(
             section_card(theme)
-                .child(card_title("Watch Page & Player", theme))
-                .child(toggle_row(
+                .when(!on, |d| d.opacity(0.55))
+                .child(card_title("Watching a video", theme))
+                .child(yt_toggle(
                     "cpyt-autoplay",
-                    "Disable Autoplay",
-                    "Automatically turn off Up Next autoplay on watch pages",
+                    "Turn off autoplay",
+                    "Stops YouTube from starting the next video by itself.",
                     cfg.disable_autoplay,
+                    |s| s.disable_autoplay = !s.disable_autoplay,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_youtube_control_panel(
-                                |s| s.disable_autoplay = !s.disable_autoplay,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(yt_toggle(
                     "cpyt-theater",
-                    "Default to Theater Mode",
-                    "Automatically switch watch pages into Theater mode",
+                    "Open videos in theater mode",
+                    "Switches the player to the wide layout when you open a video.",
                     cfg.theater_mode_default,
+                    |s| s.theater_mode_default = !s.theater_mode_default,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_youtube_control_panel(
-                                |s| s.theater_mode_default = !s.theater_mode_default,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(yt_toggle(
                     "cpyt-endcards",
-                    "Hide End Cards & Info Teasers",
-                    "Remove end-screen video overlays and corner info cards",
+                    "Hide end screens and info cards",
+                    "Removes the video suggestions at the end and the small cards in the corner.",
                     cfg.hide_end_cards,
+                    |s| s.hide_end_cards = !s.hide_end_cards,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_youtube_control_panel(
-                                |s| s.hide_end_cards = !s.hide_end_cards,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(yt_toggle(
                     "cpyt-comments",
-                    "Hide Comments",
-                    "Hide the comments section below videos",
+                    "Hide comments",
+                    "Hides the comments under videos.",
                     cfg.hide_comments,
+                    |s| s.hide_comments = !s.hide_comments,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_youtube_control_panel(
-                                |s| s.hide_comments = !s.hide_comments,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(yt_toggle(
                     "cpyt-chat",
-                    "Hide Live Chat",
-                    "Hide live chat panels on streams and premieres",
+                    "Hide live chat",
+                    "Hides the chat next to live streams and premieres.",
                     cfg.hide_live_chat,
+                    |s| s.hide_live_chat = !s.hide_live_chat,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_youtube_control_panel(
-                                |s| s.hide_live_chat = !s.hide_live_chat,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(yt_toggle(
                     "cpyt-ai",
-                    "Hide AI Summaries & Ask Button",
-                    "Remove AI-generated video summaries and Ask buttons",
+                    "Hide AI summaries and the Ask button",
+                    "Removes the AI-written summaries and the Ask button.",
                     cfg.hide_ai_summaries,
+                    |s| s.hide_ai_summaries = !s.hide_ai_summaries,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_youtube_control_panel(
-                                |s| s.hide_ai_summaries = !s.hide_ai_summaries,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 )),
         )
@@ -235,273 +207,179 @@ pub(super) fn render_x_control_panel_section(
     cx: &mut Context<BrowserWindow>,
 ) -> Div {
     let cfg = win.controller.read(cx).data.x_control_panel.clone();
+    let on = cfg.enabled;
 
     div()
         .flex()
         .flex_col()
         .gap(px(14.))
         .child(section_heading(
-            "Control Panel for X",
-            "Built-in X (Twitter) timeline & UI controls — applies live to open X tabs without an extension.",
+            "X (Twitter) Tweaks",
+            "Make X quieter and easier to read. Changes apply to open X tabs right away. No extension needed.",
             theme,
         ))
         .child(
-            section_card(theme)
-                .child(card_title("Status", theme))
-                .child(toggle_row(
-                    "cpx-enabled",
-                    "Enable Control Panel for X",
-                    "Master switch for all X / Twitter timeline and clutter controls below",
-                    cfg.enabled,
-                    theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_x_control_panel(|s| s.enabled = !s.enabled, cx);
-                        });
-                    },
-                    cx,
-                )),
+            section_card(theme).child(x_toggle(
+                "cpx-enabled",
+                if on { "X Tweaks: On" } else { "X Tweaks: Off" },
+                if on {
+                    "The options below are applied on X."
+                } else {
+                    "Nothing below is applied on X. Turn this on to use the options."
+                },
+                on,
+                |s| s.enabled = !s.enabled,
+                theme,
+                cx,
+            )),
         )
         .child(
             section_card(theme)
-                .child(card_title("Timeline & Feeds", theme))
-                .child(toggle_row(
+                .when(!on, |d| d.opacity(0.55))
+                .child(card_title("Timeline", theme))
+                .child(x_toggle(
                     "cpx-following",
-                    "Default to Following Timeline",
-                    "Automatically switch Home from algorithmic \"For you\" to chronological \"Following\"",
+                    "Open the Following timeline",
+                    "Shows posts from people you follow, newest first, instead of \"For you\".",
                     cfg.default_to_following,
+                    |s| s.default_to_following = !s.default_to_following,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_x_control_panel(
-                                |s| s.default_to_following = !s.default_to_following,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(x_toggle(
                     "cpx-foryou",
-                    "Hide \"For you\" Tab",
-                    "Remove the algorithmic \"For you\" tab from the home header",
+                    "Hide the \"For you\" tab",
+                    "Removes the recommended timeline from the top of the home page.",
                     cfg.hide_for_you_timeline,
+                    |s| s.hide_for_you_timeline = !s.hide_for_you_timeline,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_x_control_panel(
-                                |s| s.hide_for_you_timeline = !s.hide_for_you_timeline,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(x_toggle(
                     "cpx-promoted",
-                    "Hide Promoted Posts (Ads)",
-                    "Hide sponsored and promoted posts in timelines and replies",
+                    "Hide ads",
+                    "Hides promoted posts in timelines and replies.",
                     cfg.hide_promoted_tweets,
+                    |s| s.hide_promoted_tweets = !s.hide_promoted_tweets,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_x_control_panel(
-                                |s| s.hide_promoted_tweets = !s.hide_promoted_tweets,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(x_toggle(
                     "cpx-wtf",
-                    "Hide \"Who to follow\" Suggestions",
-                    "Hide suggested account cards in timelines and sidebars",
+                    "Hide \"Who to follow\"",
+                    "Hides the suggested accounts in timelines and the sidebar.",
                     cfg.hide_who_to_follow,
+                    |s| s.hide_who_to_follow = !s.hide_who_to_follow,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_x_control_panel(
-                                |s| s.hide_who_to_follow = !s.hide_who_to_follow,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(x_toggle(
                     "cpx-grok",
-                    "Hide Grok AI",
-                    "Hide Grok navigation links, drawer, and inline AI buttons",
+                    "Hide Grok",
+                    "Hides the Grok link, its panel and the AI buttons in posts.",
                     cfg.hide_grok,
+                    |s| s.hide_grok = !s.hide_grok,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_x_control_panel(|s| s.hide_grok = !s.hide_grok, cx);
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(x_toggle(
                     "cpx-premium",
-                    "Hide Premium & Upsells",
-                    "Hide Subscribe to Premium cards, Verified Orgs, and Jobs nav clutter",
+                    "Hide Premium offers",
+                    "Hides \"Subscribe to Premium\" cards and the Verified Orgs and Jobs links.",
                     cfg.hide_premium_upsells,
+                    |s| s.hide_premium_upsells = !s.hide_premium_upsells,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_x_control_panel(
-                                |s| s.hide_premium_upsells = !s.hide_premium_upsells,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 )),
         )
         .child(
             section_card(theme)
-                .child(card_title("Sidebar & Navigation", theme))
-                .child(toggle_row(
+                .when(!on, |d| d.opacity(0.55))
+                .child(card_title("Sidebars and menus", theme))
+                .child(x_toggle(
                     "cpx-sidebar",
-                    "Hide Right Sidebar Trends",
-                    "Hide What's happening, Today's news, and trending panels",
+                    "Hide trends on the right",
+                    "Hides \"What's happening\", news and trending topics.",
                     cfg.hide_sidebar_content,
+                    |s| s.hide_sidebar_content = !s.hide_sidebar_content,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_x_control_panel(
-                                |s| s.hide_sidebar_content = !s.hide_sidebar_content,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(x_toggle(
                     "cpx-explore",
-                    "Hide Explore Nav Link",
-                    "Remove Explore from the left navigation bar",
+                    "Hide the Explore link",
+                    "Removes Explore from the menu on the left.",
                     cfg.hide_explore_nav,
+                    |s| s.hide_explore_nav = !s.hide_explore_nav,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_x_control_panel(
-                                |s| s.hide_explore_nav = !s.hide_explore_nav,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(x_toggle(
                     "cpx-communities",
-                    "Hide Communities Nav Link",
-                    "Remove Communities from the left navigation bar",
+                    "Hide the Communities link",
+                    "Removes Communities from the menu on the left.",
                     cfg.hide_communities_nav,
+                    |s| s.hide_communities_nav = !s.hide_communities_nav,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_x_control_panel(
-                                |s| s.hide_communities_nav = !s.hide_communities_nav,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(x_toggle(
                     "cpx-chat",
-                    "Hide Floating Messages Drawer",
-                    "Hide the bottom-right DM drawer",
+                    "Hide the Messages box",
+                    "Hides the small messages panel in the bottom-right corner.",
                     cfg.hide_chat_drawer,
+                    |s| s.hide_chat_drawer = !s.hide_chat_drawer,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_x_control_panel(
-                                |s| s.hide_chat_drawer = !s.hide_chat_drawer,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 )),
         )
         .child(
             section_card(theme)
-                .child(card_title("Posts & Media", theme))
-                .child(toggle_row(
+                .when(!on, |d| d.opacity(0.55))
+                .child(card_title("Posts and videos", theme))
+                .child(x_toggle(
                     "cpx-views",
-                    "Hide View Counts",
-                    "Remove view / analytics counters under posts",
+                    "Hide view counts",
+                    "Removes the view counter under posts.",
                     cfg.hide_views,
+                    |s| s.hide_views = !s.hide_views,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_x_control_panel(|s| s.hide_views = !s.hide_views, cx);
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(x_toggle(
                     "cpx-metrics",
-                    "Hide All Engagement Metrics",
-                    "Hide reply, repost, like, and bookmark counts on posts",
+                    "Hide all counters",
+                    "Hides the reply, repost, like and bookmark counts on posts.",
                     cfg.hide_metrics,
+                    |s| s.hide_metrics = !s.hide_metrics,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_x_control_panel(|s| s.hide_metrics = !s.hide_metrics, cx);
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(x_toggle(
                     "cpx-loop",
-                    "Disable Video Looping",
-                    "Prevent videos from looping endlessly",
+                    "Stop videos from looping",
+                    "Videos play once instead of repeating.",
                     cfg.disable_video_looping,
+                    |s| s.disable_video_looping = !s.disable_video_looping,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_x_control_panel(
-                                |s| s.disable_video_looping = !s.disable_video_looping,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(x_toggle(
                     "cpx-fullwidth",
-                    "Full-Width Timeline",
-                    "Hide the right column and widen the main timeline column",
+                    "Wide timeline",
+                    "Hides the right column and gives the timeline the extra space.",
                     cfg.full_width_content,
+                    |s| s.full_width_content = !s.full_width_content,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_x_control_panel(
-                                |s| s.full_width_content = !s.full_width_content,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 ))
-                .child(toggle_row(
+                .child(x_toggle(
                     "cpx-cleanlinks",
-                    "Clean Copied Post Links",
-                    "Strip ?s=...&t=... tracking parameters when copying X links",
+                    "Clean copied post links",
+                    "Removes the tracking part (?s=… and &t=…) when you copy a link to a post.",
                     cfg.clean_tweet_links,
+                    |s| s.clean_tweet_links = !s.clean_tweet_links,
                     theme,
-                    |this, _, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.update_x_control_panel(
-                                |s| s.clean_tweet_links = !s.clean_tweet_links,
-                                cx,
-                            );
-                        });
-                    },
                     cx,
                 )),
         )

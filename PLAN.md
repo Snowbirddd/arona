@@ -42,8 +42,7 @@ The `arc_*` crate names are a leftover from the project's first name; renaming t
 | Opt-in Command Bar search suggestions (off by default) | ✅ |
 | Rebindable keyboard shortcuts, spell check with languages, "Make default browser" | ✅ |
 | First-run setup (search, theme, ad blocker, browsing options, import) | ✅ |
-| Settings page rework: navigation, General, Appearance, History & Privacy, Ad Blocker, Sync, Import | ✅ |
-| Settings page rework: Passwords, Profiles, Shortcuts, Extensions, YouTube/X tweaks | v0.2 |
+| Settings page rework: every page (navigation, General, Appearance, Passwords, Profiles, Shortcuts, Extensions, YouTube/X tweaks, History & Privacy, Ad Blocker, Sync, Import) | ✅ |
 
 ## v0.2 — plan
 
@@ -54,14 +53,15 @@ The `arc_*` crate names are a leftover from the project's first name; renaming t
 - Android is on ice. It stays available on the `android` branch until the owner wants to continue.
 - The deferred security items below are acceptable for now.
 - Release work (updater, signing, CI) comes later.
+- 2026-12-06: the Passwords, Profiles, Shortcuts, Extensions, YouTube/X, Sync-label and History/Downloads scroll items are built and tested. The owner still has to look at them in the app (the "done when" for each). The crate rename is waiting for a clean working tree.
 
 ### In scope
 
-- [ ] Rework the Passwords page: plain wording, grouped cards, same layout as the finished pages, no behaviour change — tier: L2 — owner: unassigned — files: `crates/arc_ui/src/settings_page/passwords.rs` — done when: it builds, tests pass, and the owner has looked at it
-- [ ] Rework Profiles & Spaces, Keyboard Shortcuts and Extensions pages — tier: L3 — owner: unassigned — files: `crates/arc_ui/src/settings_page/extensions.rs` (about 1,400 lines; may be split into one file per page) — done when: same as above, and every control still works
-- [ ] Rework the YouTube Tweaks and X (Twitter) Tweaks pages — tier: L2 — owner: unassigned — files: `crates/arc_ui/src/settings_page/control_panels.rs` — done when: same as above
-- [ ] Settings polish: make the left-rail names match the page titles ("Request Log", "Import Browser Data"), label the three sync text fields, and replace the Sync page's "Set up your phone" card (it points at the Android app that is on ice) — tier: L2 — owner: unassigned — files: `crates/arc_ui/src/settings_page/{mod,privacy}.rs`, `crates/arc_ui/src/state/mod.rs` — done when: nothing in Settings mentions an Android app
-- [ ] Apply the Settings scroll layout (scroller as a column, content centred inside) to the History and Downloads pages if it is confirmed to fix them — tier: L1 — owner: unassigned — files: `crates/arc_ui/src/history_page.rs`, `crates/arc_ui/src/downloads_page.rs` — done when: both pages scroll with long content
+- [x] Rework the Passwords page: plain wording, grouped cards, same layout as the finished pages, no behaviour change — tier: L2 — owner: unassigned — files: `crates/arc_ui/src/settings_page/passwords.rs` — done when: it builds, tests pass, and the owner has looked at it
+- [x] Rework Profiles & Spaces, Keyboard Shortcuts and Extensions pages — tier: L3 — owner: unassigned — files: `crates/arc_ui/src/settings_page/extensions.rs` (about 1,400 lines; may be split into one file per page) — done when: same as above, and every control still works
+- [x] Rework the YouTube Tweaks and X (Twitter) Tweaks pages — tier: L2 — owner: unassigned — files: `crates/arc_ui/src/settings_page/control_panels.rs` — done when: same as above
+- [x] Settings polish: make the left-rail names match the page titles ("Request Log", "Import Browser Data"), label the three sync text fields, and replace the Sync page's "Set up your phone" card (it points at the Android app that is on ice) — tier: L2 — owner: unassigned — files: `crates/arc_ui/src/settings_page/{mod,privacy}.rs`, `crates/arc_ui/src/state/mod.rs` — done when: nothing in Settings mentions an Android app
+- [x] Apply the Settings scroll layout (scroller as a column, content centred inside) to the History and Downloads pages if it is confirmed to fix them — tier: L1 — owner: unassigned — files: `crates/arc_ui/src/history_page.rs`, `crates/arc_ui/src/downloads_page.rs` — done when: both pages scroll with long content
 - [ ] Rename the crates `arc_*` to `arona_*` (folders, package names, imports, installer scripts, README, this plan) — tier: L3 — owner: unassigned — files: whole workspace — done when: `cargo test --workspace` passes, the installer builds, no `arc_` crate name is left. Do this when the working tree has no unfinished work, because it touches almost every file
 - [ ] Keep `README.md` and this plan current after the changes above — tier: L1 — owner: unassigned — done when: both match the code
 

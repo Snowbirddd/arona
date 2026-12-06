@@ -63,7 +63,7 @@ impl BrowserController {
         }
         self.save_password_vault();
         self.push_autofill_candidates_all_visible();
-        self.show_toast("Saved card to the encrypted vault", cx);
+        self.show_toast("Card saved (stored encrypted on this computer)", cx);
     }
 
     pub fn delete_card(&mut self, id: Uuid, cx: &mut Context<Self>) {
@@ -172,7 +172,7 @@ impl BrowserController {
     pub fn clear_all_passwords(&mut self, cx: &mut Context<Self>) {
         if !self.confirm_clear_passwords {
             self.confirm_clear_passwords = true;
-            self.show_toast("Click Clear All again to confirm deleting vault entries", cx);
+            self.show_toast("Click again to delete all saved logins", cx);
             return;
         }
         self.confirm_clear_passwords = false;

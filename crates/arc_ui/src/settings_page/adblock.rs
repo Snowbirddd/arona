@@ -538,7 +538,7 @@ pub(super) fn render_adblock_logger_section(
         .flex_col()
         .gap(px(14.))
         .child(section_heading(
-            "Request Logger",
+            "Request Log",
             "See what each tab loaded and what was blocked. For troubleshooting.",
             theme,
         ))

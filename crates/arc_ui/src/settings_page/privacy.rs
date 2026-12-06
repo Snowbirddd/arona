@@ -670,7 +670,7 @@ pub(super) fn render_import_section(
         .flex_col()
         .gap(px(16.))
         .child(section_heading(
-            "Import from another browser",
+            "Import Browser Data",
             "Copy bookmarks, history and passwords from another browser. Nothing is changed in the other browser.",
             theme,
         ))
@@ -1089,10 +1089,22 @@ pub(super) fn render_sync_section(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(8.))
-                        .child(url_tf)
-                        .child(tok_tf)
-                        .child(
+                        .gap(px(14.))
+                        .child(labeled_field(
+                            "Server address",
+                            "The web address of your sync server.",
+                            url_tf,
+                            theme,
+                        ))
+                        .child(labeled_field(
+                            "Access token (optional)",
+                            "Only needed if your server asks for one.",
+                            tok_tf,
+                            theme,
+                        ))
+                        .child(labeled_field(
+                            "Passphrase",
+                            "Use the same passphrase on all your devices.",
                             div()
                                 .flex()
                                 .items_center()
@@ -1107,7 +1119,8 @@ pub(super) fn render_sync_section(
                                             pass_gen_tf.update(cx, |tf, cx| tf.set_text(key, window, cx));
                                         })),
                                 ),
-                        ),
+                            theme,
+                        )),
                 )
                 .child(
                     div()
@@ -1136,38 +1149,7 @@ pub(super) fn render_sync_section(
                         ),
                 ),
         )
-        // 4. Phone setup.
-        .child(
-            section_card(theme)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(2.))
-                                .child(card_title("Set up your phone", theme))
-                                .child(card_note(
-                                    "Copy a link that sets up sync in Arona for Android with these settings. \
-                                     It contains your passphrase, so only open it on your own devices.",
-                                    theme,
-                                )),
-                        )
-                        .child(
-                            pill_btn("sync-copy-link-btn", "Copy setup link", false, theme)
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.controller.update(cx, |c, cx| c.copy_sync_pairing_link(cx));
-                                })),
-                        ),
-                ),
-        )
-        // 5. Details for troubleshooting; kept last and small.
+        // 4. Details for troubleshooting; kept last and small.
         .child(
             section_card(theme)
                 .child(card_title("Technical details", theme))
@@ -1198,4 +1180,25 @@ pub(super) fn render_sync_section(
                 ),
         )
         .into_any_element()
+}
+
+/// Label + one-line hint above a settings input (same look as the primary-password field).
+fn labeled_field(
+    label: &'static str,
+    hint: &'static str,
+    field: impl IntoElement,
+    theme: &SpaceTheme,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .text_xs()
+                .text_color(hex_rgba(theme.text_primary, 0.96))
+                .child(label),
+        )
+        .child(card_note(hint, theme))
+        .child(field)
 }

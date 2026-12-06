@@ -1,5 +1,118 @@
 use super::*;
 
+type Ctrl = crate::state::BrowserController;
+
+/// Card heading with a one-line explanation under it.
+fn card_header(title: &str, desc: impl Into<SharedString>, theme: &SpaceTheme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(card_title(title, theme))
+        .child(card_note(desc, theme))
+}
+
+/// Card heading with a button on the right.
+fn card_header_with(
+    title: &str,
+    desc: impl Into<SharedString>,
+    action: gpui::Stateful<Div>,
+    theme: &SpaceTheme,
+) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap(px(12.))
+        .child(card_header(title, desc, theme).flex_1().min_w_0())
+        .child(action.flex_none())
+}
+
+/// Grey placeholder shown in place of an empty list.
+fn empty_note(text: impl Into<SharedString>, theme: &SpaceTheme) -> AnyElement {
+    div()
+        .px(px(12.))
+        .py(px(10.))
+        .rounded_lg()
+        .bg(hex_rgba(LINEAR_CTRL, 0.6))
+        .child(card_note(text, theme))
+        .into_any_element()
+}
+
+/// One row in a list (profile, Space, rule, feed, extension). `selected` highlights it.
+fn item_row(id: impl Into<ElementId>, selected: bool, theme: &SpaceTheme) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(10.))
+        .px(px(12.))
+        .py(px(8.))
+        .rounded_lg()
+        .text_xs()
+        .border_1()
+        .when(selected, |d| {
+            d.bg(hex_rgba(theme.accent, 0.18))
+                .border_color(hex_rgba(theme.accent, 0.55))
+        })
+        .when(!selected, |d| {
+            d.bg(hex_rgba(LINEAR_CTRL, 0.6))
+                .border_color(subtle_white(0.06))
+        })
+}
+
+/// Small grey tag, e.g. "Private" or a version number.
+fn badge(text: impl Into<SharedString>, theme: &SpaceTheme) -> Div {
+    div()
+        .flex_none()
+        .px(px(7.))
+        .py(px(2.))
+        .rounded_md()
+        .bg(hex_rgba(theme.surface_bg, 0.9))
+        .text_xs()
+        .text_color(hex_rgba(theme.text_muted, 0.95))
+        .child(text.into())
+}
+
+/// Red button for removing or deleting something. The caller adds the click handler.
+fn danger_btn(id: impl Into<ElementId>, label: &str) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(px(28.))
+        .px(px(12.))
+        .rounded_md()
+        .bg(hex_rgba(0xef4444, 0.16))
+        .border_1()
+        .border_color(hex_rgba(0xef4444, 0.45))
+        .text_xs()
+        .text_color(hex_rgba(0xfca5a5, 1.0))
+        .cursor_pointer()
+        .hover(|s| s.bg(hex_rgba(0xef4444, 0.28)))
+        .child(label.to_owned())
+}
+
+/// Small grey label in front of a row of choice buttons, e.g. "Open in:".
+fn field_label(text: &'static str, theme: &SpaceTheme) -> Div {
+    div()
+        .text_xs()
+        .text_color(hex_rgba(theme.text_muted, 0.9))
+        .child(text)
+}
+
+/// "1 item" / "3 items".
+fn count_label(n: usize, word: &str) -> String {
+    if n == 1 {
+        format!("1 {word}")
+    } else {
+        format!("{n} {word}s")
+    }
+}
+
 pub(super) fn render_profiles_section(
     win: &BrowserWindow,
     theme: &SpaceTheme,
@@ -23,7 +136,6 @@ pub(super) fn render_profiles_section(
             ctrl.data.live_folders.clone(),
         )
     };
-    let hover_bg = subtle_white(0.08);
     let incognito_new = win.new_profile_incognito;
     let inputs = win
         .settings_inputs
@@ -50,28 +162,9 @@ pub(super) fn render_profiles_section(
         .map(|(i, prof)| {
             let pid = prof.id;
             let is_cur = pid == active_profile_id;
-            div()
-                .id(SharedString::from(format!("set-pr-row-{i}")))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(10.))
-                .px(px(12.))
-                .py(px(8.))
-                .rounded_lg()
+            item_row(SharedString::from(format!("set-pr-row-{i}")), is_cur, theme)
                 .cursor_pointer()
-                .when(is_cur, |d| {
-                    d.bg(hex_rgba(theme.accent, 0.22))
-                        .border_1()
-                        .border_color(hex_rgba(theme.accent, 0.8))
-                })
-                .when(!is_cur, |d| {
-                    d.bg(hex_rgba(theme.frame_bg, 0.72))
-                        .border_1()
-                        .border_color(hex_rgba(theme.border, 0.4))
-                        .hover(move |s| s.bg(hover_bg))
-                })
-                .text_xs()
+                .when(!is_cur, |d| d.hover(|s| s.bg(subtle_white(0.08))))
                 .child(
                     div()
                         .flex_1()
@@ -80,16 +173,10 @@ pub(super) fn render_profiles_section(
                         .text_color(hex_rgba(theme.text_primary, 0.96))
                         .child(SharedString::from(prof.name.clone())),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .px(px(8.))
-                        .py(px(2.))
-                        .rounded_md()
-                        .bg(hex_rgba(theme.surface_bg, 0.9))
-                        .text_color(hex_rgba(theme.text_muted, 0.95))
-                        .child(if prof.incognito { "Private" } else { "Isolated" }),
-                )
+                .child(badge(
+                    if prof.incognito { "Private" } else { "Standard" },
+                    theme,
+                ))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.controller.update(cx, |c, cx| {
                         if let Some(sp) = c.data.active_space_mut() {
@@ -110,35 +197,18 @@ pub(super) fn render_profiles_section(
         .map(|(i, sp)| {
             let sid = sp.id;
             let is_cur = sid == active_space_id;
-            let tab_count = sp.pinned.len() + sp.today.len();
-            div()
-                .id(SharedString::from(format!("set-sp-row-{i}")))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(10.))
-                .px(px(12.))
-                .py(px(8.))
-                .rounded_lg()
+            let items = count_label(sp.pinned.len() + sp.today.len(), "item");
+            item_row(SharedString::from(format!("set-sp-row-{i}")), is_cur, theme)
                 .cursor_pointer()
-                .when(is_cur, |d| {
-                    d.bg(hex_rgba(theme.accent, 0.2))
-                        .border_1()
-                        .border_color(hex_rgba(theme.accent, 0.7))
-                })
-                .when(!is_cur, |d| {
-                    d.bg(hex_rgba(theme.frame_bg, 0.72))
-                        .border_1()
-                        .border_color(hex_rgba(theme.border, 0.4))
-                        .hover(move |s| s.bg(hover_bg))
-                })
-                .text_xs()
+                .when(!is_cur, |d| d.hover(|s| s.bg(subtle_white(0.08))))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(8.))
+                        .min_w_0()
                         .overflow_hidden()
+                        .text_color(hex_rgba(theme.text_primary, 0.96))
                         .child(SharedString::from(sp.icon.clone()))
                         .child(div().truncate().child(SharedString::from(sp.name.clone()))),
                 )
@@ -151,32 +221,16 @@ pub(super) fn render_profiles_section(
                         .child(
                             div()
                                 .text_color(hex_rgba(theme.text_muted, 0.9))
-                                .child(if is_cur {
-                                    format!("Active · {tab_count} item(s)")
-                                } else {
-                                    format!("{tab_count} item(s) · Switch")
-                                }),
+                                .child(if is_cur { format!("Current · {items}") } else { items }),
                         )
                         .when(can_delete_spaces, |d| {
                             d.child(
-                                div()
-                                    .id(SharedString::from(format!("set-sp-del-{i}")))
-                                    .px(px(8.))
-                                    .py(px(3.))
-                                    .rounded_md()
-                                    .bg(hex_rgba(0xef4444, 0.16))
-                                    .border_1()
-                                    .border_color(hex_rgba(0xef4444, 0.45))
-                                    .text_xs()
-                                    .text_color(hex_rgba(0xfca5a5, 1.0))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(hex_rgba(0xef4444, 0.28)))
+                                danger_btn(SharedString::from(format!("set-sp-del-{i}")), "Delete")
                                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                         cx.stop_propagation();
                                         this.controller
                                             .update(cx, |c, cx| c.delete_space(sid, cx));
-                                    }))
-                                    .child("Remove"),
+                                    })),
                             )
                         }),
                 )
@@ -189,32 +243,31 @@ pub(super) fn render_profiles_section(
     div()
         .flex()
         .flex_col()
-        .gap(px(16.))
+        .gap(px(14.))
         .child(section_heading(
             "Profiles & Spaces",
-            "Assign isolated cookie profiles to Spaces or create new workspaces.",
+            "Spaces group your tabs. Each Space uses a profile, which keeps its own cookies, sign-ins and extensions.",
             theme,
         ))
         .child(
             section_card(theme)
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(hex_rgba(theme.text_primary, 1.0))
-                        .child("Profile for Active Space"),
-                )
+                .child(card_header(
+                    "Profile for this Space",
+                    "Click a profile to use it in the current Space. Private profiles work like an incognito window.",
+                    theme,
+                ))
                 .child(div().flex().flex_col().gap(px(6.)).children(profile_rows))
+                .child(card_note("New profile", theme))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .pt(px(4.))
                         .child(div().flex_1().child(new_profile_name_tf))
                         .child(
                             pill_btn(
                                 "set-prof-incognito",
-                                if incognito_new { "Private" } else { "Isolated" },
+                                if incognito_new { "Type: Private" } else { "Type: Standard" },
                                 incognito_new,
                                 theme,
                             )
@@ -224,7 +277,7 @@ pub(super) fn render_profiles_section(
                             })),
                         )
                         .child(
-                            pill_btn("set-prof-create", "+ Create Profile", true, theme).on_click(
+                            pill_btn("set-prof-create", "Create and use", true, theme).on_click(
                                 cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     let name = new_profile_name_create
                                         .read(cx)
@@ -252,27 +305,18 @@ pub(super) fn render_profiles_section(
         )
         .child(
             section_card(theme)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(hex_rgba(theme.text_primary, 1.0))
-                                .child("Spaces"),
-                        )
-                        .child(
-                            pill_btn("set-sp-create", "+ New Space", true, theme).on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.controller.update(cx, |c, cx| {
-                                        c.execute_action(arc_core::BrowserAction::NewSpace, cx);
-                                    });
-                                }),
-                            ),
-                        ),
-                )
+                .child(card_header_with(
+                    "Spaces",
+                    "Click a Space to switch to it.",
+                    pill_btn("set-sp-create", "New Space", true, theme).on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| {
+                            this.controller.update(cx, |c, cx| {
+                                c.execute_action(arc_core::BrowserAction::NewSpace, cx);
+                            });
+                        },
+                    )),
+                    theme,
+                ))
                 .child(div().flex().flex_col().gap(px(6.)).children(space_rows)),
         )
         .child({
@@ -281,11 +325,10 @@ pub(super) fn render_profiles_section(
                 .enumerate()
                 .map(|(i, sp)| {
                     let sid = sp.id;
-                    let is_sel = selected_atc_space == sid;
                     pill_btn(
                         SharedString::from(format!("set-atc-sp-{i}")),
                         &format!("{} {}", sp.icon, sp.name),
-                        is_sel,
+                        selected_atc_space == sid,
                         theme,
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -298,17 +341,10 @@ pub(super) fn render_profiles_section(
                 .collect();
 
             let atc_rows: Vec<AnyElement> = if air_traffic_rules.is_empty() {
-                vec![
-                    div()
-                        .px(px(12.))
-                        .py(px(10.))
-                        .rounded_lg()
-                        .bg(hex_rgba(theme.frame_bg, 0.65))
-                        .text_xs()
-                        .text_color(hex_rgba(theme.text_muted, 0.9))
-                        .child("No Air Traffic Control rules yet. Add a host or pattern above to auto-route matching links into a Space.")
-                        .into_any_element(),
-                ]
+                vec![empty_note(
+                    "No rules yet. Pick a Space, type a site and click Add rule.",
+                    theme,
+                )]
             } else {
                 air_traffic_rules
                     .iter()
@@ -319,20 +355,8 @@ pub(super) fn render_profiles_section(
                             .iter()
                             .find(|s| s.id == rule.target_space_id)
                             .map(|s| format!("{} {}", s.icon, s.name))
-                            .unwrap_or_else(|| "Unknown Space".to_owned());
-                        div()
-                            .id(SharedString::from(format!("set-atc-row-{i}")))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(10.))
-                            .px(px(12.))
-                            .py(px(8.))
-                            .rounded_lg()
-                            .bg(hex_rgba(theme.frame_bg, 0.72))
-                            .border_1()
-                            .border_color(hex_rgba(theme.border, 0.4))
-                            .text_xs()
+                            .unwrap_or_else(|| "Deleted Space".to_owned());
+                        item_row(SharedString::from(format!("set-atc-row-{i}")), false, theme)
                             .child(
                                 div()
                                     .flex()
@@ -352,18 +376,9 @@ pub(super) fn render_profiles_section(
                                         div()
                                             .flex_none()
                                             .text_color(hex_rgba(theme.text_muted, 0.8))
-                                            .child("→"),
+                                            .child("opens in"),
                                     )
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .px(px(7.))
-                                            .py(px(2.))
-                                            .rounded_md()
-                                            .bg(hex_rgba(theme.surface_bg, 0.92))
-                                            .text_color(hex_rgba(theme.text_primary, 0.9))
-                                            .child(SharedString::from(target_label)),
-                                    ),
+                                    .child(badge(target_label, theme)),
                             )
                             .child(
                                 div()
@@ -374,7 +389,7 @@ pub(super) fn render_profiles_section(
                                     .child(
                                         pill_btn(
                                             SharedString::from(format!("set-atc-tog-{i}")),
-                                            if rule.enabled { "Active" } else { "Paused" },
+                                            if rule.enabled { "On" } else { "Off" },
                                             rule.enabled,
                                             theme,
                                         )
@@ -385,24 +400,15 @@ pub(super) fn render_profiles_section(
                                         })),
                                     )
                                     .child(
-                                        div()
-                                            .id(SharedString::from(format!("set-atc-del-{i}")))
-                                            .px(px(8.))
-                                            .py(px(4.))
-                                            .rounded_md()
-                                            .bg(hex_rgba(0xef4444, 0.16))
-                                            .border_1()
-                                            .border_color(hex_rgba(0xef4444, 0.45))
-                                            .text_xs()
-                                            .text_color(hex_rgba(0xfca5a5, 1.0))
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(hex_rgba(0xef4444, 0.28)))
-                                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                                this.controller.update(cx, |c, cx| {
-                                                    c.remove_air_traffic_rule(rule_id, cx);
-                                                });
-                                            }))
-                                            .child("✕"),
+                                        danger_btn(
+                                            SharedString::from(format!("set-atc-del-{i}")),
+                                            "Remove",
+                                        )
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                            this.controller.update(cx, |c, cx| {
+                                                c.remove_air_traffic_rule(rule_id, cx);
+                                            });
+                                        })),
                                     ),
                             )
                             .into_any_element()
@@ -411,36 +417,18 @@ pub(super) fn render_profiles_section(
             };
 
             section_card(theme)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(hex_rgba(theme.text_primary, 1.0))
-                                .child("Air Traffic Control (Auto-Route Links to Spaces)"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(hex_rgba(theme.text_muted, 0.88))
-                                .child("Automatically open new links matching a domain or path pattern in the target Space."),
-                        ),
-                )
+                .child(card_header(
+                    "Open sites in a chosen Space",
+                    "New links to a matching site open in the Space you pick. Type a site like github.com, or a site and path like github.com/my-team.",
+                    theme,
+                ))
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
                         .items_center()
                         .gap(px(6.))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(hex_rgba(theme.text_muted, 0.9))
-                                .child("Target Space:"),
-                        )
+                        .child(field_label("Open in:", theme))
                         .children(atc_space_pills),
                 )
                 .child(
@@ -450,7 +438,7 @@ pub(super) fn render_profiles_section(
                         .gap(px(8.))
                         .child(div().flex_1().child(air_traffic_pattern_tf))
                         .child(
-                            pill_btn("set-atc-add", "Add Rule", true, theme).on_click(cx.listener(
+                            pill_btn("set-atc-add", "Add rule", true, theme).on_click(cx.listener(
                                 move |this, _: &ClickEvent, window, cx| {
                                     let pattern = air_traffic_pattern_add
                                         .read(cx)
@@ -481,11 +469,10 @@ pub(super) fn render_profiles_section(
                 .enumerate()
                 .map(|(i, (fid, fname))| {
                     let fid = *fid;
-                    let is_sel = selected_live_folder == Some(fid);
                     pill_btn(
                         SharedString::from(format!("set-lf-fld-{i}")),
                         &format!("📁 {fname}"),
-                        is_sel,
+                        selected_live_folder == Some(fid),
                         theme,
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -498,17 +485,10 @@ pub(super) fn render_profiles_section(
                 .collect();
 
             let lf_rows: Vec<AnyElement> = if live_folders.is_empty() {
-                vec![
-                    div()
-                        .px(px(12.))
-                        .py(px(10.))
-                        .rounded_lg()
-                        .bg(hex_rgba(theme.frame_bg, 0.65))
-                        .text_xs()
-                        .text_color(hex_rgba(theme.text_muted, 0.9))
-                        .child("No Live Folders configured yet. Select a folder above and attach an RSS, Atom, or GitHub JSON feed URL.")
-                        .into_any_element(),
-                ]
+                vec![empty_note(
+                    "No live folders yet. Pick a folder, paste a feed address and click Add feed.",
+                    theme,
+                )]
             } else {
                 live_folders
                     .iter()
@@ -517,28 +497,21 @@ pub(super) fn render_profiles_section(
                         let fid = lf.folder_id;
                         let folder_label = folder_name_across_spaces(&spaces, fid);
                         let sync_status = match (&lf.last_error, lf.last_synced_at) {
-                            (Some(err), _) => format!("Error: {err}"),
-                            (None, Some(dt)) => {
-                                format!("Synced {} · every {}m", format_sync_timestamp(dt), lf.refresh_minutes)
+                            (Some(err), _) => format!("Couldn't update: {err}"),
+                            (None, Some(dt)) => format!(
+                                "Updated {} · checks every {} min",
+                                format_sync_timestamp(dt),
+                                lf.refresh_minutes
+                            ),
+                            (None, None) => {
+                                format!("Not updated yet · checks every {} min", lf.refresh_minutes)
                             }
-                            (None, None) => format!("Not synced yet · every {}m", lf.refresh_minutes),
                         };
                         let has_err = lf.last_error.is_some();
 
-                        div()
-                            .id(SharedString::from(format!("set-lf-row-{i}")))
-                            .flex()
-                            .items_center()
-                            .justify_between()
+                        item_row(SharedString::from(format!("set-lf-row-{i}")), false, theme)
                             .flex_wrap()
-                            .gap(px(10.))
-                            .px(px(12.))
                             .py(px(9.))
-                            .rounded_lg()
-                            .bg(hex_rgba(theme.frame_bg, 0.72))
-                            .border_1()
-                            .border_color(hex_rgba(theme.border, 0.4))
-                            .text_xs()
                             .child(
                                 div()
                                     .flex()
@@ -549,29 +522,10 @@ pub(super) fn render_profiles_section(
                                     .gap(px(2.))
                                     .child(
                                         div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.))
-                                            .child(
-                                                div()
-                                                    .px(px(5.))
-                                                    .py(px(1.))
-                                                    .rounded_full()
-                                                    .bg(hex_rgba(0x10b981, 0.18))
-                                                    .border_1()
-                                                    .border_color(hex_rgba(0x34d399, 0.45))
-                                                    .text_size(px(9.))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(hex_rgba(0x34d399, 0.98))
-                                                    .child("LIVE"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .truncate()
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(hex_rgba(theme.text_primary, 0.96))
-                                                    .child(SharedString::from(folder_label)),
-                                            ),
+                                            .truncate()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(hex_rgba(theme.text_primary, 0.96))
+                                            .child(SharedString::from(format!("📁 {folder_label}"))),
                                     )
                                     .child(
                                         div()
@@ -599,7 +553,7 @@ pub(super) fn render_profiles_section(
                                     .child(
                                         pill_btn(
                                             SharedString::from(format!("set-lf-sync-{i}")),
-                                            "Sync Now",
+                                            "Update now",
                                             false,
                                             theme,
                                         )
@@ -610,24 +564,15 @@ pub(super) fn render_profiles_section(
                                         })),
                                     )
                                     .child(
-                                        div()
-                                            .id(SharedString::from(format!("set-lf-det-{i}")))
-                                            .px(px(9.))
-                                            .py(px(4.))
-                                            .rounded_md()
-                                            .bg(hex_rgba(0xef4444, 0.16))
-                                            .border_1()
-                                            .border_color(hex_rgba(0xef4444, 0.45))
-                                            .text_xs()
-                                            .text_color(hex_rgba(0xfca5a5, 1.0))
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(hex_rgba(0xef4444, 0.28)))
-                                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                                this.controller.update(cx, |c, cx| {
-                                                    c.remove_live_folder_feed(fid, cx);
-                                                });
-                                            }))
-                                            .child("Detach"),
+                                        danger_btn(
+                                            SharedString::from(format!("set-lf-det-{i}")),
+                                            "Remove feed",
+                                        )
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                            this.controller.update(cx, |c, cx| {
+                                                c.remove_live_folder_feed(fid, cx);
+                                            });
+                                        })),
                                     ),
                             )
                             .into_any_element()
@@ -636,35 +581,16 @@ pub(super) fn render_profiles_section(
             };
 
             section_card(theme)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(hex_rgba(theme.text_primary, 1.0))
-                                .child("Live Folders (RSS / Atom / GitHub JSON)"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(hex_rgba(theme.text_muted, 0.88))
-                                .child("Subscribe any pinned folder in the active Space to an RSS/Atom feed or GitHub API JSON endpoint."),
-                        ),
-                )
+                .child(card_header(
+                    "Live folders",
+                    "Fill a pinned folder with the newest links from a news feed (RSS or Atom) or a GitHub API address. The folder updates by itself.",
+                    theme,
+                ))
                 .when(active_folders.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .px(px(12.))
-                            .py(px(8.))
-                            .rounded_lg()
-                            .bg(hex_rgba(theme.frame_bg, 0.6))
-                            .text_xs()
-                            .text_color(hex_rgba(theme.text_muted, 0.9))
-                            .child("Create a pinned folder in the active Space sidebar first to attach a live feed."),
-                    )
+                    d.child(card_note(
+                        "This Space has no pinned folders yet. Create one in the sidebar first.",
+                        theme,
+                    ))
                 })
                 .when(!active_folders.is_empty(), |d| {
                     d.child(
@@ -673,12 +599,7 @@ pub(super) fn render_profiles_section(
                             .flex_wrap()
                             .items_center()
                             .gap(px(6.))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(hex_rgba(theme.text_muted, 0.9))
-                                    .child("Folder:"),
-                            )
+                            .child(field_label("Folder:", theme))
                             .children(folder_pills),
                     )
                     .child(
@@ -688,7 +609,7 @@ pub(super) fn render_profiles_section(
                             .gap(px(8.))
                             .child(div().flex_1().child(live_folder_url_tf))
                             .child(
-                                pill_btn("set-lf-attach", "Attach Live Feed", true, theme).on_click(
+                                pill_btn("set-lf-attach", "Add feed", true, theme).on_click(
                                     cx.listener(move |this, _: &ClickEvent, window, cx| {
                                         let url = live_folder_url_attach
                                             .read(cx)
@@ -721,10 +642,47 @@ fn extension_source_label(source: &ExtensionSource) -> String {
     match source {
         ExtensionSource::ChromeWebStore => "Chrome Web Store".to_owned(),
         ExtensionSource::EdgeAddons => "Edge Add-ons".to_owned(),
-        ExtensionSource::CrxOrZip => "CRX / ZIP".to_owned(),
-        ExtensionSource::Unpacked => "Unpacked".to_owned(),
-        ExtensionSource::ImportedBrowser(label) => format!("Imported ({label})"),
+        ExtensionSource::CrxOrZip => "From file".to_owned(),
+        ExtensionSource::Unpacked => "Unpacked folder".to_owned(),
+        ExtensionSource::ImportedBrowser(label) => format!("Copied from {label}"),
     }
+}
+
+/// Adds a click handler that runs `action` on the extension with `runtime_id`.
+fn on_ext_click(
+    el: gpui::Stateful<Div>,
+    runtime_id: &str,
+    action: fn(&mut Ctrl, String, &mut Context<Ctrl>),
+    cx: &mut Context<BrowserWindow>,
+) -> gpui::Stateful<Div> {
+    let runtime_id = runtime_id.to_owned();
+    el.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        let id = runtime_id.clone();
+        this.controller.update(cx, |c, cx| action(c, id, cx));
+    }))
+}
+
+/// Opens a native file/folder picker on a background thread, then hands the result to
+/// `install` on the UI thread. Does nothing if the user cancels.
+fn pick_and_install(
+    this: &mut BrowserWindow,
+    pick: fn() -> Option<PathBuf>,
+    install: fn(&mut Ctrl, PathBuf, &mut Context<Ctrl>),
+    cx: &mut Context<BrowserWindow>,
+) {
+    let ctrl = this.controller.clone();
+    cx.spawn(async move |_this, cx| {
+        let (tx, rx) = flume::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send(pick());
+        });
+        if let Ok(Some(path)) = rx.recv_async().await {
+            let _ = cx.update(|cx| {
+                ctrl.update(cx, |c, cx| install(c, path, cx));
+            });
+        }
+    })
+    .detach();
 }
 
 pub(super) fn render_extensions_section(
@@ -764,34 +722,23 @@ pub(super) fn render_extensions_section(
     };
 
     let banner_text = if busy {
-        status_msg.or_else(|| Some("Installing extension...".to_owned()))
+        status_msg.or_else(|| Some("Installing extension…".to_owned()))
     } else {
         status_msg
     };
 
     let installed_rows: Vec<_> = if installed.is_empty() {
-        vec![
-            div()
-                .px(px(12.))
-                .py(px(12.))
-                .rounded_lg()
-                .bg(hex_rgba(theme.frame_bg, 0.7))
-                .text_xs()
-                .text_color(hex_rgba(theme.text_muted, 0.9))
-                .child("No extensions installed for this profile yet. Install from Store URL/ID, .crx/.zip, unpacked folder, or import from a local Chromium browser below.")
-                .into_any_element(),
-        ]
+        vec![empty_note(
+            "No extensions for this profile yet. Add one above, or copy one from another browser below.",
+            theme,
+        )]
     } else {
         installed
             .into_iter()
             .zip(icons)
             .enumerate()
             .map(|(i, (ext, icon_opt))| {
-                let id_toggle = ext.runtime_id.clone();
-                let id_pin = ext.runtime_id.clone();
-                let id_popup = ext.runtime_id.clone();
-                let id_opts = ext.runtime_id.clone();
-                let id_rm = ext.runtime_id.clone();
+                let rid = ext.runtime_id.clone();
                 let has_popup = ext.default_popup.is_some();
                 let has_options = ext.options_page.is_some();
                 let source_text = extension_source_label(&ext.source);
@@ -820,19 +767,9 @@ pub(super) fn render_extensions_section(
                         .into_any_element(),
                 };
 
-                div()
-                    .id(SharedString::from(format!("ext-inst-{i}")))
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                item_row(SharedString::from(format!("ext-inst-{i}")), false, theme)
                     .flex_wrap()
-                    .gap(px(10.))
-                    .px(px(12.))
                     .py(px(10.))
-                    .rounded_lg()
-                    .bg(hex_rgba(theme.frame_bg, 0.72))
-                    .border_1()
-                    .border_color(hex_rgba(theme.border, 0.45))
                     .child(
                         div()
                             .flex()
@@ -856,41 +793,18 @@ pub(super) fn render_extensions_section(
                                             .gap(px(6.))
                                             .child(
                                                 div()
-                                                    .text_xs()
                                                     .text_color(hex_rgba(theme.text_primary, 0.98))
                                                     .truncate()
                                                     .child(SharedString::from(ext.name)),
                                             )
                                             .when(!ext.version.trim().is_empty(), |d| {
-                                                d.child(
-                                                    div()
-                                                        .px(px(6.))
-                                                        .py(px(1.))
-                                                        .rounded_sm()
-                                                        .bg(hex_rgba(theme.surface_bg, 0.9))
-                                                        .text_xs()
-                                                        .text_color(hex_rgba(theme.text_muted, 0.92))
-                                                        .child(SharedString::from(format!(
-                                                            "v{}",
-                                                            ext.version
-                                                        ))),
-                                                )
+                                                d.child(badge(format!("v{}", ext.version), theme))
                                             })
-                                            .child(
-                                                div()
-                                                    .px(px(6.))
-                                                    .py(px(1.))
-                                                    .rounded_sm()
-                                                    .bg(hex_rgba(theme.accent, 0.16))
-                                                    .text_xs()
-                                                    .text_color(hex_rgba(theme.accent, 0.95))
-                                                    .child(SharedString::from(source_text)),
-                                            ),
+                                            .child(badge(source_text, theme)),
                                     )
                                     .when(!ext.description.trim().is_empty(), |d| {
                                         d.child(
                                             div()
-                                                .text_xs()
                                                 .text_color(hex_rgba(theme.text_muted, 0.88))
                                                 .truncate()
                                                 .child(SharedString::from(ext.description)),
@@ -904,86 +818,64 @@ pub(super) fn render_extensions_section(
                             .items_center()
                             .flex_wrap()
                             .gap(px(6.))
-                            .child(
+                            .child(on_ext_click(
                                 pill_btn(
                                     SharedString::from(format!("ext-tog-{i}")),
-                                    if ext.enabled { "Enabled" } else { "Disabled" },
+                                    if ext.enabled { "On" } else { "Off" },
                                     ext.enabled,
                                     theme,
-                                )
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    let id = id_toggle.clone();
-                                    this.controller
-                                        .update(cx, |c, cx| c.toggle_extension_enabled(id, cx));
-                                })),
-                            )
-                            .child(
+                                ),
+                                &rid,
+                                Ctrl::toggle_extension_enabled,
+                                cx,
+                            ))
+                            .child(on_ext_click(
                                 pill_btn(
                                     SharedString::from(format!("ext-pin-{i}")),
                                     if ext.pinned_to_toolbar {
-                                        "Pinned"
+                                        "Pinned to toolbar"
                                     } else {
-                                        "Pin Top Bar"
+                                        "Pin to toolbar"
                                     },
                                     ext.pinned_to_toolbar,
                                     theme,
-                                )
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    let id = id_pin.clone();
-                                    this.controller
-                                        .update(cx, |c, cx| c.toggle_extension_pin(id, cx));
-                                })),
-                            )
+                                ),
+                                &rid,
+                                Ctrl::toggle_extension_pin,
+                                cx,
+                            ))
                             .when(has_popup, |d| {
-                                d.child(
+                                d.child(on_ext_click(
                                     pill_btn(
                                         SharedString::from(format!("ext-pop-{i}")),
-                                        "Popup",
+                                        "Open popup",
                                         false,
                                         theme,
-                                    )
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        let id = id_popup.clone();
-                                        this.controller
-                                            .update(cx, |c, cx| c.open_extension_popup(id, cx));
-                                    })),
-                                )
+                                    ),
+                                    &rid,
+                                    Ctrl::open_extension_popup,
+                                    cx,
+                                ))
                             })
                             .when(has_options, |d| {
-                                d.child(
+                                d.child(on_ext_click(
                                     pill_btn(
                                         SharedString::from(format!("ext-opt-{i}")),
                                         "Options",
                                         false,
                                         theme,
-                                    )
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        let id = id_opts.clone();
-                                        this.controller
-                                            .update(cx, |c, cx| c.open_extension_options(id, cx));
-                                    })),
-                                )
+                                    ),
+                                    &rid,
+                                    Ctrl::open_extension_options,
+                                    cx,
+                                ))
                             })
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("ext-del-{i}")))
-                                    .px(px(10.))
-                                    .py(px(6.))
-                                    .rounded_lg()
-                                    .bg(hex_rgba(0xef4444, 0.16))
-                                    .border_1()
-                                    .border_color(hex_rgba(0xef4444, 0.45))
-                                    .text_xs()
-                                    .text_color(hex_rgba(0xfca5a5, 1.0))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(hex_rgba(0xef4444, 0.28)))
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        let id = id_rm.clone();
-                                        this.controller
-                                            .update(cx, |c, cx| c.remove_extension(id, cx));
-                                    }))
-                                    .child("Remove"),
-                            ),
+                            .child(on_ext_click(
+                                danger_btn(SharedString::from(format!("ext-del-{i}")), "Remove"),
+                                &rid,
+                                Ctrl::remove_extension,
+                                cx,
+                            )),
                     )
                     .into_any_element()
             })
@@ -991,40 +883,23 @@ pub(super) fn render_extensions_section(
     };
 
     let discovered_rows: Vec<_> = if discovered.is_empty() {
-        vec![
-            div()
-                .px(px(12.))
-                .py(px(10.))
-                .rounded_lg()
-                .bg(hex_rgba(theme.frame_bg, 0.7))
-                .text_xs()
-                .text_color(hex_rgba(theme.text_muted, 0.9))
-                .child("No extensions discovered in local Chrome, Edge, Brave, Vivaldi, or Opera profiles.")
-                .into_any_element(),
-        ]
+        vec![empty_note(
+            "No extensions found in Chrome, Edge, Brave, Vivaldi or Opera on this computer.",
+            theme,
+        )]
     } else {
         discovered
             .into_iter()
             .enumerate()
             .map(|(i, ext)| {
                 let meta = if ext.version.trim().is_empty() {
-                    ext.store_id.clone()
+                    format!("ID {}", ext.store_id)
                 } else {
-                    format!("v{} · {}", ext.version, ext.store_id)
+                    format!("v{} · ID {}", ext.version, ext.store_id)
                 };
-                div()
-                    .id(SharedString::from(format!("ext-disc-{i}")))
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                item_row(SharedString::from(format!("ext-disc-{i}")), false, theme)
                     .flex_wrap()
-                    .gap(px(10.))
-                    .px(px(12.))
                     .py(px(9.))
-                    .rounded_lg()
-                    .bg(hex_rgba(theme.frame_bg, 0.72))
-                    .border_1()
-                    .border_color(hex_rgba(theme.border, 0.45))
                     .child(
                         div()
                             .flex()
@@ -1040,35 +915,17 @@ pub(super) fn render_extensions_section(
                                     .gap(px(8.))
                                     .child(
                                         div()
-                                            .px(px(7.))
-                                            .py(px(2.))
-                                            .rounded_md()
-                                            .bg(hex_rgba(theme.accent, 0.18))
-                                            .text_xs()
-                                            .text_color(hex_rgba(theme.accent, 1.0))
-                                            .child(SharedString::from(ext.browser_label)),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(6.))
-                                            .py(px(2.))
-                                            .rounded_md()
-                                            .bg(hex_rgba(theme.surface_bg, 0.9))
-                                            .text_xs()
-                                            .text_color(hex_rgba(theme.text_muted, 0.92))
-                                            .child(SharedString::from(ext.profile_name)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
                                             .text_color(hex_rgba(theme.text_primary, 0.98))
                                             .truncate()
                                             .child(SharedString::from(ext.name)),
-                                    ),
+                                    )
+                                    .child(badge(
+                                        format!("{} · {}", ext.browser_label, ext.profile_name),
+                                        theme,
+                                    )),
                             )
                             .child(
                                 div()
-                                    .text_xs()
                                     .text_color(hex_rgba(theme.text_muted, 0.85))
                                     .truncate()
                                     .child(SharedString::from(meta)),
@@ -1095,53 +952,30 @@ pub(super) fn render_extensions_section(
     div()
         .flex()
         .flex_col()
-        .gap(px(16.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .flex_wrap()
-                .gap(px(10.))
-                .child(section_heading(
-                    "Chrome Extensions",
-                    "Install MV3/MV2 extensions from Chrome Web Store, Edge Add-ons, .crx/.zip archives, unpacked folders, or local browsers.",
-                    theme,
-                ))
-                .child(
-                    div()
-                        .px(px(10.))
-                        .py(px(4.))
-                        .rounded_full()
-                        .bg(hex_rgba(theme.surface_bg, 0.92))
-                        .border_1()
-                        .border_color(hex_rgba(theme.border, 0.65))
-                        .text_xs()
-                        .text_color(hex_rgba(theme.text_primary, 0.95))
-                        .child(SharedString::from(format!(
-                            "Profile: {}",
-                            active_profile.name
-                        ))),
-                ),
-        )
+        .gap(px(14.))
+        .child(section_heading(
+            "Extensions",
+            "Add Chrome extensions from the Chrome Web Store, Edge Add-ons, a file or a folder, or copy them from another browser on this computer.",
+            theme,
+        ))
         .when(active_profile.incognito, |d| {
             d.child(
                 div()
                     .p(px(12.))
-                    .rounded_xl()
+                    .rounded_lg()
                     .bg(hex_rgba(0xf59e0b, 0.14))
                     .border_1()
                     .border_color(hex_rgba(0xf59e0b, 0.55))
                     .text_xs()
                     .text_color(hex_rgba(0xfef3c7, 0.98))
-                    .child("Active Space uses a Private/Incognito profile. Switch to a standard profile in Profiles & Spaces to install or run extensions."),
+                    .child("This Space uses a private profile, and extensions don't run in private profiles. Pick a standard profile under Profiles & Spaces to use extensions."),
             )
         })
         .when_some(banner_text, |d, msg| {
             d.child(
                 div()
                     .p(px(12.))
-                    .rounded_xl()
+                    .rounded_lg()
                     .bg(hex_rgba(theme.accent, 0.14))
                     .border_1()
                     .border_color(hex_rgba(theme.accent, 0.6))
@@ -1152,12 +986,11 @@ pub(super) fn render_extensions_section(
         })
         .child(
             section_card(theme)
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(hex_rgba(theme.text_primary, 1.0))
-                        .child("Install Extension"),
-                )
+                .child(card_header(
+                    "Add an extension",
+                    "Paste a Chrome Web Store or Edge Add-ons link, or just the extension's ID.",
+                    theme,
+                ))
                 .child(
                     div()
                         .flex()
@@ -1165,8 +998,8 @@ pub(super) fn render_extensions_section(
                         .gap(px(8.))
                         .child(div().flex_1().child(extension_store_input_tf))
                         .child(
-                            pill_btn("ext-store-install", "Install from Store", true, theme)
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            pill_btn("ext-store-install", "Install", true, theme).on_click(
+                                cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     let raw = extension_store_input_install
                                         .read(cx)
                                         .text()
@@ -1179,9 +1012,14 @@ pub(super) fn render_extensions_section(
                                             c.install_extension_from_store_input(raw, cx);
                                         });
                                     }
-                                })),
+                                }),
+                            ),
                         ),
                 )
+                .child(card_note(
+                    "Or install from your computer: a downloaded .crx or .zip file, or an unpacked extension folder (for developers).",
+                    theme,
+                ))
                 .child(
                     div()
                         .flex()
@@ -1189,87 +1027,62 @@ pub(super) fn render_extensions_section(
                         .flex_wrap()
                         .gap(px(8.))
                         .child(
-                            pill_btn("ext-crx-pick", "Install .crx / .zip...", false, theme)
+                            pill_btn("ext-crx-pick", "Choose .crx or .zip file…", false, theme)
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    let ctrl = this.controller.clone();
-                                    cx.spawn(async move |_this, cx| {
-                                        let (tx, rx) = flume::bounded(1);
-                                        std::thread::spawn(move || {
-                                            let picked = rfd::FileDialog::new()
+                                    pick_and_install(
+                                        this,
+                                        || {
+                                            rfd::FileDialog::new()
                                                 .add_filter("Chrome Extension", &["crx", "zip"])
-                                                .pick_file();
-                                            let _ = tx.send(picked);
-                                        });
-                                        if let Ok(Some(path)) = rx.recv_async().await {
-                                            let _ = cx.update(|cx| {
-                                                ctrl.update(cx, |c, cx| {
-                                                    c.install_extension_from_archive(path, cx);
-                                                });
-                                            });
-                                        }
-                                    })
-                                    .detach();
+                                                .pick_file()
+                                        },
+                                        Ctrl::install_extension_from_archive,
+                                        cx,
+                                    );
                                 })),
                         )
                         .child(
-                            pill_btn("ext-unpacked-pick", "Load Unpacked Folder...", false, theme)
+                            pill_btn("ext-unpacked-pick", "Choose unpacked folder…", false, theme)
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    let ctrl = this.controller.clone();
-                                    cx.spawn(async move |_this, cx| {
-                                        let (tx, rx) = flume::bounded(1);
-                                        std::thread::spawn(move || {
-                                            let picked = rfd::FileDialog::new().pick_folder();
-                                            let _ = tx.send(picked);
-                                        });
-                                        if let Ok(Some(dir)) = rx.recv_async().await {
-                                            let _ = cx.update(|cx| {
-                                                ctrl.update(cx, |c, cx| {
-                                                    c.install_extension_from_unpacked_folder(
-                                                        dir, false, cx,
-                                                    );
-                                                });
-                                            });
-                                        }
-                                    })
-                                    .detach();
+                                    pick_and_install(
+                                        this,
+                                        || rfd::FileDialog::new().pick_folder(),
+                                        |c, dir, cx| {
+                                            c.install_extension_from_unpacked_folder(dir, false, cx)
+                                        },
+                                        cx,
+                                    );
                                 })),
                         ),
                 ),
         )
         .child(
             section_card(theme)
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(hex_rgba(theme.text_primary, 1.0))
-                        .child("Installed Extensions"),
-                )
+                .child(card_header(
+                    "Installed extensions",
+                    format!(
+                        "These belong to the profile \"{}\". Other profiles have their own extensions.",
+                        active_profile.name
+                    ),
+                    theme,
+                ))
                 .child(div().flex().flex_col().gap(px(8.)).children(installed_rows)),
         )
         .child(
             section_card(theme)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(hex_rgba(theme.text_primary, 1.0))
-                                .child("Import from Local Chromium Browsers"),
-                        )
-                        .child(
-                            pill_btn("ext-disc-refresh", "Refresh", false, theme).on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.controller.update(cx, |c, cx| {
-                                        c.refresh_browser_profiles(cx);
-                                        c.refresh_extensions_discovery(cx);
-                                    });
-                                }),
-                            ),
-                        ),
-                )
+                .child(card_header_with(
+                    "Copy from another browser",
+                    "Extensions found in Chrome, Edge, Brave, Vivaldi or Opera on this computer. Click Import to add one here.",
+                    pill_btn("ext-disc-refresh", "Scan again", false, theme).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.controller.update(cx, |c, cx| {
+                                c.refresh_browser_profiles(cx);
+                                c.refresh_extensions_discovery(cx);
+                            });
+                        }),
+                    ),
+                    theme,
+                ))
                 .child(div().flex().flex_col().gap(px(8.)).children(discovered_rows)),
         )
         .into_any_element()
@@ -1292,7 +1105,7 @@ pub(super) fn render_shortcuts_section(
             let is_recording = recording == Some(id);
             let is_custom = overrides.contains_key(id);
             let chord = if is_recording {
-                "Press keys… (Esc cancels)".to_owned()
+                "Press keys… (Esc to cancel)".to_owned()
             } else {
                 arc_core::shortcuts::binding_for(id, &overrides)
             };
@@ -1320,7 +1133,7 @@ pub(super) fn render_shortcuts_section(
                                 div()
                                     .text_size(px(11.))
                                     .text_color(hex_rgba(0xF87171, 1.0))
-                                    .child("Conflict"),
+                                    .child("Same keys as another"),
                             )
                         })
                         .when(is_custom, |d| {
@@ -1347,23 +1160,30 @@ pub(super) fn render_shortcuts_section(
     div()
         .flex()
         .flex_col()
-        .gap(px(16.))
+        .gap(px(14.))
         .child(section_heading(
             "Keyboard Shortcuts",
-            "Click a shortcut, then press the new key combination (needs Ctrl or Alt, or an F-key). Escape is fixed.",
+            "Change the keys for common actions.",
             theme,
         ))
         .child(
             section_card(theme)
-                .child(
-                    div().flex().justify_end().child(
-                        pill_btn("sc-reset-all", "Reset All", false, theme).on_click(cx.listener(
-                            |this, _: &ClickEvent, _, cx| {
-                                this.controller.update(cx, |c, cx| c.reset_shortcut(None, cx));
-                            },
-                        )),
-                    ),
-                )
+                .child(card_header_with(
+                    "Shortcuts",
+                    "Click a shortcut, then press the new keys. Use Ctrl or Alt with another key, or an F-key. Escape can't be changed.",
+                    pill_btn("sc-reset-all", "Reset all", false, theme).on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| {
+                            this.controller.update(cx, |c, cx| c.reset_shortcut(None, cx));
+                        },
+                    )),
+                    theme,
+                ))
+                .when(!conflicts.is_empty(), |d| {
+                    d.child(card_note(
+                        "Some shortcuts use the same keys. Change one of them so both work.",
+                        theme,
+                    ))
+                })
                 .child(div().flex().flex_col().children(rows)),
         )
         .into_any_element()

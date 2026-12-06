@@ -1,5 +1,34 @@
 use super::*;
 
+/// Grey box shown in place of an empty list, telling the user what to do.
+fn empty_note(text: &'static str) -> AnyElement {
+    div()
+        .px(px(12.))
+        .py(px(12.))
+        .rounded_md()
+        .bg(hex_rgba(LINEAR_CTRL, 0.6))
+        .text_xs()
+        .line_height(px(17.))
+        .text_color(hex_rgba(0xA4A9B6, 0.95))
+        .child(text)
+        .into_any_element()
+}
+
+/// Vertical list of rows, or the empty note when there are none.
+fn row_list(rows: Vec<AnyElement>, empty: &'static str) -> Div {
+    let list = div().flex().flex_col().gap(px(6.));
+    if rows.is_empty() {
+        list.child(empty_note(empty))
+    } else {
+        list.children(rows)
+    }
+}
+
+/// Horizontal, wrapping row of buttons.
+fn btn_row() -> Div {
+    div().flex().flex_wrap().items_center().gap(px(8.))
+}
+
 pub(super) fn render_passwords_section(
     win: &BrowserWindow,
     theme: &SpaceTheme,
@@ -48,267 +77,190 @@ pub(super) fn render_passwords_section(
         .collect();
 
     let hover_bg = subtle_white(0.08);
-    let rows: Vec<_> = if filtered.is_empty() {
-        vec![
+    let rows: Vec<AnyElement> = filtered
+        .into_iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            let eid = entry.id;
+            let is_revealed = revealed_ids.contains(&eid);
+            let pw_display = if is_revealed {
+                entry.password.clone()
+            } else {
+                "••••••••••••".to_owned()
+            };
+            let user_copy = entry.username.clone();
+            let pass_copy = entry.password.clone();
+            let open_url = entry.url.clone();
+            let sub = if entry.username.is_empty() {
+                "(no username)".to_owned()
+            } else {
+                entry.username.clone()
+            };
+            let host_label = if !entry.title.trim().is_empty() {
+                entry.title.clone()
+            } else if !entry.host.is_empty() {
+                entry.host.clone()
+            } else {
+                entry.url.clone()
+            };
+
             div()
+                .id(SharedString::from(format!("pw-row-{i}")))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
                 .px(px(12.))
-                .py(px(14.))
-                .rounded_lg()
-                .bg(hex_rgba(theme.frame_bg, 0.65))
-                .text_xs()
-                .text_color(hex_rgba(theme.text_muted, 0.9))
-                .child(if total_count == 0 {
-                    "No saved passwords yet. Add a login above or import from another browser."
-                } else {
-                    "No saved logins match your search filter."
-                })
-                .into_any_element(),
-        ]
-    } else {
-        filtered
-            .into_iter()
-            .enumerate()
-            .map(|(i, entry)| {
-                let eid = entry.id;
-                let is_revealed = revealed_ids.contains(&eid);
-                let pw_display = if is_revealed {
-                    entry.password.clone()
-                } else {
-                    "••••••••••••".to_owned()
-                };
-                let user_copy = entry.username.clone();
-                let pass_copy = entry.password.clone();
-                let open_url = entry.url.clone();
-                let sub = if entry.username.is_empty() {
-                    "(no username)".to_owned()
-                } else {
-                    entry.username.clone()
-                };
-                let host_label = if !entry.title.trim().is_empty() {
-                    entry.title.clone()
-                } else if !entry.host.is_empty() {
-                    entry.host.clone()
-                } else {
-                    entry.url.clone()
-                };
-
-                div()
-                    .id(SharedString::from(format!("pw-row-{i}")))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .rounded_lg()
-                    .bg(hex_rgba(theme.frame_bg, 0.72))
-                    .border_1()
-                    .border_color(hex_rgba(theme.border, 0.4))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(hex_rgba(theme.text_primary, 0.98))
-                                            .truncate()
-                                            .child(SharedString::from(host_label)),
-                                    )
-                                    .when(!entry.source.is_empty(), |d| {
-                                        d.child(
-                                            div()
-                                                .px(px(6.))
-                                                .py(px(1.))
-                                                .rounded_sm()
-                                                .bg(hex_rgba(theme.surface_bg, 0.9))
-                                                .text_xs()
-                                                .text_color(hex_rgba(theme.accent, 0.95))
-                                                .child(SharedString::from(entry.source)),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.))
-                                    .text_xs()
-                                    .text_color(hex_rgba(theme.text_muted, 0.95))
-                                    .child(div().truncate().child(SharedString::from(sub)))
-                                    .child(SharedString::from("·"))
-                                    .child(div().truncate().child(SharedString::from(pw_display))),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .flex_none()
-                            .gap(px(4.))
-                            .child(
-                                icon_btn(
-                                    SharedString::from(format!("pw-vis-{i}")),
-                                    if is_revealed { "Hide" } else { "Show" },
-                                    hover_bg,
-                                )
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.controller
-                                        .update(cx, |c, cx| c.toggle_reveal_password(eid, cx));
-                                })),
-                            )
-                            .child(
-                                icon_btn(
-                                    SharedString::from(format!("pw-cu-{i}")),
-                                    "Copy User",
-                                    hover_bg,
-                                )
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.controller.update(cx, |c, cx| {
-                                        c.copy_secret_text("username", user_copy.clone(), cx);
-                                    });
-                                })),
-                            )
-                            .child(
-                                icon_btn(
-                                    SharedString::from(format!("pw-cp-{i}")),
-                                    "Copy Pass",
-                                    hover_bg,
-                                )
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.controller.update(cx, |c, cx| {
-                                        c.copy_secret_text("password", pass_copy.clone(), cx);
-                                    });
-                                })),
-                            )
-                            .child(
-                                icon_btn(
-                                    SharedString::from(format!("pw-open-{i}")),
-                                    "Open",
-                                    hover_bg,
-                                )
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.controller.update(cx, |c, cx| {
-                                        c.open_url_in_new_tab(open_url.clone(), true, cx);
-                                    });
-                                })),
-                            )
-                            .child(
-                                icon_btn(SharedString::from(format!("pw-del-{i}")), "×", hover_bg)
-                                    .text_color(hex_rgba(0xf87171, 0.95))
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        this.controller
-                                            .update(cx, |c, cx| c.delete_password_entry(eid, cx));
-                                    })),
-                            ),
-                    )
-                    .into_any_element()
-            })
-            .collect()
-    };
-
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(16.))
-        .child(section_heading(
-            "Passwords",
-            "Encrypted locally using Windows DPAPI (passwords.vault.json); never written to state.json.",
-            theme,
-        ))
-        .child(
-            section_card(theme)
+                .py(px(8.))
+                .rounded_md()
+                .bg(hex_rgba(LINEAR_CTRL, 0.6))
                 .child(
                     div()
                         .flex()
-                        .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .gap(px(8.))
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .gap(px(2.))
                         .child(
                             div()
-                                .text_xs()
-                                .text_color(hex_rgba(theme.text_muted, 0.95))
-                                .child(format!("{total_count} encrypted login(s) in vault")),
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(hex_rgba(0xF5F6FA, 0.96))
+                                        .truncate()
+                                        .child(SharedString::from(host_label)),
+                                )
+                                .when(!entry.source.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .px(px(6.))
+                                            .py(px(1.))
+                                            .rounded_sm()
+                                            .bg(hex_rgba(theme.surface_bg, 0.9))
+                                            .text_xs()
+                                            .text_color(hex_rgba(theme.accent, 0.95))
+                                            .child(SharedString::from(entry.source)),
+                                    )
+                                }),
                         )
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.))
-                                .child(
-                                    pill_btn("pw-go-import", "Import →", true, theme).on_click(
-                                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            this.controller.update(cx, |c, cx| {
-                                                c.open_settings_page(
-                                                    Some(SettingsSection::Import),
-                                                    cx,
-                                                );
-                                            });
-                                        }),
-                                    ),
-                                )
-                                .child(
-                                    pill_btn("pw-export-csv", "Export CSV...", false, theme)
-                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                            let ctrl = this.controller.clone();
-                                            cx.spawn(async move |_this, cx| {
-                                                let (tx, rx) = flume::bounded(1);
-                                                std::thread::spawn(move || {
-                                                    let picked = rfd::FileDialog::new()
-                                                        .add_filter("CSV File", &["csv"])
-                                                        .set_file_name("arona-passwords.csv")
-                                                        .save_file();
-                                                    let _ = tx.send(picked);
-                                                });
-                                                if let Ok(Some(path)) = rx.recv_async().await {
-                                                    let _ = cx.update(|cx| {
-                                                        ctrl.update(cx, |c, cx| {
-                                                            c.export_passwords_file(path, cx);
-                                                        });
-                                                    });
-                                                }
-                                            })
-                                            .detach();
-                                        })),
-                                )
-                                .child(
-                                    pill_btn(
-                                        "pw-clear-all",
-                                        if confirm_clear {
-                                            "Confirm Clear All"
-                                        } else {
-                                            "Clear All"
-                                        },
-                                        confirm_clear,
-                                        theme,
-                                    )
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.controller
-                                            .update(cx, |c, cx| c.clear_all_passwords(cx));
-                                    })),
-                                ),
+                                .gap(px(10.))
+                                .text_xs()
+                                .text_color(hex_rgba(0xA4A9B6, 0.95))
+                                .child(div().truncate().child(SharedString::from(sub)))
+                                .child(SharedString::from("·"))
+                                .child(div().truncate().child(SharedString::from(pw_display))),
                         ),
                 )
-                .child(password_search_tf),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .gap(px(4.))
+                        .child(
+                            icon_btn(
+                                SharedString::from(format!("pw-vis-{i}")),
+                                if is_revealed { "Hide" } else { "Show" },
+                                hover_bg,
+                            )
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.controller
+                                    .update(cx, |c, cx| c.toggle_reveal_password(eid, cx));
+                            })),
+                        )
+                        .child(
+                            icon_btn(
+                                SharedString::from(format!("pw-cu-{i}")),
+                                "Copy username",
+                                hover_bg,
+                            )
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.controller.update(cx, |c, cx| {
+                                    c.copy_secret_text("username", user_copy.clone(), cx);
+                                });
+                            })),
+                        )
+                        .child(
+                            icon_btn(
+                                SharedString::from(format!("pw-cp-{i}")),
+                                "Copy password",
+                                hover_bg,
+                            )
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.controller.update(cx, |c, cx| {
+                                    c.copy_secret_text("password", pass_copy.clone(), cx);
+                                });
+                            })),
+                        )
+                        .child(
+                            icon_btn(
+                                SharedString::from(format!("pw-open-{i}")),
+                                "Open site",
+                                hover_bg,
+                            )
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.controller.update(cx, |c, cx| {
+                                    c.open_url_in_new_tab(open_url.clone(), true, cx);
+                                });
+                            })),
+                        )
+                        .child(
+                            icon_btn(SharedString::from(format!("pw-del-{i}")), "Delete", hover_bg)
+                                .text_color(hex_rgba(0xf87171, 0.95))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.controller
+                                        .update(cx, |c, cx| c.delete_password_entry(eid, cx));
+                                })),
+                        ),
+                )
+                .into_any_element()
+        })
+        .collect();
+    let empty_logins = if total_count == 0 {
+        "No saved logins yet. Add one below, or import them from another browser."
+    } else {
+        "No saved logins match your search. Try a different site or username."
+    };
+    let count_note = match total_count {
+        0 => "Nothing saved yet.".to_owned(),
+        1 => "1 saved login. Copied passwords are cleared from the clipboard after 30 seconds."
+            .to_owned(),
+        n => format!(
+            "{n} saved logins. Copied passwords are cleared from the clipboard after 30 seconds."
+        ),
+    };
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .child(section_heading(
+            "Passwords",
+            "Logins, addresses and cards the browser can fill in for you, encrypted so only your Windows account can open them.",
+            theme,
+        ))
+        .child(
+            section_card(theme)
+                .child(card_title("Saved logins", theme))
+                .child(card_note(count_note, theme))
+                .child(password_search_tf)
+                .child(row_list(rows, empty_logins)),
         )
         .child(
             section_card(theme)
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(hex_rgba(theme.text_primary, 1.0))
-                        .child("Add Login"),
-                )
+                .child(card_title("Add a login", theme))
+                .child(card_note(
+                    "Enter the site address and password; the username is optional. Generate password fills in a strong random one.",
+                    theme,
+                ))
                 .child(
                     div()
                         .flex()
@@ -316,10 +268,13 @@ pub(super) fn render_passwords_section(
                         .gap(px(8.))
                         .child(div().flex_1().child(new_pw_url_tf))
                         .child(div().flex_1().child(new_pw_user_tf))
-                        .child(div().flex_1().child(new_pw_pass_tf))
+                        .child(div().flex_1().child(new_pw_pass_tf)),
+                )
+                .child(
+                    btn_row()
                         .child(
-                            pill_btn("pw-gen-btn", "Generate", false, theme).on_click(cx.listener(
-                                move |this, _: &ClickEvent, window, cx| {
+                            pill_btn("pw-gen-btn", "Generate password", false, theme).on_click(
+                                cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     match generate_password(PasswordGenOptions::default()) {
                                         Ok(pw) => new_pw_pass_gen
                                             .update(cx, |tf, cx| tf.set_text(pw, window, cx)),
@@ -327,11 +282,11 @@ pub(super) fn render_passwords_section(
                                             .controller
                                             .update(cx, |c, cx| c.show_toast(err, cx)),
                                     }
-                                },
-                            )),
+                                }),
+                            ),
                         )
                         .child(
-                            pill_btn("pw-add-btn", "+ Save Login", true, theme).on_click(
+                            pill_btn("pw-add-btn", "Save login", true, theme).on_click(
                                 cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     let url = new_pw_url_save.read(cx).text().trim().to_owned();
                                     let user = new_pw_user_save.read(cx).text().to_owned();
@@ -355,19 +310,69 @@ pub(super) fn render_passwords_section(
         )
         .child(
             section_card(theme)
+                .child(card_title("Import, export and clear", theme))
+                .child(card_note(
+                    "Bring logins over from another browser, or save them to a CSV file. The CSV file is not encrypted, so anyone who opens it can read your passwords.",
+                    theme,
+                ))
                 .child(
-                    div()
-                        .text_sm()
-                        .text_color(hex_rgba(theme.text_primary, 1.0))
-                        .child("Saved Logins"),
-                )
-                .child(div().flex().flex_col().gap(px(6.)).children(rows)),
+                    btn_row()
+                        .child(
+                            pill_btn("pw-go-import", "Import from another browser", true, theme)
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.controller.update(cx, |c, cx| {
+                                        c.open_settings_page(Some(SettingsSection::Import), cx);
+                                    });
+                                })),
+                        )
+                        .child(
+                            pill_btn("pw-export-csv", "Export to CSV…", false, theme).on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    let ctrl = this.controller.clone();
+                                    cx.spawn(async move |_this, cx| {
+                                        let (tx, rx) = flume::bounded(1);
+                                        std::thread::spawn(move || {
+                                            let picked = rfd::FileDialog::new()
+                                                .add_filter("CSV File", &["csv"])
+                                                .set_file_name("arona-passwords.csv")
+                                                .save_file();
+                                            let _ = tx.send(picked);
+                                        });
+                                        if let Ok(Some(path)) = rx.recv_async().await {
+                                            let _ = cx.update(|cx| {
+                                                ctrl.update(cx, |c, cx| {
+                                                    c.export_passwords_file(path, cx);
+                                                });
+                                            });
+                                        }
+                                    })
+                                    .detach();
+                                }),
+                            ),
+                        )
+                        .child(
+                            pill_btn(
+                                "pw-clear-all",
+                                if confirm_clear {
+                                    "Click again to clear all logins"
+                                } else {
+                                    "Clear all logins"
+                                },
+                                confirm_clear,
+                                theme,
+                            )
+                            .text_color(hex_rgba(0xf87171, 0.95))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.controller.update(cx, |c, cx| c.clear_all_passwords(cx));
+                            })),
+                        ),
+                ),
         )
         .children(autofill_cards)
         .into_any_element()
 }
 
-/// Saved addresses and cards (encrypted vault) with an inline add/edit form.
+/// Saved addresses and cards with an inline add/edit form.
 fn render_autofill_cards(
     win: &BrowserWindow,
     theme: &SpaceTheme,
@@ -455,16 +460,25 @@ fn render_autofill_cards(
     vec![
         section_card(theme)
             .child(card_title("Addresses", theme))
-            .child(card_note("Offered when you focus an address field on a page. Stored in the DPAPI-encrypted vault.", theme))
-            .child(div().flex().flex_col().gap(px(6.)).children(addr_rows))
+            .child(card_note(
+                "Offered when you click into an address field on a website.",
+                theme,
+            ))
+            .child(row_list(
+                addr_rows,
+                "No saved addresses yet. Fill in the fields below and click Save address.",
+            ))
+            .when(editing_address.is_some(), |d| {
+                d.child(card_note("Editing a saved address. Click Update address to save your changes.", theme))
+            })
             .child(div().flex().flex_wrap().gap(px(8.)).children(
                 addr_tfs.iter().map(|tf| div().w(px(220.)).child(tf.clone())),
             ))
             .child(
-                div().flex().gap(px(8.)).child(
+                btn_row().child(
                     pill_btn(
                         "addr-save",
-                        if editing_address.is_some() { "Update Address" } else { "+ Save Address" },
+                        if editing_address.is_some() { "Update address" } else { "Save address" },
                         true,
                         theme,
                     )
@@ -501,19 +515,28 @@ fn render_autofill_cards(
             )
             .into_any_element(),
         section_card(theme)
-            .child(card_title("Payment Cards", theme))
-            .child(card_note("Shown masked; filled only on https:// pages after you pick a card. The security code (CVV) is never stored.", theme))
-            .child(div().flex().flex_col().gap(px(6.)).children(card_rows))
+            .child(card_title("Payment cards", theme))
+            .child(card_note(
+                "Card numbers are shown masked and only filled on secure (https) sites after you pick a card. The security code (CVV) is never saved.",
+                theme,
+            ))
+            .child(row_list(
+                card_rows,
+                "No saved cards yet. Enter the name, card number and expiry (MM and YYYY) below and click Save card.",
+            ))
+            .when(editing_card.is_some(), |d| {
+                d.child(card_note("Editing a saved card. Click Update card to save your changes.", theme))
+            })
             .child(div().flex().flex_wrap().gap(px(8.)).children(
                 card_tfs.iter().enumerate().map(|(i, tf)| {
                     div().w(px(if i < 2 { 220. } else { 80. })).child(tf.clone())
                 }),
             ))
             .child(
-                div().flex().gap(px(8.)).child(
+                btn_row().child(
                     pill_btn(
                         "card-save",
-                        if editing_card.is_some() { "Update Card" } else { "+ Save Card" },
+                        if editing_card.is_some() { "Update card" } else { "Save card" },
                         true,
                         theme,
                     )
@@ -561,21 +584,28 @@ fn vault_row(
         .gap(px(8.))
         .px(px(12.))
         .py(px(8.))
-        .rounded_lg()
-        .bg(hex_rgba(theme.frame_bg, 0.72))
+        .rounded_md()
+        .bg(hex_rgba(LINEAR_CTRL, 0.6))
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .text_xs()
-                .text_color(hex_rgba(theme.text_primary, 0.95))
+                .text_color(hex_rgba(0xF5F6FA, 0.96))
                 .truncate()
                 .child(label),
         )
         .child(
             div()
                 .flex()
+                .flex_none()
                 .gap(px(6.))
                 .child(pill_btn(SharedString::from(format!("{id}-edit")), "Edit", false, theme).on_click(on_edit))
-                .child(pill_btn(SharedString::from(format!("{id}-del")), "Delete", false, theme).on_click(on_delete)),
+                .child(
+                    pill_btn(SharedString::from(format!("{id}-del")), "Delete", false, theme)
+                        .text_color(hex_rgba(0xf87171, 0.95))
+                        .on_click(on_delete),
+                ),
         )
         .into_any_element()
 }
