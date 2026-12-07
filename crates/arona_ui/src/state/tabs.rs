@@ -95,7 +95,7 @@ impl BrowserController {
 
     /// Caps total live Chromium views to keep RAM bounded on heavy multi-tab sessions.
     pub fn enforce_live_tab_cap(&mut self) {
-        const MAX_LIVE_TABS: usize = 8;
+        let (_, max_live) = self.data.tab_sleep_limits();
         let live_tabs: Vec<TabId> = self
             .data
             .tabs
@@ -103,9 +103,27 @@ impl BrowserController {
             .copied()
             .filter(|&tid| self.engine.has_view(tid) && !self.is_pip_tab(tid))
             .collect();
-        for tid in self.data.lru_evict_candidates(&live_tabs, MAX_LIVE_TABS) {
+        for tid in self.data.lru_evict_candidates(&live_tabs, max_live) {
             self.suspend_tab_view(tid);
         }
+    }
+
+    /// Puts background tabs that have been idle long enough to sleep, then applies the cap.
+    pub fn sleep_idle_tabs(&mut self) {
+        let (idle_mins, _) = self.data.tab_sleep_limits();
+        for tid in self.data.idle_sleep_candidates(Utc::now(), idle_mins) {
+            if self.engine.has_view(tid) {
+                self.suspend_tab_view(tid);
+            }
+        }
+        self.enforce_live_tab_cap();
+    }
+
+    pub fn set_efficiency_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.data.efficiency_mode = enabled;
+        self.sleep_idle_tabs();
+        self.save_now();
+        cx.notify();
     }
 
     /// Suspends an idle renderer view while preserving the tab's full back/forward stack.
@@ -1914,6 +1932,13 @@ impl BrowserController {
                 .find(|s| s.id == sid)
                 .and_then(|s| s.folder_name(fid))
                 .unwrap_or_default(),
+            Some(SidebarRename::Space(sid)) => self
+                .data
+                .spaces
+                .iter()
+                .find(|s| s.id == sid)
+                .map(|s| s.name.clone())
+                .unwrap_or_default(),
             None => String::new(),
         }
     }
@@ -1929,6 +1954,16 @@ impl BrowserController {
                 }
             }
             Some(SidebarRename::Tab(tid)) => self.data.set_tab_custom_title(tid, text),
+            Some(SidebarRename::Space(sid)) => {
+                let name = text.trim();
+                if name.is_empty() {
+                    self.show_toast("Space name can't be empty", cx);
+                    return;
+                }
+                if let Some(sp) = self.data.spaces.iter_mut().find(|s| s.id == sid) {
+                    sp.name = name.to_owned();
+                }
+            }
             None => return,
         }
         self.sidebar_rename = None;
@@ -1956,6 +1991,76 @@ impl BrowserController {
         }
         let plural = if n == 1 { "" } else { "s" };
         self.show_toast(format!("Closed {n} tab{plural} (Ctrl+Shift+T to reopen)"), cx);
+    }
+
+    /// A live background web tab that "Sleep Tab" may suspend (not on screen, not internal, not PiP).
+    pub fn can_sleep_tab(&self, tab_id: TabId) -> bool {
+        self.engine.has_view(tab_id)
+            && !self.is_pip_tab(tab_id)
+            && !self.data.visible_tab_ids().contains(&tab_id)
+            && self
+                .data
+                .tabs
+                .get(&tab_id)
+                .is_some_and(|t| !arona_core::url_util::is_internal_page_url(&t.url))
+    }
+
+    /// Suspends every eligible tab in `ids` (see [`Self::can_sleep_tab`]).
+    pub fn sleep_tabs(&mut self, ids: &[TabId], cx: &mut Context<Self>) {
+        for &id in ids {
+            if self.can_sleep_tab(id) {
+                self.suspend_tab_view(id);
+            }
+        }
+        self.mark_dirty(cx);
+        cx.notify();
+    }
+
+    /// Closes each tab through the single-tab close path (pinned/favorite tabs step away and stay),
+    /// closing the active tab last so its fallback lands on a tab that survives.
+    pub fn close_tabs(&mut self, mut ids: Vec<TabId>, cx: &mut Context<Self>) {
+        let active = self.data.active_tab_id();
+        ids.sort_by_key(|&id| Some(id) == active);
+        let n = ids.len();
+        for id in ids {
+            self.close_tab_inner(id, true, cx);
+        }
+        let plural = if n == 1 { "" } else { "s" };
+        self.show_toast(format!("Closed {n} tab{plural} (Ctrl+Shift+T to reopen)"), cx);
+    }
+
+    /// Creates a pinned folder in the active Space holding `ids` (in order), then starts renaming it.
+    pub fn new_folder_with_tabs(&mut self, ids: &[TabId], cx: &mut Context<Self>) {
+        let sid = self.data.active_space_id;
+        let fid = self.data.create_folder(sid, "New Folder".to_owned(), None);
+        for &id in ids {
+            self.data.pin_tab(id, Some(fid));
+        }
+        self.save_now();
+        self.start_sidebar_rename(SidebarRename::Folder(sid, fid), cx);
+    }
+
+    /// Pins (`pin == true`) the unpinned tabs in `ids`, or unpins the pinned ones, keeping their order.
+    pub fn set_tabs_pinned(&mut self, ids: &[TabId], pin: bool, cx: &mut Context<Self>) {
+        let is_pinned = |data: &arona_core::BrowserData, id: TabId| {
+            data.spaces.iter().any(|s| s.contains_pinned_tab(id))
+        };
+        if pin {
+            for &id in ids {
+                if !is_pinned(&self.data, id) {
+                    self.data.pin_tab(id, None);
+                }
+            }
+        } else {
+            // unpin_tab inserts at the top of Today, so go in reverse to keep the order.
+            for &id in ids.iter().rev() {
+                if is_pinned(&self.data, id) {
+                    self.data.unpin_tab(id);
+                }
+            }
+        }
+        self.mark_dirty(cx);
+        cx.notify();
     }
 }
 

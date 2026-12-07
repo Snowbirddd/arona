@@ -295,6 +295,31 @@ impl BrowserController {
                 let ids = self.data.today_tabs_to_close(tid, true);
                 self.close_tabs_batch(tid, ids, cx);
             }
+            ContextMenuAction::CloseTabsAbove(tid) => {
+                let ids = self.data.today_tabs_above(tid);
+                self.close_tabs_batch(tid, ids, cx);
+            }
+            ContextMenuAction::ReopenClosedTab => self.reopen_last_archived(cx),
+            ContextMenuAction::NewFolderWithTabs(ids) => self.new_folder_with_tabs(&ids, cx),
+            ContextMenuAction::SleepTabs(ids) => self.sleep_tabs(&ids, cx),
+            ContextMenuAction::CloseTabs(ids) => self.close_tabs(ids, cx),
+            ContextMenuAction::SetTabsPinned(ids, pin) => self.set_tabs_pinned(&ids, pin, cx),
+            ContextMenuAction::MoveTabsToSpace(ids, sid) => {
+                // Pinned tabs are appended in the target, Today tabs inserted at the top:
+                // walk Today tabs in reverse so both keep their order.
+                let (pinned, today): (Vec<TabId>, Vec<TabId>) = ids
+                    .into_iter()
+                    .partition(|&id| self.data.spaces.iter().any(|s| s.contains_pinned_tab(id)));
+                for id in pinned.into_iter().chain(today.into_iter().rev()) {
+                    self.move_tab_to_space(id, sid, cx);
+                }
+            }
+            ContextMenuAction::RenameSpace(sid) => {
+                if self.data.active_space_id != sid {
+                    self.switch_space(sid, cx);
+                }
+                self.start_sidebar_rename(SidebarRename::Space(sid), cx);
+            }
             ContextMenuAction::DeleteFolder(sid, fid) => {
                 self.data.delete_folder(sid, fid);
                 self.save_now();

@@ -24,7 +24,7 @@ use crate::text_field::TextField;
 use crate::theme_util::{
     FOLDER_SVG, ORBIT_GLASS, ORBIT_GLASS_HOVER, ORBIT_HIGHLIGHT, ORBIT_STROKE, PAUSE_SVG,
     SKIP_BACK_SVG, SKIP_FORWARD_SVG, VOLUME_OFF_SVG, VOLUME_ON_SVG, hex_rgba, icon_btn, orbit_glass, orbit_raised_shadows, subtle_white,
-    text_tooltip, to_gpui_rgba,
+    text_tooltip, text_tooltip_gated, to_gpui_rgba,
 };
 
 const CHEVRON_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12"><path fill="none" stroke="#000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M4.25 2.5L7.75 6L4.25 9.5"/></svg>"##;
@@ -86,10 +86,97 @@ fn rename_field(input: Entity<TextField>) -> AnyElement {
         .into_any_element()
 }
 
+/// Hover text for a tab row / favorite tile: full title, then the URL (long URLs cut to ~90 chars).
+fn tab_tooltip_text(title: &str, url: &str) -> String {
+    fn cut(s: &str, max: usize) -> String {
+        if s.chars().count() > max {
+            let mut out: String = s.chars().take(max).collect();
+            out.push('…');
+            out
+        } else {
+            s.to_owned()
+        }
+    }
+    let url = url.trim();
+    if url.is_empty() || url == title {
+        cut(title, 120)
+    } else {
+        format!("{}\n{}", cut(title, 120), cut(url, 90))
+    }
+}
+
+/// Pinned tab ids in sidebar order; with `visible_only`, children of collapsed folders are skipped.
+fn collect_pinned_ids(nodes: &[SidebarNode], visible_only: bool, out: &mut Vec<TabId>) {
+    for node in nodes {
+        match node {
+            SidebarNode::Tab { tab_id } => out.push(*tab_id),
+            SidebarNode::Folder {
+                collapsed, children, ..
+            } => {
+                if !(visible_only && *collapsed) {
+                    collect_pinned_ids(children, visible_only, out);
+                }
+            }
+        }
+    }
+}
+
+/// Shift+click range: every row from `anchor` to `target` (inclusive, in `list` order).
+/// Falls back to just `target` when the anchor is not in the same list.
+fn select_range(list: &[TabId], anchor: Option<TabId>, target: TabId) -> Vec<TabId> {
+    let pos = |id: TabId| list.iter().position(|&x| x == id);
+    match (anchor.and_then(pos), pos(target)) {
+        (Some(a), Some(t)) => list[a.min(t)..=a.max(t)].to_vec(),
+        _ => vec![target],
+    }
+}
+
+/// Right-click menu for a multi-row selection (`ids` in sidebar order, 2 or more).
+fn build_bulk_tab_context_menu(
+    ids: Vec<TabId>,
+    all_pinned: bool,
+    current_space_id: SpaceId,
+    all_spaces: &[(SpaceId, String)],
+) -> Vec<ContextMenuItem> {
+    let n = ids.len();
+    let mut items = vec![
+        ContextMenuItem::new(
+            if all_pinned { "⊟" } else { "📌" },
+            format!("{} {n} Tabs", if all_pinned { "Unpin" } else { "Pin" }),
+            ContextMenuAction::SetTabsPinned(ids.clone(), !all_pinned),
+        ),
+        ContextMenuItem::new(
+            "📁",
+            format!("New Folder with {n} Tabs"),
+            ContextMenuAction::NewFolderWithTabs(ids.clone()),
+        ),
+        ContextMenuItem::new("☾", "Sleep Tabs", ContextMenuAction::SleepTabs(ids.clone())),
+    ];
+    for (sid, name) in all_spaces {
+        if *sid == current_space_id {
+            continue;
+        }
+        let item = ContextMenuItem::new(
+            "↪",
+            format!("Move to Space \"{name}\""),
+            ContextMenuAction::MoveTabsToSpace(ids.clone(), *sid),
+        );
+        items.push(if items.len() == 3 { item.with_separator() } else { item });
+    }
+    items.push(
+        ContextMenuItem::new("✕", format!("Close {n} Tabs"), ContextMenuAction::CloseTabs(ids))
+            .with_separator()
+            .destructive(),
+    );
+    items
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_tab_context_menu(
     tab: &arona_core::Tab,
     is_pinned: bool,
     is_fav: bool,
+    can_sleep: bool,
     folders: &[(FolderId, String)],
     current_space_id: SpaceId,
     all_spaces: &[(SpaceId, String)],
@@ -139,6 +226,11 @@ fn build_tab_context_menu(
         )
     };
     items.push(fav_item.with_separator());
+    items.push(ContextMenuItem::new(
+        "📁",
+        "New Folder with This Tab",
+        ContextMenuAction::NewFolderWithTabs(vec![tid]),
+    ));
 
     items.push(
         ContextMenuItem::new("✎", "Rename", ContextMenuAction::RenameTab(tid)).with_separator(),
@@ -171,6 +263,13 @@ fn build_tab_context_menu(
         if tab.is_muted { "Unmute" } else { "Mute" },
         ContextMenuAction::ToggleMuteTab(tid),
     ));
+    if can_sleep {
+        items.push(ContextMenuItem::new(
+            "☾",
+            "Sleep Tab",
+            ContextMenuAction::SleepTabs(vec![tid]),
+        ));
+    }
     if tab.is_playing_audio || tab.media_title.is_some() {
         items.push(ContextMenuItem::new(
             "⧉",
@@ -200,9 +299,19 @@ fn build_tab_context_menu(
         ContextMenuItem::new("✕", "Close Other Tabs", ContextMenuAction::CloseOtherTabs(tid))
             .destructive(),
     );
+    if !is_pinned {
+        items.push(
+            ContextMenuItem::new("↑", "Close Tabs Above", ContextMenuAction::CloseTabsAbove(tid))
+                .destructive(),
+        );
+    }
     items.push(
         ContextMenuItem::new("↓", "Close Tabs Below", ContextMenuAction::CloseTabsBelow(tid))
             .destructive(),
+    );
+    items.push(
+        ContextMenuItem::new("↺", "Reopen Closed Tab", ContextMenuAction::ReopenClosedTab)
+            .with_separator(),
     );
     items
 }
@@ -588,8 +697,12 @@ pub fn render_sidebar(
         }
         win.last_space_id = Some(active_space_id);
         win.seen_tab_ids = current_tab_ids.clone();
+        win.selected_tabs.clear();
+        win.select_anchor = None;
     } else {
         win.seen_tab_ids.retain(|id| current_tab_ids.contains(id));
+        win.selected_tabs
+            .retain(|id| current_tab_ids.contains(id) && !fav_tab_ids.contains(id));
     }
 
     if win
@@ -814,7 +927,7 @@ pub fn render_sidebar(
                 .when(!is_active, |d| d.hover(|s| s.bg(rgba(ORBIT_GLASS_HOVER))))
                 .cursor_pointer()
                 .tooltip(text_tooltip(
-                    tab_title.clone(),
+                    tab_tooltip_text(&tab_title, &tab.url),
                     theme.sidebar_bg,
                     theme.border,
                     theme.text_primary,
@@ -993,6 +1106,7 @@ pub fn render_sidebar(
         win.hovered_tab,
         win.hovered_folder,
         &win.seen_tab_ids,
+        &win.selected_tabs,
         &pinned_tabs_map,
         &folders_in_space,
         &live_folder_ids,
@@ -1007,9 +1121,42 @@ pub fn render_sidebar(
         cx,
     );
 
+    // Bring the active row into view when the active tab changes (never on plain re-renders,
+    // so manual scrolling is left alone). Child order of `sb-scroll-tabs`: pinned header,
+    // top-level pinned rows, divider, New Tab row, Today rows.
+    if win.last_scrolled_tab != active_tab_id {
+        win.last_scrolled_tab = active_tab_id;
+        if let Some(active) = active_tab_id {
+            let mut rendered_pinned = 0;
+            let mut target = None;
+            for node in &pinned_nodes {
+                let mut ids = Vec::new();
+                collect_pinned_ids(std::slice::from_ref(node), false, &mut ids);
+                let rendered = match node {
+                    SidebarNode::Tab { tab_id } => pinned_tabs_map.contains_key(tab_id),
+                    SidebarNode::Folder { .. } => true,
+                };
+                if rendered && ids.contains(&active) {
+                    target = Some(1 + rendered_pinned);
+                }
+                rendered_pinned += usize::from(rendered);
+            }
+            if target.is_none() {
+                target = today_tabs
+                    .iter()
+                    .position(|(t, _, _)| t.id == active)
+                    .map(|i| 1 + rendered_pinned + 2 + i);
+            }
+            if let Some(ix) = target {
+                win.tabs_scroll.scroll_to_item(ix);
+            }
+        }
+    }
+
     let pin_hdr_drop_bg = subtle_white(0.08);
     let space_name_for_ctx = active_space_name.clone();
     let is_pinned_hdr_hovered = win.hovered_pinned_hdr;
+    let space_rename_input = rename_input_for(&rename, SidebarRename::Space(active_space_id));
     let pinned_header = div()
         .id("sb-pinned-hdr")
         .flex()
@@ -1042,14 +1189,17 @@ pub fn render_sidebar(
                     .update(cx, |c, cx| c.open_context_menu(pos, items, cx));
             }),
         )
-        .child(
-            div()
-                .flex_1()
-                .truncate()
-                .text_xs()
-                .text_color(hex_rgba(theme.text_muted, 0.72))
-                .child(SharedString::from(active_space_name)),
-        )
+        .map(|d| match space_rename_input {
+            Some(input) => d.child(rename_field(input)),
+            None => d.child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .text_xs()
+                    .text_color(hex_rgba(theme.text_muted, 0.72))
+                    .child(SharedString::from(active_space_name)),
+            ),
+        })
         .child(
             div()
                 .flex()
@@ -1109,6 +1259,7 @@ pub fn render_sidebar(
                 visible_ids.contains(&tid),
                 active_tab_id == Some(tid),
                 win.hovered_tab == Some(tid),
+                win.selected_tabs.contains(&tid),
                 !win.seen_tab_ids.contains(&tid),
                 &theme,
                 accent_gpui,
@@ -2036,6 +2187,7 @@ pub fn render_sidebar(
         .flex_col()
         .flex_1()
         .overflow_y_scroll()
+        .track_scroll(&win.tabs_scroll)
         .px_2p5()
         .gap_0p5()
         .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
@@ -2138,6 +2290,7 @@ fn render_pinned_nodes(
     hovered_tab: Option<TabId>,
     hovered_folder: Option<FolderId>,
     seen_tab_ids: &HashSet<TabId>,
+    selected_tabs: &HashSet<TabId>,
     pinned_tabs_map: &HashMap<TabId, (arona_core::Tab, Option<Arc<Image>>, bool)>,
     folders_in_space: &[(FolderId, String)],
     live_folder_ids: &HashSet<FolderId>,
@@ -2184,6 +2337,7 @@ fn render_pinned_nodes(
                     hovered_tab,
                     hovered_folder,
                     seen_tab_ids,
+                    selected_tabs,
                     pinned_tabs_map,
                     folders_in_space,
                     live_folder_ids,
@@ -2508,6 +2662,7 @@ fn render_pinned_nodes(
                     visible_ids.contains(tab_id),
                     active_tab_id == Some(*tab_id),
                     hovered_tab == Some(*tab_id),
+                    selected_tabs.contains(tab_id),
                     !seen_tab_ids.contains(tab_id),
                     theme,
                     accent_gpui,
@@ -2534,6 +2689,7 @@ fn render_tab_row(
     is_visible: bool,
     is_focused: bool,
     is_hovered: bool,
+    is_selected: bool,
     is_new_tab: bool,
     theme: &arona_core::SpaceTheme,
     accent_gpui: Rgba,
@@ -2547,11 +2703,33 @@ fn render_tab_row(
     let spaces_for_menu = all_spaces.to_vec();
     let drag_bg = theme.surface_bg;
     let drag_text = theme.text_primary;
+    let accent_rgb = theme.accent;
     let tip = |label: &'static str| text_tooltip(label, theme.sidebar_bg, theme.border, theme.text_primary);
+    let row_tip = {
+        let weak = cx.weak_entity();
+        text_tooltip_gated(
+            tab_tooltip_text(&title, &tab.url),
+            move |cx| weak.upgrade().is_none_or(|w| w.read(cx).row_actions_hovered != Some(tid)),
+            theme.sidebar_bg,
+            theme.border,
+            theme.text_primary,
+        )
+    };
+    // Tracks the cursor over the row's own buttons so the row tooltip doesn't cover theirs.
+    let track_actions_hover = move |this: &mut BrowserWindow, hovered: &bool, _: &mut Window, _: &mut Context<BrowserWindow>| {
+        if *hovered {
+            this.row_actions_hovered = Some(tid);
+        } else if this.row_actions_hovered == Some(tid) {
+            this.row_actions_hovered = None;
+        }
+    };
 
+    // Sleeping = no live view; internal arona:// pages never have one, so they don't count.
+    let is_sleeping =
+        !is_loaded && (is_pinned || !arona_core::url_util::is_internal_page_url(&tab.url));
     let text_alpha = if is_visible {
         1.0
-    } else if is_pinned && !is_loaded {
+    } else if is_sleeping {
         0.72
     } else {
         0.90
@@ -2576,6 +2754,7 @@ fn render_tab_row(
         .cursor_pointer()
         .when(is_focused, |d| d.shadow(orbit_raised_shadows()))
         .when(!is_visible, |d| d.hover(|s| s.bg(rgba(ORBIT_GLASS_HOVER))))
+        .tooltip(row_tip)
         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
             if *hovered {
                 if this.hovered_tab != Some(tid) {
@@ -2640,20 +2819,66 @@ fn render_tab_row(
             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
                 let pos = ev.position;
-                let items = build_tab_context_menu(
-                    &tab_for_menu,
-                    is_pinned,
-                    is_fav,
-                    &folders_for_menu,
-                    current_space_id,
-                    &spaces_for_menu,
-                );
+                // Selected rows in sidebar order (pinned, then Today); bulk menu only for 2 or more.
+                let mut order = Vec::new();
+                let mut all_pinned = false;
+                if this.selected_tabs.contains(&tid)
+                    && let Some(s) = this.controller.read(cx).data.active_space()
+                {
+                    collect_pinned_ids(&s.pinned, false, &mut order);
+                    order.extend(s.today.iter().copied());
+                    order.retain(|id| this.selected_tabs.contains(id));
+                    all_pinned = order.iter().all(|&id| s.contains_pinned_tab(id));
+                }
+                let items = if order.len() >= 2 {
+                    build_bulk_tab_context_menu(order, all_pinned, current_space_id, &spaces_for_menu)
+                } else {
+                    let can_sleep = this.controller.read(cx).can_sleep_tab(tid);
+                    build_tab_context_menu(
+                        &tab_for_menu,
+                        is_pinned,
+                        is_fav,
+                        can_sleep,
+                        &folders_for_menu,
+                        current_space_id,
+                        &spaces_for_menu,
+                    )
+                };
                 this.controller
                     .update(cx, |c, cx| c.open_context_menu(pos, items, cx));
             }),
         )
         .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
             cx.stop_propagation();
+            let mods = ev.modifiers();
+            if mods.control {
+                if !this.selected_tabs.remove(&tid) {
+                    this.selected_tabs.insert(tid);
+                }
+                this.select_anchor = Some(tid);
+                cx.notify();
+                return;
+            }
+            if mods.shift {
+                let ctrl = this.controller.read(cx);
+                let mut list = Vec::new();
+                if let Some(s) = ctrl.data.active_space() {
+                    if is_pinned {
+                        collect_pinned_ids(&s.pinned, true, &mut list);
+                    } else {
+                        list = s.today.clone();
+                    }
+                }
+                let anchor = this.select_anchor.or(ctrl.data.active_tab_id());
+                this.selected_tabs = select_range(&list, anchor, tid).into_iter().collect();
+                cx.notify();
+                return;
+            }
+            if !this.selected_tabs.is_empty() {
+                this.selected_tabs.clear();
+                cx.notify();
+            }
+            this.select_anchor = Some(tid);
             this.controller.update(cx, |c, cx| {
                 if ev.click_count() >= 2 {
                     c.start_sidebar_rename(SidebarRename::Tab(tid), cx);
@@ -2729,6 +2954,7 @@ fn render_tab_row(
                                 .rounded_md()
                                 .cursor_pointer()
                                 .hover(|s| s.bg(subtle_white(0.14)))
+                                .on_hover(cx.listener(track_actions_hover))
                                 .tooltip(tip(if muted { "Unmute Tab" } else { "Mute Tab" }))
                                 .child(
                                     svg()
@@ -2780,6 +3006,8 @@ fn render_tab_row(
                 this.controller.update(cx, |c, cx| c.close_tab(tid, cx));
             }));
             div()
+                .id(SharedString::from(format!("{id_prefix}-actions-wrap")))
+                .on_hover(cx.listener(track_actions_hover))
                 .absolute()
                 .top_0()
                 .bottom_0()
@@ -2832,6 +3060,12 @@ fn render_tab_row(
                 } else {
                     subtle_white(0.0)
                 };
+                // Multi-selection: accent tint, distinct from the white active-row glass.
+                let (bg, border) = match (is_selected, is_focused) {
+                    (true, false) => (Some(hex_rgba(accent_rgb, 0.16)), hex_rgba(accent_rgb, 0.55)),
+                    (true, true) => (bg, hex_rgba(accent_rgb, 0.55)),
+                    _ => (bg, border),
+                };
                 el.when_some(bg, |d, c| d.bg(c)).border_color(border)
             },
         );
@@ -2852,5 +3086,32 @@ fn render_tab_row(
             .into_any_element()
     } else {
         row_el.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shift_range_spans_anchor_to_target_in_either_direction() {
+        let ids: Vec<TabId> = (0..5).map(|_| TabId::new()).collect();
+        assert_eq!(select_range(&ids, Some(ids[1]), ids[3]), ids[1..=3].to_vec());
+        assert_eq!(select_range(&ids, Some(ids[3]), ids[1]), ids[1..=3].to_vec());
+        assert_eq!(select_range(&ids, Some(ids[2]), ids[2]), vec![ids[2]]);
+        // Anchor missing or in another list: only the clicked row.
+        assert_eq!(select_range(&ids, None, ids[4]), vec![ids[4]]);
+        assert_eq!(select_range(&ids, Some(TabId::new()), ids[0]), vec![ids[0]]);
+    }
+
+    #[test]
+    fn tooltip_text_cuts_long_urls() {
+        let url = format!("https://example.com/{}", "a".repeat(200));
+        let text = tab_tooltip_text("Title", &url);
+        let (title, cut) = text.split_once('\n').unwrap();
+        assert_eq!(title, "Title");
+        assert_eq!(cut.chars().count(), 91);
+        assert!(cut.ends_with('…'));
+        assert_eq!(tab_tooltip_text("Title", ""), "Title");
     }
 }

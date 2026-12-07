@@ -174,7 +174,8 @@ impl Render for TooltipPill {
             div()
                 .size_full()
                 .flex()
-                .items_center()
+                .flex_col()
+                .justify_center()
                 .px(px(TOOLTIP_PAD_X))
                 .py(px(TOOLTIP_PAD_Y))
                 .rounded(px(8.))
@@ -185,7 +186,11 @@ impl Render for TooltipPill {
                 .border_1()
                 .border_color(rgba(ORBIT_STROKE))
                 .text_color(hex_rgba(self.text_rgb, 0.98))
-                .child(self.text.clone()),
+                .children(
+                    self.text
+                        .split('\n')
+                        .map(|line| SharedString::from(line.to_owned())),
+                ),
         )
     }
 }
@@ -211,6 +216,7 @@ fn close_tooltip_popup(handle: AnyWindowHandle, cx: &mut App) {
 }
 
 /// Screen-space bounds just below-right of the cursor, sized to the text and clamped to the display.
+/// Each `'\n'`-separated line is drawn as its own row.
 fn tooltip_popup_bounds(
     text: &SharedString,
     window: &Window,
@@ -218,24 +224,29 @@ fn tooltip_popup_bounds(
 ) -> (Bounds<Pixels>, Option<DisplayId>) {
     let font_size = rems(0.75).to_pixels(window.rem_size());
     let style = window.text_style();
-    // shape_line rejects newlines; tooltip labels are single-line anyway.
-    let line: SharedString = text.replace('\n', " ").into();
-    let run = TextRun {
-        len: line.len(),
-        font: style.font(),
-        color: style.color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let text_w = window
-        .text_system()
-        .shape_line(line, font_size, &[run], None)
-        .width();
+    let mut text_w = px(0.);
+    let mut line_count = 0usize;
+    for line in text.split('\n') {
+        line_count += 1;
+        let run = TextRun {
+            len: line.len(),
+            font: style.font(),
+            color: style.color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let w = window
+            .text_system()
+            .shape_line(SharedString::from(line.to_owned()), font_size, &[run], None)
+            .width();
+        text_w = text_w.max(w);
+    }
     let chrome = |pad: f32| px(2. * (pad + 1. + TOOLTIP_OUTER_PAD));
+    let extra_lines = line_count.saturating_sub(1) as f32;
     let popup_size = size(
         (text_w + chrome(TOOLTIP_PAD_X) + px(2.)).ceil(),
-        (font_size * 1.7 + chrome(TOOLTIP_PAD_Y)).ceil(),
+        (font_size * (1.7 + 1.62 * extra_lines) + chrome(TOOLTIP_PAD_Y)).ceil(),
     );
 
     let win = window.bounds();
@@ -306,6 +317,18 @@ fn open_tooltip_popup(
 pub fn text_tooltip(
     text: impl Into<SharedString>,
     bg_rgb: u32,
+    border_rgb: u32,
+    text_rgb: u32,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    text_tooltip_gated(text, |_| true, bg_rgb, border_rgb, text_rgb)
+}
+
+/// Like [`text_tooltip`], but opens no popup when `show` returns false at hover time
+/// (e.g. a row tooltip while the cursor is on one of the row's own buttons).
+pub fn text_tooltip_gated(
+    text: impl Into<SharedString>,
+    show: impl Fn(&App) -> bool + 'static,
+    bg_rgb: u32,
     _border_rgb: u32,
     text_rgb: u32,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
@@ -346,7 +369,7 @@ pub fn text_tooltip(
                 _watch: watch,
             }
         });
-        if window.is_window_active() {
+        if window.is_window_active() && show(cx) {
             let (bounds, display_id) = tooltip_popup_bounds(&text, window, cx);
             let pill = TooltipPill {
                 text: text.clone(),

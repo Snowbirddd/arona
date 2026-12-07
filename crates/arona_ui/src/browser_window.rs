@@ -12,7 +12,8 @@ use arona_motion::{ColorRgba, ColorSpring, MotionClock, Spring, SpringPreset};
 use chrono::Utc;
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, InteractiveElement, KeyDownEvent, Keystroke,
-    MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Render, Styled, Subscription,
+    MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollHandle, Styled,
+    Subscription,
     Window, div, prelude::*, px,
 };
 #[cfg(windows)]
@@ -107,6 +108,16 @@ pub struct BrowserWindow {
     pub space_switch_seq: u64,
     pub space_switch_dir: i8,
     pub window_minimized: bool,
+    /// Sidebar multi-selection (Ctrl/Shift+click); window-local, never persisted.
+    pub selected_tabs: HashSet<TabId>,
+    /// Last plainly or Ctrl-clicked sidebar row: the Shift+click range start.
+    pub select_anchor: Option<TabId>,
+    /// Scroll state of the sidebar tab list, used to bring the active row into view.
+    pub tabs_scroll: ScrollHandle,
+    /// Active tab the tab list last scrolled to (scroll only when this changes).
+    pub last_scrolled_tab: Option<TabId>,
+    /// Tab row whose own buttons are under the cursor; that row's tooltip stays closed.
+    pub row_actions_hovered: Option<TabId>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -417,13 +428,8 @@ impl BrowserWindow {
                     cx.background_executor().timer(Duration::from_secs(60)).await;
                     let res = ctrl_timer.update(cx, |ctrl, _cx| {
                         let now = Utc::now();
-                        // Hibernate background non-audio tabs inactive for >= 5 minutes to save RAM/CPU.
-                        for tid in ctrl.data.idle_sleep_candidates(now, 5) {
-                            if ctrl.engine.has_view(tid) {
-                                ctrl.suspend_tab_view(tid);
-                            }
-                        }
-                        ctrl.enforce_live_tab_cap();
+                        // Hibernate idle background non-audio tabs to save RAM/CPU.
+                        ctrl.sleep_idle_tabs();
                         if arona_core::filter_lists::auto_refresh_due(now) {
                             ctrl.refresh_filter_lists(None, false, _cx);
                         }
@@ -539,6 +545,11 @@ impl BrowserWindow {
             space_switch_seq: 0,
             space_switch_dir: 1,
             window_minimized: false,
+            selected_tabs: HashSet::new(),
+            select_anchor: None,
+            tabs_scroll: ScrollHandle::new(),
+            last_scrolled_tab: None,
+            row_actions_hovered: None,
             _subscriptions: subscriptions,
         }
     }
@@ -869,6 +880,10 @@ impl BrowserWindow {
     fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if ev.keystroke.key.as_str() == "escape" {
             self.clear_tab_drag(cx);
+            if !self.selected_tabs.is_empty() {
+                self.selected_tabs.clear();
+                cx.notify();
+            }
             self.controller
                 .update(cx, |c, cx| c.handle_shortcut(None, ShortcutKey::Escape, cx));
             cx.stop_propagation();

@@ -43,6 +43,14 @@ pub enum ContextMenuAction {
     DuplicateTab(TabId),
     CloseOtherTabs(TabId),
     CloseTabsBelow(TabId),
+    CloseTabsAbove(TabId),
+    ReopenClosedTab,
+    NewFolderWithTabs(Vec<TabId>),
+    SleepTabs(Vec<TabId>),
+    CloseTabs(Vec<TabId>),
+    SetTabsPinned(Vec<TabId>, bool),
+    MoveTabsToSpace(Vec<TabId>, SpaceId),
+    RenameSpace(SpaceId),
     OpenSpaceTheme(SpaceId),
     DeleteSpace(SpaceId),
     NewSpace,
@@ -168,6 +176,7 @@ pub fn build_space_context_menu(
             "Customize Space Theme & Icon",
             ContextMenuAction::OpenSpaceTheme(space_id),
         ),
+        ContextMenuItem::new("✎", "Rename Space", ContextMenuAction::RenameSpace(space_id)),
         ContextMenuItem::new("+", "New Space", ContextMenuAction::NewSpace).with_separator(),
     ];
     if can_delete {

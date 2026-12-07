@@ -141,6 +141,7 @@ fn is_allowed_store_origin_url(raw: &str) -> bool {
 pub enum SidebarRename {
     Folder(SpaceId, FolderId),
     Tab(TabId),
+    Space(SpaceId),
 }
 
 /// Which right-hand inspector drawer tab is open.

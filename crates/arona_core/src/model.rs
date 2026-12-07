@@ -1312,6 +1312,9 @@ pub struct BrowserData {
     /// Fetch Command Bar search suggestions from the profile's search engine (off by default).
     #[serde(default)]
     pub search_suggestions: bool,
+    /// Efficiency mode: background tabs sleep sooner and fewer stay loaded.
+    #[serde(default)]
+    pub efficiency_mode: bool,
     /// User shortcut rebinds: shortcut id (see `shortcuts::BINDINGS`) -> chord like `Ctrl+Shift+K`.
     #[serde(default)]
     pub shortcut_overrides: HashMap<String, String>,
@@ -1473,6 +1476,7 @@ impl BrowserData {
             live_folders: Vec::new(),
             site_permissions: HashMap::new(),
             search_suggestions: false,
+            efficiency_mode: false,
             shortcut_overrides: HashMap::new(),
             spellcheck_enabled: true,
             spellcheck_languages: default_spellcheck_languages(),
@@ -1650,10 +1654,16 @@ impl BrowserData {
 
     /// Activates `tab_id` in its owning Space (or current Space if it's a shared profile Favorite).
     pub fn activate_tab(&mut self, tab_id: TabId) {
-        if let Some(tab) = self.tabs.get_mut(&tab_id) {
-            tab.last_active_at = Utc::now();
-        } else {
+        if !self.tabs.contains_key(&tab_id) {
             return;
+        }
+        // Stamp the tab being left too, so its idle time starts now and not when it was opened.
+        let leaving = self.active_tab_id();
+        let now = Utc::now();
+        for id in leaving.into_iter().chain([tab_id]) {
+            if let Some(tab) = self.tabs.get_mut(&id) {
+                tab.last_active_at = now;
+            }
         }
 
         // If tab belongs to a specific space's Today or Pinned list, switch to that space.
@@ -2005,6 +2015,20 @@ impl BrowserData {
             .collect()
     }
 
+    /// Today tabs above `tab_id` that "Close Tabs Above" would close (mirror of
+    /// `today_tabs_to_close(_, true)`). A pinned tab sits above every Today tab, so it has none.
+    pub fn today_tabs_above(&self, tab_id: TabId) -> Vec<TabId> {
+        let Some(space) = self.spaces.iter().find(|s| s.today.contains(&tab_id)) else {
+            return Vec::new();
+        };
+        let pos = space.today.iter().position(|&id| id == tab_id).unwrap_or(0);
+        space.today[..pos]
+            .iter()
+            .copied()
+            .filter(|&id| !self.is_persistent(id))
+            .collect()
+    }
+
     /// Deletes a pinned folder while lifting its children into the parent node list.
     pub fn delete_folder(&mut self, space_id: SpaceId, folder_id: FolderId) {
         if let Some(space) = self.spaces.iter_mut().find(|s| s.id == space_id) {
@@ -2225,6 +2249,11 @@ impl BrowserData {
             }
         }
         removed
+    }
+
+    /// `(minutes a background tab may idle before it sleeps, most tabs kept loaded)`.
+    pub fn tab_sleep_limits(&self) -> (i64, usize) {
+        if self.efficiency_mode { (1, 3) } else { (5, 8) }
     }
 
     /// Returns non-visible, non-audio-playing tabs inactive for at least `idle_mins` minutes
@@ -3395,6 +3424,11 @@ mod tests {
         data.pin_tab(c, None);
         assert!(!data.today_tabs_to_close(a, false).contains(&c));
 
+        // Close Tabs Above mirrors Below: nothing above the first row or a pinned tab.
+        assert_eq!(data.today_tabs_above(b), vec![a, dup]);
+        assert!(data.today_tabs_above(a).is_empty());
+        assert!(data.today_tabs_above(c).is_empty());
+
         // Custom title overrides display; blank clears it.
         data.set_tab_custom_title(c, "  Mail  ");
         assert_eq!(data.tabs[&c].display_title(), "Mail");
@@ -4298,5 +4332,19 @@ mod tests {
         );
         assert!(tab.can_engine_go_back());
         assert!(!tab.can_go_forward);
+    }
+
+    #[test]
+    fn efficiency_mode_tightens_limits_and_idle_starts_when_a_tab_is_left() {
+        let mut data = BrowserData::default_workspace();
+        assert_eq!(data.tab_sleep_limits(), (5, 8));
+        data.efficiency_mode = true;
+        assert_eq!(data.tab_sleep_limits(), (1, 3));
+
+        let first = data.open_tab_in_active_space("https://a.example".into(), "A".into(), true);
+        let second = data.open_tab_in_active_space("https://b.example".into(), "B".into(), false);
+        data.tabs.get_mut(&first).unwrap().last_active_at = Utc::now() - Duration::minutes(30);
+        data.activate_tab(second);
+        assert!(!data.idle_sleep_candidates(Utc::now(), 1).contains(&first));
     }
 }

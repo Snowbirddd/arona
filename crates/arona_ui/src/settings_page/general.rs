@@ -143,6 +143,7 @@ fn render_browser_pref_cards(
     };
     let is_default = arona_core::default_browser::is_default_browser();
     let auto_pip_on = win.controller.read(cx).data.auto_pip;
+    let efficiency_on = win.controller.read(cx).data.efficiency_mode;
 
     let lang_btns: Vec<_> = SPELLCHECK_LANGUAGES
         .iter()
@@ -215,6 +216,19 @@ fn render_browser_pref_cards(
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.controller
                             .update(cx, |c, cx| c.set_auto_pip(!auto_pip_on, cx));
+                    })),
+                theme,
+            ))
+            .into_any_element(),
+        section_card(theme)
+            .child(card_title("Performance", theme))
+            .child(setting_row(
+                "Efficiency mode",
+                "Uses less memory and power: background tabs sleep after 1 minute instead of 5, and at most 3 tabs stay loaded instead of 8. A sleeping tab reloads when you open it.",
+                pill_btn("set-efficiency", if efficiency_on { "On" } else { "Off" }, efficiency_on, theme)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.controller
+                            .update(cx, |c, cx| c.set_efficiency_mode(!efficiency_on, cx));
                     })),
                 theme,
             ))
