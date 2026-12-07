@@ -2,6 +2,7 @@
 
 pub use gpui;
 
+pub mod backdrop;
 pub mod browser_window;
 pub mod color_picker;
 pub mod command_bar;

@@ -357,7 +357,17 @@ impl BrowserWindow {
                 min
             });
             this.window_minimized = minimized;
-            if !active {
+            if active && !minimized {
+                sync_webview_bounds(
+                    this,
+                    this.sidebar_width_spring.value(),
+                    this.drawer_width_spring.value(),
+                    this.find_bar_height_spring.value(),
+                    this.top_bar_height_spring.value(),
+                    window,
+                    cx,
+                );
+            } else if !active {
                 this.clear_tab_drag(cx);
             }
         });

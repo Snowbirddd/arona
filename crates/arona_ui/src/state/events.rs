@@ -420,20 +420,24 @@ impl BrowserController {
                     return;
                 }
 
-                let width = px(620.);
-                let height = px(436.);
-                let bounds = if let Some(parent_bounds) = anchor_bounds {
-                    let x = parent_bounds.origin.x + (parent_bounds.size.width - width) * 0.5;
-                    let y = parent_bounds.origin.y + px(76.);
-                    clamp_bounds_to_display(
-                        Bounds {
-                            origin: point(x, y),
-                            size: size(width, height),
-                        },
-                        display_bounds,
-                    )
-                } else {
-                    Bounds::centered(display_id, size(width, height), cx)
+                // The window covers the whole browser client area so the bar centres on the window,
+                // while only the website view (`page_screen_px` / `page_rel_logical`) is blurred.
+                let page = *crate::content_frame::PAGE_AREA.lock();
+                let svg = cx.svg_renderer();
+                let (backdrop, initial_bgr) = match page
+                    .and_then(|p| crate::backdrop::blurred_snapshot_with_state(p.page_screen_px))
+                {
+                    Some((bmp, bgr)) => (
+                        crate::command_bar::decode_backdrop_bmp(bmp, &svg),
+                        Some(bgr),
+                    ),
+                    None => (None, None),
+                };
+                let bounds = match (page, anchor_bounds, display_bounds) {
+                    (Some(p), _, _) => p.window_bounds,
+                    (None, Some(parent_bounds), _) => parent_bounds,
+                    (None, None, Some(display)) => display,
+                    (None, None, None) => Bounds::centered(display_id, size(px(900.), px(640.)), cx),
                 };
 
                 let options = WindowOptions {
@@ -453,8 +457,27 @@ impl BrowserController {
                 let ctrl_for_view = controller_entity.clone();
                 if let Ok(win_handle) = cx.open_window(options, move |window, cx| {
                     crate::popup_frame::strip_popup_window_frame(window);
+                    let excluded = crate::popup_frame::exclude_popup_from_capture(window);
+                    if let Some(p) = page {
+                        crate::popup_frame::place_on_screen(window, p.window_screen_px);
+                    }
+                    let page_rect = page.map(|p| p.page_rel_logical);
+                    let live_area = if excluded {
+                        page.zip(initial_bgr).map(|(p, bgr)| (p.page_screen_px, bgr))
+                    } else {
+                        None
+                    };
                     cx.new(|cx| {
-                        CommandBarWindow::new(ctrl_for_view.clone(), initial_text, mode, window, cx)
+                        CommandBarWindow::new(
+                            ctrl_for_view.clone(),
+                            initial_text,
+                            mode,
+                            backdrop,
+                            page_rect,
+                            live_area,
+                            window,
+                            cx,
+                        )
                     })
                 }) {
                     controller_entity.update(cx, |ctrl, _| {

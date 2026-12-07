@@ -22,8 +22,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, ICON_BIG,
     ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LR_LOADFROMFILE, LR_SHARED, LoadImageW, SM_CXICON,
     SM_CXSMICON, SM_CYICON, SM_CYSMICON, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowPos, WM_SETICON, WS_BORDER,
-    WS_CAPTION, WS_DLGFRAME, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME,
+    SWP_NOZORDER, SendMessageW, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
+    WDA_EXCLUDEFROMCAPTURE, WM_SETICON, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_NOACTIVATE,
+    WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME,
 };
 #[cfg(windows)]
 use windows::core::PCWSTR;
@@ -239,3 +240,46 @@ pub fn apply_app_window_icon(_window: &gpui::Window) {}
 /// Applies a window icon preset by ID (no-op on non-Windows platforms).
 #[cfg(not(windows))]
 pub fn apply_window_icon_preset(_hwnd: Option<arona_engine::ParentWindowHandle>, _icon_id: &str) {}
+
+/// Moves and sizes a popup to `[x, y, width, height]` in physical screen pixels.
+#[cfg(windows)]
+pub fn place_on_screen(window: &gpui::Window, [x, y, w, h]: [i32; 4]) {
+    if let Some(arona_engine::ParentWindowHandle::Win32(raw)) = crate::state::hwnd_from_window(window)
+        && raw != 0
+    {
+        unsafe {
+            let _ = SetWindowPos(
+                HWND(raw as *mut c_void),
+                None,
+                x,
+                y,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+/// Moves and sizes a popup in physical screen pixels (no-op on non-Windows platforms).
+#[cfg(not(windows))]
+pub fn place_on_screen(_window: &gpui::Window, _area: [i32; 4]) {}
+
+/// Excludes `window` from screen captures (`WDA_EXCLUDEFROMCAPTURE`) so live backdrop refreshes see
+/// the moving webpage underneath instead of capturing the popup itself.
+#[cfg(windows)]
+pub fn exclude_popup_from_capture(window: &gpui::Window) -> bool {
+    if let Some(arona_engine::ParentWindowHandle::Win32(raw)) = crate::state::hwnd_from_window(window)
+        && raw != 0
+    {
+        unsafe { SetWindowDisplayAffinity(HWND(raw as *mut c_void), WDA_EXCLUDEFROMCAPTURE).is_ok() }
+    } else {
+        false
+    }
+}
+
+/// Excludes `window` from screen captures (no-op returning `false` on non-Windows platforms).
+#[cfg(not(windows))]
+pub fn exclude_popup_from_capture(_window: &gpui::Window) -> bool {
+    false
+}

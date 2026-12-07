@@ -59,6 +59,97 @@ pub fn left_bezel_pad(sidebar_w: f32) -> f32 {
     }
 }
 
+/// Screen and logical bounds of the browser client area and website viewport.
+#[derive(Debug, Clone, Copy)]
+pub struct PageArea {
+    /// Whole browser client area on screen `[x, y, width, height]` in physical pixels.
+    pub window_screen_px: [i32; 4],
+    /// Whole browser client area in logical GPUI pixels.
+    pub window_bounds: gpui::Bounds<gpui::Pixels>,
+    /// Website viewport on screen `[x, y, width, height]` in physical pixels.
+    pub page_screen_px: [i32; 4],
+    /// Website viewport relative to the browser client origin `[left, top, width, height]` in logical pixels.
+    pub page_rel_logical: [f32; 4],
+}
+
+/// Where the focused browser client area and website view are on screen. Updated on layout sync
+/// and window activation; the Command Bar centres on the whole window while blurring only the page.
+pub static PAGE_AREA: parking_lot::Mutex<Option<PageArea>> = parking_lot::Mutex::new(None);
+
+#[cfg(windows)]
+fn record_page_area(
+    win: &BrowserWindow,
+    sidebar_w: f32,
+    drawer_w: f32,
+    find_h: f32,
+    top_bar_h: f32,
+    window: &Window,
+    cx: &App,
+) {
+    use windows::Win32::Foundation::{HWND, POINT};
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+
+    if !window.is_window_active() && PAGE_AREA.lock().is_some() {
+        return;
+    }
+    let Some(arona_engine::ParentWindowHandle::Win32(raw)) = hwnd_from_window(window) else {
+        return;
+    };
+    let vp = window.viewport_size();
+    let scale = window.scale_factor().max(0.1);
+    let sb = if sidebar_w <= 2.0 { 0.0 } else { sidebar_w };
+    let dr = if drawer_w <= 2.0 { 0.0 } else { drawer_w };
+    let save_h = if win.controller.read(cx).active_pending_password_save().is_some() {
+        SAVE_BAR_HEIGHT
+    } else {
+        0.0
+    };
+    let left = sb + left_bezel_pad(sb);
+    let top = top_bar_h.max(BEZEL_PAD) + find_h + save_h;
+    let right = (f32::from(vp.width) - dr - BEZEL_PAD).max(left);
+    let bottom = (f32::from(vp.height) - BEZEL_PAD).max(top);
+    let mut origin = POINT { x: 0, y: 0 };
+    // SAFETY: plain Win32 call on this window's own handle.
+    if !unsafe { ClientToScreen(HWND(raw as *mut std::ffi::c_void), &mut origin) }.as_bool() {
+        return;
+    }
+    let win_w_px = (f32::from(vp.width) * scale).round() as i32;
+    let win_h_px = (f32::from(vp.height) * scale).round() as i32;
+    let window_screen_px = [origin.x, origin.y, win_w_px, win_h_px];
+    let window_bounds = gpui::Bounds {
+        origin: gpui::point(
+            px(origin.x as f32 / scale),
+            px(origin.y as f32 / scale),
+        ),
+        size: gpui::size(
+            px(win_w_px as f32 / scale),
+            px(win_h_px as f32 / scale),
+        ),
+    };
+    let page_left_px = (left * scale).round() as i32;
+    let page_top_px = (top * scale).round() as i32;
+    let page_w_px = ((right - left) * scale).round() as i32;
+    let page_h_px = ((bottom - top) * scale).round() as i32;
+    let page_screen_px = [
+        origin.x + page_left_px,
+        origin.y + page_top_px,
+        page_w_px,
+        page_h_px,
+    ];
+    let page_rel_logical = [
+        page_left_px as f32 / scale,
+        page_top_px as f32 / scale,
+        page_w_px as f32 / scale,
+        page_h_px as f32 / scale,
+    ];
+    *PAGE_AREA.lock() = Some(PageArea {
+        window_screen_px,
+        window_bounds,
+        page_screen_px,
+        page_rel_logical,
+    });
+}
+
 /// Computes exact physical-pixel WebView2 bounds and applies visibility for all tabs.
 pub fn sync_webview_bounds(
     win: &BrowserWindow,
@@ -69,6 +160,8 @@ pub fn sync_webview_bounds(
     window: &Window,
     cx: &App,
 ) {
+    #[cfg(windows)]
+    record_page_area(win, sidebar_w, drawer_w, find_h, top_bar_h, window, cx);
     let ctrl = win.controller.read(cx);
     // The floated PiP view is positioned by its own window.
     let set_bounds = |tid, rect, visible| {

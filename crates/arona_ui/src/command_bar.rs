@@ -1,5 +1,6 @@
 //! Floating centered Command Bar popup (`Ctrl+T` / `Ctrl+L`).
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use arona_core::CommandKind;
@@ -7,9 +8,10 @@ use arona_core::commands::{CommandItem, query_command_bar};
 use arona_core::search_suggest::{fetch_suggestions, suggest_url};
 use arona_motion::poured_spring_curve;
 use gpui::{
-    Animation, AnimationExt, ClickEvent, Context, Entity, Focusable, InteractiveElement,
-    MouseButton, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window, div, prelude::*, px,
+    Animation, AnimationExt, ClickEvent, Context, Entity, Focusable, Image, ImageFormat,
+    InteractiveElement, MouseButton, ObjectFit, ParentElement, Render, RenderImage, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, SvgRenderer,
+    Window, div, img, prelude::*, px,
 };
 
 use crate::state::BrowserController;
@@ -23,6 +25,14 @@ pub enum CommandBarMode {
     EditCurrentUrl,
 }
 
+/// Decodes a blurred BMP snapshot into a ready-to-paint `RenderImage` so swapping frames never
+/// hits GPUI's 1-frame async asset decode flicker.
+pub(crate) fn decode_backdrop_bmp(bmp: Vec<u8>, svg: &SvgRenderer) -> Option<Arc<RenderImage>> {
+    Image::from_bytes(ImageFormat::Bmp, bmp)
+        .to_image_data(svg.clone())
+        .ok()
+}
+
 /// Floating fuzzy Command Bar window rendered in its own `WindowKind::PopUp` HWND.
 pub struct CommandBarWindow {
     controller: Entity<BrowserController>,
@@ -31,6 +41,8 @@ pub struct CommandBarWindow {
     selected: usize,
     scroll_handle: ScrollHandle,
     mode: CommandBarMode,
+    backdrop: Option<Arc<RenderImage>>,
+    page_rect: Option<[f32; 4]>,
     opened_at: Instant,
     was_active: bool,
     closing: bool,
@@ -44,6 +56,9 @@ impl CommandBarWindow {
         controller: Entity<BrowserController>,
         initial_text: String,
         mode: CommandBarMode,
+        backdrop: Option<Arc<RenderImage>>,
+        page_rect: Option<[f32; 4]>,
+        live_capture_area: Option<([i32; 4], Vec<u8>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -55,19 +70,14 @@ impl CommandBarWindow {
             .unwrap_or_else(|| arona_core::SpaceTheme::presets()[0].clone());
 
         let input = cx.new(|cx| {
-            let mut tf = TextField::new(
-                "Search tabs, URL, or > commands...",
-                false,
-                window,
-                cx,
-            )
-            .with_colors(
-                theme.frame_bg,
-                theme.border,
-                theme.accent,
-                theme.text_primary,
-                theme.text_muted,
-            );
+            let mut tf = TextField::new("Search tabs, URL, or > commands...", false, window, cx)
+                .with_colors(
+                    theme.frame_bg,
+                    theme.border,
+                    theme.accent,
+                    theme.text_primary,
+                    theme.text_muted,
+                );
             if !initial_text.is_empty() {
                 tf.set_text(initial_text.clone(), window, cx);
                 tf.select_all_text(window, cx);
@@ -81,38 +91,36 @@ impl CommandBarWindow {
 
         let initial_results = query_command_bar(&controller.read(cx).data, &initial_text);
 
-        let sub_input = cx.subscribe_in(&input, window, |this, _, ev, window, cx| {
-            match ev {
-                TextFieldEvent::Changed(q) => {
-                    this.results = query_command_bar(&this.controller.read(cx).data, q);
-                    this.selected = 0;
-                    this.scroll_handle.scroll_to_item(0);
-                    this.request_suggestions(q.clone(), cx);
+        let sub_input = cx.subscribe_in(&input, window, |this, _, ev, window, cx| match ev {
+            TextFieldEvent::Changed(q) => {
+                this.results = query_command_bar(&this.controller.read(cx).data, q);
+                this.selected = 0;
+                this.scroll_handle.scroll_to_item(0);
+                this.request_suggestions(q.clone(), cx);
+                cx.notify();
+            }
+            TextFieldEvent::MoveUp => {
+                if !this.results.is_empty() {
+                    this.selected = if this.selected == 0 {
+                        this.results.len() - 1
+                    } else {
+                        this.selected - 1
+                    };
+                    this.scroll_handle.scroll_to_item(this.selected);
                     cx.notify();
                 }
-                TextFieldEvent::MoveUp => {
-                    if !this.results.is_empty() {
-                        this.selected = if this.selected == 0 {
-                            this.results.len() - 1
-                        } else {
-                            this.selected - 1
-                        };
-                        this.scroll_handle.scroll_to_item(this.selected);
-                        cx.notify();
-                    }
-                }
-                TextFieldEvent::MoveDown => {
-                    if !this.results.is_empty() {
-                        this.selected = (this.selected + 1) % this.results.len();
-                        this.scroll_handle.scroll_to_item(this.selected);
-                        cx.notify();
-                    }
-                }
-                TextFieldEvent::Submit(_) => this.run_selected(false, false, window, cx),
-                TextFieldEvent::SubmitSplit(_) => this.run_selected(true, false, window, cx),
-                TextFieldEvent::SubmitPeek(_) => this.run_selected(false, true, window, cx),
-                TextFieldEvent::Cancel => this.close(true, window, cx),
             }
+            TextFieldEvent::MoveDown => {
+                if !this.results.is_empty() {
+                    this.selected = (this.selected + 1) % this.results.len();
+                    this.scroll_handle.scroll_to_item(this.selected);
+                    cx.notify();
+                }
+            }
+            TextFieldEvent::Submit(_) => this.run_selected(false, false, window, cx),
+            TextFieldEvent::SubmitSplit(_) => this.run_selected(true, false, window, cx),
+            TextFieldEvent::SubmitPeek(_) => this.run_selected(false, true, window, cx),
+            TextFieldEvent::Cancel => this.close(true, window, cx),
         });
 
         let sub_active = cx.observe_window_activation(window, |this, window, cx| {
@@ -123,6 +131,74 @@ impl CommandBarWindow {
             }
         });
 
+        if let Some((initial_area, initial_bgr)) = live_capture_area {
+            let win_handle = window.window_handle();
+            let svg = cx.svg_renderer();
+            cx.spawn(async move |this, cx| {
+                let mut prev_bgr = initial_bgr;
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(33))
+                        .await;
+                    let still_open = this
+                        .update(cx, |this, _| !this.closing)
+                        .unwrap_or(false);
+                    if !still_open {
+                        break;
+                    }
+                    let cur_page = *crate::content_frame::PAGE_AREA.lock();
+                    let area = cur_page
+                        .map(|p| p.page_screen_px)
+                        .unwrap_or(initial_area);
+                    let latest_rect = cur_page.map(|p| p.page_rel_logical);
+                    let svg_clone = svg.clone();
+                    let (next_img, updated_bgr) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let next = match crate::backdrop::blurred_frame_if_changed(
+                                area,
+                                &mut prev_bgr,
+                            ) {
+                                Some(Some(bmp)) => decode_backdrop_bmp(bmp, &svg_clone),
+                                _ => None,
+                            };
+                            (next, prev_bgr)
+                        })
+                        .await;
+                    prev_bgr = updated_bgr;
+                    let Some(render_img) = next_img else {
+                        continue;
+                    };
+                    let keep_going = cx
+                        .update(|cx| {
+                            win_handle
+                                .update(cx, |_, window, cx| {
+                                    this.update(cx, |this, cx| {
+                                        if this.closing {
+                                            cx.drop_image(render_img, Some(window));
+                                            return false;
+                                        }
+                                        if let Some(r) = latest_rect {
+                                            this.page_rect = Some(r);
+                                        }
+                                        if let Some(old) = this.backdrop.replace(render_img) {
+                                            cx.drop_image(old, Some(window));
+                                        }
+                                        cx.notify();
+                                        true
+                                    })
+                                    .unwrap_or(false)
+                                })
+                                .unwrap_or(false)
+                        });
+                    if !keep_going {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+
         Self {
             controller,
             input,
@@ -130,6 +206,8 @@ impl CommandBarWindow {
             selected: 0,
             scroll_handle: ScrollHandle::new(),
             mode,
+            backdrop,
+            page_rect,
             opened_at: Instant::now(),
             was_active: window.is_window_active(),
             closing: false,
@@ -148,8 +226,13 @@ impl CommandBarWindow {
             return;
         }
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(150)).await;
-            if this.update(cx, |this, _| this.suggest_seq != seq).unwrap_or(true) {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            if this
+                .update(cx, |this, _| this.suggest_seq != seq)
+                .unwrap_or(true)
+            {
                 return;
             }
             let (tx, rx) = flume::bounded(1);
@@ -187,8 +270,11 @@ impl CommandBarWindow {
         cx: &mut Context<Self>,
     ) {
         let in_place = self.mode == CommandBarMode::EditCurrentUrl && !split && !peek;
-        let opens_popup =
-            peek || matches!(kind, CommandKind::Action(arona_core::BrowserAction::OpenMiniWindow));
+        let opens_popup = peek
+            || matches!(
+                kind,
+                CommandKind::Action(arona_core::BrowserAction::OpenMiniWindow)
+            );
         self.controller.update(cx, |ctrl, cx| match &kind {
             CommandKind::NavigateUrl(url) | CommandKind::SearchWeb(url) if in_place => {
                 ctrl.navigate_active_tab(url.clone(), cx);
@@ -198,7 +284,13 @@ impl CommandBarWindow {
         self.close(!opens_popup, window, cx);
     }
 
-    fn run_selected(&mut self, split: bool, peek: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_selected(
+        &mut self,
+        split: bool,
+        peek: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(item) = self.results.get(self.selected).cloned() {
             self.dispatch_kind(item.kind, split, peek, window, cx);
         } else {
@@ -211,6 +303,9 @@ impl CommandBarWindow {
             return;
         }
         self.closing = true;
+        if let Some(old) = self.backdrop.take() {
+            cx.drop_image(old, Some(window));
+        }
         let my_handle = window.window_handle();
         let main_h = self.controller.update(cx, |ctrl, _| {
             if ctrl.command_bar_window == Some(my_handle) {
@@ -326,71 +421,120 @@ impl Render for CommandBarWindow {
             })
             .collect();
 
+        // The window covers the whole browser client area so the bar sits in the exact middle of
+        // the window, while `backdrop` + the dim fade cover only `page_rect` (the website view),
+        // leaving the sidebar and top bar crisp. Clicking anywhere outside the bar closes it.
+        let page_layer = match self.page_rect {
+            Some([x, y, w, h]) => div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)),
+            None => div().absolute().top_0().left_0().size_full(),
+        };
+
         div()
             .size_full()
-            .p(px(12.))
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.close(true, window, cx)),
             )
             .child(
-                orbit_floating_glass(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .size_full()
-                        .rounded(px(14.))
-                        .p(px(14.))
-                        .gap(px(10.)),
-                    theme.sidebar_bg,
-                )
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(self.input.clone())
-                .child(
-                    div()
-                        .id("cmd-list")
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .gap(px(4.))
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll_handle)
-                        .when(rows.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .py(px(18.))
-                                    .text_xs()
-                                    .text_color(hex_rgba(theme.text_muted, 0.85))
-                                    .child("No matching tabs or commands"),
-                            )
-                        })
-                        .children(rows),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .pt(px(10.))
-                        .px(px(4.))
-                        .border_t_1()
-                        .border_color(hex_rgba(theme.border, 0.5))
-                        .text_xs()
-                        .text_color(hex_rgba(theme.text_muted, 0.85))
-                        .child("↵ Open  ·  ⇧↵ Split  ·  ⌥↵ Peek")
-                        .child("Esc"),
-                )
-                .with_animation(
-                    "cmd-bar-enter",
-                    Animation::new(Duration::from_millis(260)).with_easing(poured_spring_curve),
-                    |el, delta| {
-                        let lift = (1.0 - delta) * -10.0;
-                        el.mt(px(lift)).opacity(delta.clamp(0.0, 1.0))
-                    },
-                ),
+                page_layer
+                    .overflow_hidden()
+                    .when(self.backdrop.is_some(), |d| d.bg(hex_rgba(0x0B0C10, 1.0)))
+                    .when_some(self.backdrop.clone(), |d, image| {
+                        d.child(
+                            img(image)
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full()
+                                .object_fit(ObjectFit::Fill),
+                        )
+                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .with_animation(
+                                "cmd-bar-dim",
+                                Animation::new(Duration::from_millis(180)),
+                                |el, delta| {
+                                    el.bg(hex_rgba(0x05060A, 0.35 * delta.clamp(0.0, 1.0)))
+                                },
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(644.))
+                    .h(px(460.))
+                    .max_w_full()
+                    .max_h_full()
+                    .p(px(12.))
+                    .child(
+                        orbit_floating_glass(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .size_full()
+                                .rounded(px(14.))
+                                .p(px(14.))
+                                .gap(px(10.)),
+                            theme.sidebar_bg,
+                        )
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(self.input.clone())
+                        .child(
+                            div()
+                                .id("cmd-list")
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .gap(px(4.))
+                                .overflow_y_scroll()
+                                .track_scroll(&self.scroll_handle)
+                                .when(rows.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .py(px(18.))
+                                            .text_xs()
+                                            .text_color(hex_rgba(theme.text_muted, 0.85))
+                                            .child("No matching tabs or commands"),
+                                    )
+                                })
+                                .children(rows),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .pt(px(10.))
+                                .px(px(4.))
+                                .border_t_1()
+                                .border_color(hex_rgba(theme.border, 0.5))
+                                .text_xs()
+                                .text_color(hex_rgba(theme.text_muted, 0.85))
+                                .child("↵ Open  ·  ⇧↵ Split  ·  ⌥↵ Peek")
+                                .child("Esc"),
+                        )
+                        .with_animation(
+                            "cmd-bar-enter",
+                            Animation::new(Duration::from_millis(260))
+                                .with_easing(poured_spring_curve),
+                            |el, delta| {
+                                let lift = (1.0 - delta) * -10.0;
+                                el.mt(px(lift)).opacity(delta.clamp(0.0, 1.0))
+                            },
+                        ),
+                    ),
             )
     }
 }
