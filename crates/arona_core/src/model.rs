@@ -1331,6 +1331,9 @@ pub struct BrowserData {
     /// Native built-in Control Panel for YouTube.
     #[serde(default)]
     pub youtube_control_panel: crate::site_controls::YouTubeControlPanelSettings,
+    /// Native built-in Control Panel for Reddit.
+    #[serde(default)]
+    pub reddit_control_panel: crate::site_controls::RedditControlPanelSettings,
     /// First-time setup done. Defaults to `true` for state files written before setup existed,
     /// so only brand-new workspaces see it.
     #[serde(default = "default_true")]
@@ -1477,6 +1480,7 @@ impl BrowserData {
             adblock_extra: crate::site_controls::AdblockExtraSettings::default(),
             x_control_panel: crate::site_controls::XControlPanelSettings::default(),
             youtube_control_panel: crate::site_controls::YouTubeControlPanelSettings::default(),
+            reddit_control_panel: crate::site_controls::RedditControlPanelSettings::default(),
             setup_completed: false,
             retard_mode: false,
             app_icon: "default".to_owned(),
@@ -1515,6 +1519,12 @@ impl BrowserData {
             host,
         ) {
             parts.push(yt_js);
+        }
+        if let Some(reddit_js) = crate::site_controls::compile_reddit_control_panel_js(
+            &self.reddit_control_panel,
+            host,
+        ) {
+            parts.push(reddit_js);
         }
         if parts.is_empty() {
             None

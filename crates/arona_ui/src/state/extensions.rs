@@ -919,6 +919,17 @@ impl BrowserController {
         cx.notify();
     }
 
+    pub fn update_reddit_control_panel(
+        &mut self,
+        f: impl FnOnce(&mut arona_core::site_controls::RedditControlPanelSettings),
+        cx: &mut Context<Self>,
+    ) {
+        f(&mut self.data.reddit_control_panel);
+        self.apply_site_controls_to_open_tabs();
+        self.mark_dirty(cx);
+        cx.notify();
+    }
+
     pub fn update_youtube_control_panel(
         &mut self,
         f: impl FnOnce(&mut arona_core::site_controls::YouTubeControlPanelSettings),

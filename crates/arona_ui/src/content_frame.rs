@@ -14,6 +14,8 @@ use gpui::{
     Window, WindowControlArea, div, img, prelude::*, px, svg,
 };
 
+const SHIELD_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>"##;
+const SHIELD_OFF_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m2 2 20 20"/></svg>"##;
 const LOCK_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12"><rect x="2.25" y="5.25" width="7.5" height="5.25" rx="1.25" fill="none" stroke="#000" stroke-width="1.3"/><path fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" d="M3.75 5.25V3.75a2.25 2.25 0 0 1 4.5 0v1.5"/></svg>"##;
 
 use crate::browser_window::BrowserWindow;
@@ -439,6 +441,60 @@ pub fn render_top_bar(
             .as_ref()
             .is_some_and(|t| !is_internal_page_url(&t.url));
 
+    // Ad blocker shield on web pages: (paused for this site, requests blocked on this tab).
+    let shield = active_tab.as_ref().filter(|_| active_is_web).and_then(|t| {
+        let ctrl = win.controller.read(cx);
+        let host = arona_core::url_util::extract_host(&t.url)?;
+        let paused = !ctrl.data.active_profile().adblock_enabled
+            || ctrl.is_adblock_disabled_for_host(&host);
+        Some((paused, ctrl.blocked_count_for_tab(t.id)))
+    });
+    let shield_btn = |id: &'static str, paused: bool, blocked: usize, cx: &mut Context<BrowserWindow>| {
+        let color = if paused {
+            hex_rgba(theme.text_muted, 0.75)
+        } else {
+            hex_rgba(theme.accent, 1.0)
+        };
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(3.))
+            .h(px(24.))
+            .px_1p5()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .text_size(px(11.))
+            .text_color(color)
+            .tooltip(tip(if paused {
+                "Ad blocker is off here · click to change"
+            } else {
+                "Ad blocker is on · click for details"
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let pos = ev.position;
+                    this.controller
+                        .update(cx, |c, cx| c.open_site_info_popover(pos, cx));
+                }),
+            )
+            .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
+            .child(
+                svg()
+                    .data(if paused { SHIELD_OFF_SVG } else { SHIELD_SVG })
+                    .size(px(13.))
+                    .text_color(color),
+            )
+            .when(!paused && blocked > 0, |d| {
+                let text = if blocked > 999 { "999+".to_owned() } else { blocked.to_string() };
+                d.child(SharedString::from(text))
+            })
+    };
+
     let top_bar_opacity = (top_bar_h / TOP_CHROME_HEIGHT).clamp(0.0, 1.0);
 
     let zoom_alpha = win.zoom_badge_spring.value().clamp(0.0, 1.0);
@@ -609,6 +665,9 @@ pub fn render_top_bar(
                         }
                         btn
                     })
+                    .when_some(shield, |d, (paused, blocked)| {
+                        d.child(shield_btn("top-shield-col", paused, blocked, cx))
+                    })
                     .child(
                         div()
                             .id("top-url-pill")
@@ -714,6 +773,12 @@ pub fn render_top_bar(
                             btn = btn.child(site_icon);
                         }
                         btn
+                    })
+                    .when_some(shield, |d, (paused, blocked)| {
+                        d.child(
+                            shield_btn("top-shield", paused, blocked, cx)
+                                .when(!window.is_maximized(), |d| d.mt(px(4.))),
+                        )
                     })
                     .child(
                         div()

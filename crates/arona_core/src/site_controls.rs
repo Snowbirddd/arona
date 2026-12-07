@@ -154,6 +154,9 @@ pub struct YouTubeControlPanelSettings {
     pub theater_mode_default: bool,
     #[serde(default = "default_true")]
     pub hide_ai_summaries: bool,
+    // Appearance
+    #[serde(default)]
+    pub oled_mode: bool,
 }
 
 impl Default for YouTubeControlPanelSettings {
@@ -172,6 +175,53 @@ impl Default for YouTubeControlPanelSettings {
             hide_end_cards: true,
             theater_mode_default: false,
             hide_ai_summaries: true,
+            oled_mode: false,
+        }
+    }
+}
+
+/// Built-in Control Panel for Reddit settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RedditControlPanelSettings {
+    pub enabled: bool,
+    // Feed
+    pub hide_ads: bool,
+    pub hide_recommendations: bool,
+    pub hide_trending: bool,
+    pub hide_ai_answers: bool,
+    // Layout
+    pub hide_right_sidebar: bool,
+    pub hide_left_sidebar: bool,
+    pub wide_feed: bool,
+    pub hide_chat: bool,
+    pub hide_promos: bool,
+    // Browsing
+    pub dismiss_app_popups: bool,
+    pub disable_autoplay: bool,
+    pub hide_counts: bool,
+    pub clean_links: bool,
+    pub use_old_reddit: bool,
+}
+
+impl Default for RedditControlPanelSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            hide_ads: true,
+            hide_recommendations: true,
+            hide_trending: true,
+            hide_ai_answers: true,
+            hide_right_sidebar: false,
+            hide_left_sidebar: false,
+            wide_feed: false,
+            hide_chat: false,
+            hide_promos: true,
+            dismiss_app_popups: true,
+            disable_autoplay: true,
+            hide_counts: false,
+            clean_links: true,
+            use_old_reddit: false,
         }
     }
 }
@@ -187,6 +237,11 @@ pub fn is_x_host(host: &str) -> bool {
 pub fn is_youtube_host(host: &str) -> bool {
     let h = host.trim().to_ascii_lowercase();
     h == "youtube.com" || h.ends_with(".youtube.com") || h == "youtu.be"
+}
+
+pub fn is_reddit_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    h == "reddit.com" || h.ends_with(".reddit.com")
 }
 
 fn compile_style_upsert_js(style_id: &str, css: &str) -> String {
@@ -407,7 +462,8 @@ pub fn compile_youtube_control_panel_js(
     }
     if !cfg.enabled {
         return Some(format!(
-            "{}\n(() => {{ window.__aronaCpYtCfg = null; }})();",
+            "{}\n(() => {{ window.__aronaCpYtCfg = null; \
+             if (window.__aronaYtForcedDark) {{ window.__aronaYtForcedDark = false; document.documentElement.removeAttribute('dark'); }} }})();",
             compile_style_upsert_js("__arona_cp_yt", "")
         ));
     }
@@ -467,6 +523,26 @@ pub fn compile_youtube_control_panel_js(
         );
     }
 
+    if cfg.oled_mode {
+        // Pure black surfaces. Scoped to `html[dark]`, which the runtime below switches on.
+        css.push_str(
+            "html[dark], html[dark] [dark] { --yt-spec-base-background: #000 !important; \
+             --yt-spec-raised-background: #000 !important; --yt-spec-menu-background: #0a0a0a !important; \
+             --yt-spec-general-background-a: #000 !important; --yt-spec-general-background-b: #000 !important; \
+             --yt-spec-general-background-c: #000 !important; --yt-spec-brand-background-solid: #000 !important; \
+             --yt-spec-brand-background-primary: #000 !important; --yt-spec-brand-background-secondary: #000 !important; }\n",
+        );
+        css.push_str(
+            "html[dark], html[dark] body, html[dark] ytd-app, html[dark] #page-manager, \
+             html[dark] #masthead-container #background, html[dark] ytd-masthead, html[dark] #guide-content, \
+             html[dark] ytd-mini-guide-renderer, html[dark] ytd-mini-guide-entry-renderer, \
+             html[dark] ytd-feed-filter-chip-bar-renderer, html[dark] #chips-wrapper \
+             { background-color: #000 !important; }\n",
+        );
+        // The glow behind the player ("ambient mode") would light the black back up.
+        css.push_str("html[dark] #cinematics, html[dark] #cinematics-container { display: none !important; }\n");
+    }
+
     let style_js = compile_style_upsert_js("__arona_cp_yt", &css);
     let cfg_json = serde_json::to_string(cfg).unwrap_or_else(|_| "{}".into());
     let runtime = format!(
@@ -477,6 +553,14 @@ pub fn compile_youtube_control_panel_js(
       const c = window.__aronaCpYtCfg;
       if (!c) return;
       try {{
+        const page = document.documentElement;
+        if (c.oled_mode && !page.hasAttribute('dark')) {{
+          window.__aronaYtForcedDark = true;
+          page.setAttribute('dark', '');
+        }} else if (!c.oled_mode && window.__aronaYtForcedDark) {{
+          window.__aronaYtForcedDark = false;
+          page.removeAttribute('dark');
+        }}
         if (c.disable_autoplay) {{
           const btn = document.querySelector('.ytp-autonav-toggle-button[aria-checked="true"]');
           if (btn) btn.click();
@@ -500,6 +584,174 @@ pub fn compile_youtube_control_panel_js(
 }})();"#
     );
     Some(format!("{style_js}\n{runtime}"))
+}
+
+/// Page script of the Reddit panel. It reads `window.__aronaCpRdCfg` (null when the panel is off),
+/// so running it again after a settings change applies the new values to the open page.
+const REDDIT_RUNTIME: &str = r#"(() => {
+  try {
+    const c = window.__aronaCpRdCfg || {};
+    const host = location.hostname;
+    if (c.use_old_reddit && (host === 'reddit.com' || host === 'www.reddit.com')
+        && !/^\/(media|gallery|poll|answers|settings|chat)\b/.test(location.pathname)) {
+      location.replace('https://old.reddit.com' + location.pathname + location.search + location.hash);
+      return;
+    }
+    window.__aronaCpRdApply = () => {
+      const c = window.__aronaCpRdCfg || {};
+      try {
+        // Vote and comment counts live in shadow roots, which page CSS cannot reach.
+        if (!window.__aronaCpRdSheet) {
+          window.__aronaCpRdSheet = new CSSStyleSheet();
+          window.__aronaCpRdSheet.replaceSync('faceplate-number { visibility: hidden !important; }');
+        }
+        const sheet = window.__aronaCpRdSheet;
+        document.querySelectorAll('shreddit-post, shreddit-comment-action-row').forEach((el) => {
+          const root = el.shadowRoot;
+          if (!root) return;
+          const has = root.adoptedStyleSheets.includes(sheet);
+          if (c.hide_counts && !has) root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+          if (!c.hide_counts && has) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((s) => s !== sheet);
+        });
+        if (c.disable_autoplay) {
+          const videos = Array.from(document.querySelectorAll('video'));
+          document.querySelectorAll('shreddit-player, shreddit-player-2').forEach((p) => {
+            p.removeAttribute('autoplay');
+            const v = p.shadowRoot && p.shadowRoot.querySelector('video');
+            if (v) videos.push(v);
+          });
+          videos.forEach((v) => {
+            if (v.dataset.aronaNoAuto) return;
+            v.dataset.aronaNoAuto = '1';
+            v.autoplay = false;
+            const stop = () => {
+              const now = window.__aronaCpRdCfg;
+              if (now && now.disable_autoplay && !navigator.userActivation.isActive) v.pause();
+            };
+            v.addEventListener('play', stop);
+            if (!v.paused) stop();
+          });
+        }
+      } catch (_) {}
+    };
+    if (!window.__aronaCpRdInit && window.__aronaCpRdCfg) {
+      window.__aronaCpRdInit = true;
+      let queued = false;
+      new MutationObserver(() => {
+        if (queued) return;
+        queued = true;
+        setTimeout(() => { queued = false; window.__aronaCpRdApply(); }, 200);
+      }).observe(document.documentElement, { childList: true, subtree: true });
+      // Reddit's "Copy link" writes to the clipboard directly, so clean the text there.
+      const clip = navigator.clipboard;
+      if (clip && clip.writeText) {
+        const write = clip.writeText.bind(clip);
+        clip.writeText = (text) => {
+          const now = window.__aronaCpRdCfg;
+          if (now && now.clean_links) {
+            try {
+              const u = new URL(text);
+              if (/(^|\.)reddit\.com$/i.test(u.hostname)) {
+                ['share_id', 'utm_source', 'utm_medium', 'utm_name', 'utm_term', 'utm_content', 'utm_campaign', 'rdt']
+                  .forEach((k) => u.searchParams.delete(k));
+                text = u.toString();
+              }
+            } catch (_) {}
+          }
+          return write(text);
+        };
+      }
+    }
+    window.__aronaCpRdApply();
+  } catch (_) {}
+})();"#;
+
+/// Compiles the native Control Panel for Reddit CSS + DOM helpers (returns `None` on other hosts).
+pub fn compile_reddit_control_panel_js(
+    cfg: &RedditControlPanelSettings,
+    host: &str,
+) -> Option<String> {
+    if !is_reddit_host(host) {
+        return None;
+    }
+    if !cfg.enabled {
+        return Some(format!(
+            "{}\n(() => {{ window.__aronaCpRdCfg = null; window.__aronaCpRdApply && window.__aronaCpRdApply(); }})();",
+            compile_style_upsert_js("__arona_cp_reddit", "")
+        ));
+    }
+
+    // One rule per switch: a selector Chromium rejects only drops its own rule.
+    // The `.thing`, `.side` and `.midcol` selectors are for old.reddit.com.
+    let rules: [(bool, &str); 10] = [
+        (
+            cfg.hide_ads,
+            "shreddit-ad-post, shreddit-comments-page-ad, shreddit-comment-tree-ad, shreddit-sidebar-ad, \
+             article:has(shreddit-ad-post), .thing.promoted, .promotedlink { display: none !important; }",
+        ),
+        (
+            cfg.hide_recommendations,
+            "in-feed-community-recommendations, shreddit-feed article:has(shreddit-post[recommendation-source]), \
+             aside[aria-label*='recommended' i] { display: none !important; }",
+        ),
+        (
+            cfg.hide_trending,
+            "faceplate-tracker[source='popular_carousel'], [data-testid='trending-searches'], \
+             .trending-subreddits { display: none !important; }",
+        ),
+        (
+            cfg.hide_ai_answers,
+            "a[href^='/answers'], a[href*='reddit.com/answers'], reddit-answers-entrypoint \
+             { display: none !important; }",
+        ),
+        (
+            cfg.hide_right_sidebar,
+            "#right-sidebar-container, body > .side { display: none !important; }",
+        ),
+        (
+            cfg.hide_left_sidebar,
+            "reddit-sidebar-nav, #left-sidebar-container, #flex-left-nav-container { display: none !important; }",
+        ),
+        (
+            cfg.wide_feed,
+            "#subgrid-container, main#main-content { width: 100% !important; max-width: none !important; } \
+             .main-container { grid-template-columns: minmax(0, 1fr) auto !important; }",
+        ),
+        (
+            cfg.hide_chat,
+            "reddit-chat-header-button, #header-action-item-chat-button, a[href*='chat.reddit.com'], rs-app \
+             { display: none !important; }",
+        ),
+        (
+            cfg.hide_promos,
+            "a[href^='/premium'], a[href^='/games'], a[href^='/achievements'], achievements-entrypoint, \
+             games-section-badge-controller, .premium-banner-outer { display: none !important; }",
+        ),
+        (
+            cfg.dismiss_app_popups,
+            "shreddit-async-loader[bundlename='app_selector'], xpromo-app-selector, .XPromoPopup \
+             { display: none !important; }",
+        ),
+    ];
+    let mut css = String::new();
+    for (on, rule) in rules {
+        if on {
+            css.push_str(rule);
+            css.push('\n');
+        }
+    }
+    if cfg.hide_counts {
+        css.push_str(
+            "shreddit-post faceplate-number, shreddit-comment faceplate-number, .midcol .score, \
+             .tagline .score { visibility: hidden !important; }\n",
+        );
+    }
+
+    let style_js = compile_style_upsert_js("__arona_cp_reddit", &css);
+    let cfg_json = serde_json::to_string(cfg).unwrap_or_else(|_| "{}".into());
+    Some(format!(
+        "{style_js}\nwindow.__aronaCpRdCfg = {cfg_json};\n{REDDIT_RUNTIME}"
+    ))
 }
 
 #[cfg(test)]
@@ -538,6 +790,32 @@ mod tests {
         let yt_js = compile_youtube_control_panel_js(&yt, "www.youtube.com").unwrap();
         assert!(yt_js.contains("ytd-reel-shelf-renderer"));
         assert!(yt_js.contains("ytp-autonav-toggle-button"));
+        assert!(!yt_js.contains("--yt-spec-base-background"));
+        yt.oled_mode = true;
+        let oled = compile_youtube_control_panel_js(&yt, "www.youtube.com").unwrap();
+        assert!(oled.contains("--yt-spec-base-background: #000"));
+    }
+
+    #[test]
+    fn reddit_panel_only_runs_on_reddit() {
+        for host in ["reddit.com", "www.reddit.com", "old.reddit.com"] {
+            assert!(is_reddit_host(host), "{host}");
+        }
+        for host in ["notreddit.com", "reddit.com.evil.com", "example.com"] {
+            assert!(!is_reddit_host(host), "{host}");
+        }
+        let mut cfg = RedditControlPanelSettings::default();
+        assert!(compile_reddit_control_panel_js(&cfg, "example.com").is_none());
+        let off = compile_reddit_control_panel_js(&cfg, "www.reddit.com").unwrap();
+        assert!(off.contains("__aronaCpRdCfg = null"));
+        assert!(!off.contains("shreddit-ad-post"));
+        cfg.enabled = true;
+        let on = compile_reddit_control_panel_js(&cfg, "www.reddit.com").unwrap();
+        assert!(on.contains("shreddit-ad-post"));
+        assert!(!on.contains("#right-sidebar-container"));
+        cfg.hide_right_sidebar = true;
+        let on = compile_reddit_control_panel_js(&cfg, "old.reddit.com").unwrap();
+        assert!(on.contains("#right-sidebar-container"));
     }
 
     #[test]

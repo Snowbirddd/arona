@@ -600,6 +600,7 @@ pub fn render_settings_page(
             SettingsSection::Extensions,
             SettingsSection::ControlPanelYouTube,
             SettingsSection::ControlPanelX,
+            SettingsSection::ControlPanelReddit,
         ],
         cx,
     );
@@ -679,6 +680,9 @@ pub fn render_settings_page(
         }
         SettingsSection::ControlPanelX => {
             control_panels::render_x_control_panel_section(win, &theme, cx).into_any_element()
+        }
+        SettingsSection::ControlPanelReddit => {
+            control_panels::render_reddit_control_panel_section(win, &theme, cx).into_any_element()
         }
         SettingsSection::Sync => privacy::render_sync_section(win, &theme, cx),
         SettingsSection::Import => privacy::render_import_section(win, &theme, cx),
