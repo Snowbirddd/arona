@@ -474,7 +474,7 @@ pub fn open_tab_switcher(
     initial_index: usize,
     host_bounds: Bounds<Pixels>,
     cx: &mut App,
-) -> Option<WindowHandle<TabSwitcherWindow>> {
+) -> gpui::Task<gpui::Result<WindowHandle<TabSwitcherWindow>>> {
     let rows = items.len().max(1) as f32;
     let win_h = (HEADER_HEIGHT + rows * ROW_STRIDE + FOOTER_HEIGHT + OUTER_PAD * 2.0).min(MAX_HEIGHT);
     let width = px(SWITCHER_WIDTH);
@@ -515,7 +515,6 @@ pub fn open_tab_switcher(
         crate::popup_frame::strip_popup_window_frame(window);
         cx.new(|cx| TabSwitcherWindow::new(controller, items, initial_index, window, cx))
     })
-    .ok()
 }
 
 fn clamp_bounds_to_display(mut bounds: Bounds<Pixels>, display: Option<Bounds<Pixels>>) -> Bounds<Pixels> {

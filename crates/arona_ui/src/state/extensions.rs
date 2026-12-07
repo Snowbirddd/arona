@@ -81,7 +81,7 @@ impl BrowserController {
                 };
 
                 let ctrl_for_view = controller_entity.clone();
-                if let Ok(win_handle) = cx.open_window(options, move |window, cx| {
+                let task = cx.open_window(options, move |window, cx| {
                     crate::popup_frame::strip_popup_window_frame(window);
                     cx.new(|cx| {
                         crate::extension_cluster::ExtensionClusterWindow::new(
@@ -91,11 +91,19 @@ impl BrowserController {
                             cx,
                         )
                     })
-                }) {
+                });
+                crate::popup_frame::when_open(task, cx, move |handle, cx| {
+                    let Some(win_handle) = handle else {
+                        return;
+                    };
+                    if controller_entity.read(cx).extension_cluster_seq != seq {
+                        let _ = win_handle.update(cx, |_, window, _| window.remove_window());
+                        return;
+                    }
                     controller_entity.update(cx, |ctrl, _| {
                         ctrl.extension_cluster_window = Some(win_handle.into());
                     });
-                }
+                });
             });
         })
         .detach();
@@ -292,15 +300,21 @@ impl BrowserController {
                 let Some(ctrl_entity) = this.upgrade() else {
                     return;
                 };
-                let handle = crate::site_info_popover::open_site_info_popover(
+                let task = crate::site_info_popover::open_site_info_popover(
                     ctrl_entity.clone(),
                     tab_id,
                     url,
                     anchor,
                     cx,
                 );
-                ctrl_entity.update(cx, |ctrl, _| {
-                    ctrl.site_info_window = handle;
+                crate::popup_frame::when_open(task, cx, move |handle, cx| {
+                    let previous = ctrl_entity.update(cx, |ctrl, _| {
+                        std::mem::replace(&mut ctrl.site_info_window, handle)
+                    });
+                    // A second click while the first was still opening: keep only the newest.
+                    if let Some(previous) = previous {
+                        let _ = previous.update(cx, |_, window, _| window.remove_window());
+                    }
                 });
             });
         })

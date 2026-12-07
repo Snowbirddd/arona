@@ -83,7 +83,7 @@ pub fn open_site_info_popover(
     url: String,
     anchor_origin: Point<Pixels>,
     cx: &mut App,
-) -> Option<WindowHandle<SiteInfoWindow>> {
+) -> gpui::Task<gpui::Result<WindowHandle<SiteInfoWindow>>> {
     let (display_id, anchor_bounds, display_bounds) = {
         let ctrl = controller.read(cx);
         (
@@ -127,7 +127,6 @@ pub fn open_site_info_popover(
         crate::popup_frame::strip_popup_window_frame(window);
         cx.new(|cx| SiteInfoWindow::new(controller, tab_id, url, window, cx))
     })
-    .ok()
 }
 
 /// Floating Site Info, Adblock Shield, Zoom, and Per-Origin Permissions popup window.

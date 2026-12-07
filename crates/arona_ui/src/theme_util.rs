@@ -279,9 +279,9 @@ fn open_tooltip_popup(
     cx: &mut App,
 ) {
     // Hover already ended before the deferred open ran: open nothing.
-    let Some(view) = view.upgrade() else {
+    if view.upgrade().is_none() {
         return;
-    };
+    }
     if let Some(old) = OPEN_TOOLTIP_POPUP.take() {
         let _ = old.update(cx, |_, window, _| window.remove_window());
     }
@@ -298,16 +298,27 @@ fn open_tooltip_popup(
         window_background: WindowBackgroundAppearance::Transparent,
         ..Default::default()
     };
-    let Ok(handle) = cx.open_window(options, move |window, cx| {
+    let task = cx.open_window(options, move |window, cx| {
         crate::popup_frame::strip_popup_window_frame(window);
         crate::popup_frame::make_popup_passive(window);
         cx.new(|_| pill)
-    }) else {
-        return;
-    };
-    let handle: AnyWindowHandle = handle.into();
-    OPEN_TOOLTIP_POPUP.set(Some(handle));
-    view.update(cx, |v, _| v.popup = Some(handle));
+    });
+    crate::popup_frame::when_open(task, cx, move |handle, cx| {
+        let Some(handle) = handle else {
+            return;
+        };
+        let handle: AnyWindowHandle = handle.into();
+        // Hover ended while the window was opening: close it again.
+        let Some(view) = view.upgrade() else {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            return;
+        };
+        if let Some(old) = OPEN_TOOLTIP_POPUP.take() {
+            let _ = old.update(cx, |_, window, _| window.remove_window());
+        }
+        OPEN_TOOLTIP_POPUP.set(Some(handle));
+        view.update(cx, |v, _| v.popup = Some(handle));
+    });
 }
 
 /// Builds a GPUI hover tooltip view factory styled with the active theme.

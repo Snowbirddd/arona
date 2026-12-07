@@ -872,11 +872,12 @@ impl BrowserController {
                     ..Default::default()
                 };
 
-                let _ = cx.open_window(options, move |window, cx| {
+                cx.open_window(options, move |window, cx| {
                     cx.new(|cx| {
                         crate::browser_window::BrowserWindow::new(ctrl.clone(), window, cx)
                     })
-                });
+                })
+                .detach();
             });
         })
         .detach();
@@ -1161,26 +1162,28 @@ impl BrowserController {
                 let Some(ctrl_entity) = this.upgrade() else {
                     return;
                 };
-                let handle = crate::tab_switcher::open_tab_switcher(
+                let task = crate::tab_switcher::open_tab_switcher(
                     ctrl_entity.clone(),
                     items,
                     initial_index,
                     host_bounds,
                     cx,
                 );
-                let extra = ctrl_entity.update(cx, |ctrl, _| {
-                    ctrl.tab_switcher_opening = false;
-                    ctrl.tab_switcher_window = handle;
-                    std::mem::take(&mut ctrl.tab_switcher_pending_delta)
-                });
-                if extra != 0
-                    && let Some(h) = handle
-                {
-                    let _ = h.update(cx, |win, window, cx| {
-                        win.step(extra, cx);
-                        window.activate_window();
+                crate::popup_frame::when_open(task, cx, move |handle, cx| {
+                    let extra = ctrl_entity.update(cx, |ctrl, _| {
+                        ctrl.tab_switcher_opening = false;
+                        ctrl.tab_switcher_window = handle;
+                        std::mem::take(&mut ctrl.tab_switcher_pending_delta)
                     });
-                }
+                    if extra != 0
+                        && let Some(h) = handle
+                    {
+                        let _ = h.update(cx, |win, window, cx| {
+                            win.step(extra, cx);
+                            window.activate_window();
+                        });
+                    }
+                });
             });
         })
         .detach();
@@ -1827,7 +1830,7 @@ impl BrowserController {
 
                 let ctrl_for_view = controller_entity.clone();
                 let url_for_win = resolved.clone();
-                if let Ok(win_handle) = cx.open_window(options, move |window, cx| {
+                let task = cx.open_window(options, move |window, cx| {
                     cx.new(|cx| {
                         PeekWindow::new(
                             ctrl_for_view.clone(),
@@ -1838,7 +1841,11 @@ impl BrowserController {
                             cx,
                         )
                     })
-                }) {
+                });
+                crate::popup_frame::when_open(task, cx, move |handle, cx| {
+                    let Some(win_handle) = handle else {
+                        return;
+                    };
                     let any_handle: AnyWindowHandle = win_handle.into();
                     controller_entity.update(cx, |ctrl, cx| {
                         ctrl.peek_sessions.insert(
@@ -1855,7 +1862,7 @@ impl BrowserController {
                         );
                         cx.notify();
                     });
-                }
+                });
             });
         })
         .detach();

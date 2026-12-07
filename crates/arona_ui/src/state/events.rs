@@ -187,20 +187,27 @@ impl BrowserController {
                 };
 
                 let ctrl_for_view = controller_entity.clone();
-                if let Ok(win_handle) = cx.open_window(options, move |window, cx| {
+                let task = cx.open_window(options, move |window, cx| {
                     crate::popup_frame::strip_popup_window_frame(window);
                     cx.new(|cx| {
                         ContextMenuWindow::new(ctrl_for_view.clone(), items, window, cx)
                     })
-                }) {
+                });
+                crate::popup_frame::when_open(task, cx, move |handle, cx| {
+                    let Some(win_handle) = handle else {
+                        controller_entity.update(cx, |ctrl, _| {
+                            ctrl.dismiss_pending_page_context_menu();
+                        });
+                        return;
+                    };
+                    if controller_entity.read(cx).context_menu_seq != seq {
+                        let _ = win_handle.update(cx, |_, window, _| window.remove_window());
+                        return;
+                    }
                     controller_entity.update(cx, |ctrl, _| {
                         ctrl.context_menu_window = Some(win_handle.into());
                     });
-                } else {
-                    controller_entity.update(cx, |ctrl, _| {
-                        ctrl.dismiss_pending_page_context_menu();
-                    });
-                }
+                });
             });
         })
         .detach();
@@ -480,7 +487,7 @@ impl BrowserController {
                 };
 
                 let ctrl_for_view = controller_entity.clone();
-                if let Ok(win_handle) = cx.open_window(options, move |window, cx| {
+                let task = cx.open_window(options, move |window, cx| {
                     crate::popup_frame::strip_popup_window_frame(window);
                     let excluded = crate::popup_frame::exclude_popup_from_capture(window);
                     if let Some(p) = page {
@@ -504,11 +511,19 @@ impl BrowserController {
                             cx,
                         )
                     })
-                }) {
+                });
+                crate::popup_frame::when_open(task, cx, move |handle, cx| {
+                    let Some(win_handle) = handle else {
+                        return;
+                    };
+                    if controller_entity.read(cx).command_bar_seq != seq {
+                        let _ = win_handle.update(cx, |_, window, _| window.remove_window());
+                        return;
+                    }
                     controller_entity.update(cx, |ctrl, _| {
                         ctrl.command_bar_window = Some(win_handle.into());
                     });
-                }
+                });
             });
         })
         .detach();

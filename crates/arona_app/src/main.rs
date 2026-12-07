@@ -823,11 +823,14 @@ fn main() {
         });
         cx.set_global(SharedBrowser(controller.clone()));
 
-        let main_win_handle = cx
-            .open_window(options, |window, cx| {
-                cx.new(|cx| BrowserWindow::new(controller.clone(), window, cx))
-            })
-            .expect("failed to open Arona main window");
+        let root_controller = controller.clone();
+        let main_window = cx.open_window(options, move |window, cx| {
+            cx.new(|cx| BrowserWindow::new(root_controller, window, cx))
+        });
+        // GPUI opens windows asynchronously: the rest of startup runs once the window exists.
+        cx.spawn(async move |cx| {
+        let main_win_handle = main_window.await.expect("failed to open Arona main window");
+        cx.update(move |cx: &mut App| {
         cx.activate(true);
         tracing::info!(
             data_load_ms,
@@ -1370,6 +1373,9 @@ fn main() {
                 })
                 .detach();
             }
+        });
+        })
+        .detach();
     });
 
     if let Some(dir) = &smoke_dir {

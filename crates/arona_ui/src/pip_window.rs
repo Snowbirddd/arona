@@ -299,9 +299,10 @@ impl BrowserController {
                     window_background: WindowBackgroundAppearance::Opaque,
                     ..Default::default()
                 };
-                let _ = cx.open_window(options, move |window, cx| {
+                cx.open_window(options, move |window, cx| {
                     cx.new(|cx| PipWindow::new(ctrl, tab_id, auto, pinned, window, cx))
-                });
+                })
+                .detach();
             });
         })
         .detach();

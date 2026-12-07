@@ -16,8 +16,8 @@ license = "MIT"
 
 [workspace.dependencies]
 # Pinned to the locked commit: zed `main` moves fast and `cargo update` would break the build.
-gpui = { git = "https://github.com/zed-industries/zed", rev = "bbde02be430d018f2c590671d22f89304be03d8b" }
-gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "bbde02be430d018f2c590671d22f89304be03d8b" }
+gpui = { git = "https://github.com/zed-industries/zed", rev = "f75f0d5f5008a654213d25511ebade1ecabf090f" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "f75f0d5f5008a654213d25511ebade1ecabf090f" }
 unicode-segmentation = "1"
 cef = { version = "150.2.1", default-features = false }
 windows = { version = "0.62", features = [

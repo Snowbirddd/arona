@@ -283,3 +283,17 @@ pub fn exclude_popup_from_capture(window: &gpui::Window) -> bool {
 pub fn exclude_popup_from_capture(_window: &gpui::Window) -> bool {
     false
 }
+
+/// GPUI opens windows asynchronously and cancels the request if the task is dropped. Runs `then`
+/// with the new window (or `None` if it could not be opened).
+pub fn when_open<V: 'static>(
+    task: gpui::Task<gpui::Result<gpui::WindowHandle<V>>>,
+    cx: &mut gpui::App,
+    then: impl FnOnce(Option<gpui::WindowHandle<V>>, &mut gpui::App) + 'static,
+) {
+    cx.spawn(async move |cx| {
+        let handle = task.await.ok();
+        cx.update(|cx| then(handle, cx));
+    })
+    .detach();
+}
