@@ -33,3 +33,6 @@ state.json
 *.corrupt*
 instance.info
 sync-endpoint.*
+
+# weekly dependency report (scripts/weekly-update-check.ps1)
+/UPDATE-REPORT.md
