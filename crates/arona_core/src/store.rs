@@ -234,6 +234,7 @@ pub fn load_checked(path: &Path) -> Result<BrowserData, String> {
     for tab in data.tabs.values_mut() {
         tab.sync_nav_flags();
     }
+    data.upgrade_themes();
     // Drop stale 0-byte ghost downloads and mark any partial prior-session downloads Interrupted.
     data.downloads.retain(|d| {
         !(d.status == crate::model::DownloadStatus::InProgress && d.received_bytes == 0)

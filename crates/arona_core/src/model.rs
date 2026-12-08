@@ -259,94 +259,95 @@ pub struct SpaceTheme {
 pub const CUSTOM_THEME_NAME: &str = "Custom";
 
 impl SpaceTheme {
+    /// Colour themes named after Blue Archive characters.
     pub fn presets() -> Vec<Self> {
         vec![
             Self {
-                name: "Midnight Indigo".to_owned(),
-                frame_bg: 0x101324,
-                sidebar_bg: 0x151930,
-                surface_bg: 0x1e2444,
-                accent: 0x6c8cff,
-                text_primary: 0xf1f5ff,
-                text_muted: 0x94a3c8,
-                border: 0x2c345c,
+                name: "Arona".to_owned(),
+                frame_bg: 0x0f1626,
+                sidebar_bg: 0x141d33,
+                surface_bg: 0x1d2a49,
+                accent: 0x5cc8ff,
+                text_primary: 0xf0f8ff,
+                text_muted: 0x93acc9,
+                border: 0x2b3c61,
             },
             Self {
-                name: "Obsidian Violet".to_owned(),
+                name: "Hina".to_owned(),
                 frame_bg: 0x161124,
                 sidebar_bg: 0x1d1630,
                 surface_bg: 0x2a2045,
-                accent: 0xb17cff,
+                accent: 0xa77bff,
                 text_primary: 0xf5f0ff,
-                text_muted: 0xae9cc9,
+                text_muted: 0xab9bc8,
                 border: 0x3b2d5c,
             },
             Self {
-                name: "Deep Ocean".to_owned(),
-                frame_bg: 0x0d1b24,
-                sidebar_bg: 0x112430,
-                surface_bg: 0x183445,
-                accent: 0x38bdf8,
-                text_primary: 0xecf8ff,
-                text_muted: 0x89aec4,
-                border: 0x24465c,
+                name: "Shiroko".to_owned(),
+                frame_bg: 0x0f1b20,
+                sidebar_bg: 0x13242b,
+                surface_bg: 0x1b333d,
+                accent: 0x6fd6e0,
+                text_primary: 0xeef9fb,
+                text_muted: 0x8fb0b8,
+                border: 0x28464f,
             },
             Self {
-                name: "Forest Pine".to_owned(),
+                name: "Midori".to_owned(),
                 frame_bg: 0x0f1e19,
                 sidebar_bg: 0x142821,
                 surface_bg: 0x1c382f,
-                accent: 0x34d399,
-                text_primary: 0xecfdf5,
-                text_muted: 0x8cb5a4,
-                border: 0x274c3f,
+                accent: 0x5fd991,
+                text_primary: 0xecfdf3,
+                text_muted: 0x8cb59e,
+                border: 0x274c3a,
             },
             Self {
-                name: "Warm Terracotta".to_owned(),
-                frame_bg: 0x231411,
-                sidebar_bg: 0x2c1915,
-                surface_bg: 0x3d231d,
-                accent: 0xf97352,
-                text_primary: 0xfff3ef,
-                text_muted: 0xc99c92,
-                border: 0x52312a,
+                name: "Aru".to_owned(),
+                frame_bg: 0x231114,
+                sidebar_bg: 0x2c161a,
+                surface_bg: 0x3f1f26,
+                accent: 0xff5d6c,
+                text_primary: 0xfff1f2,
+                text_muted: 0xc49aa0,
+                border: 0x592c35,
             },
             Self {
-                name: "Slate Rose".to_owned(),
-                frame_bg: 0x21131d,
-                sidebar_bg: 0x2b1926,
-                surface_bg: 0x3c2235,
-                accent: 0xf472b6,
+                name: "Hoshino".to_owned(),
+                frame_bg: 0x22141f,
+                sidebar_bg: 0x2b1928,
+                surface_bg: 0x3d2439,
+                accent: 0xff9ac6,
                 text_primary: 0xfff0f7,
-                text_muted: 0xc295ae,
-                border: 0x522e47,
+                text_muted: 0xc59db5,
+                border: 0x573350,
             },
             Self {
-                name: "Amber Dusk".to_owned(),
+                name: "Asuna".to_owned(),
                 frame_bg: 0x1f1910,
                 sidebar_bg: 0x292114,
-                surface_bg: 0x382d1b,
-                accent: 0xfbbf24,
-                text_primary: 0xfffbeb,
-                text_muted: 0xc2b088,
-                border: 0x4f3f26,
+                surface_bg: 0x3a2f1c,
+                accent: 0xf5c451,
+                text_primary: 0xfffaeb,
+                text_muted: 0xc2b28e,
+                border: 0x52432a,
             },
             Self {
-                name: "Pure OLED".to_owned(),
-                frame_bg: 0x070709,
-                sidebar_bg: 0x0d0d11,
-                surface_bg: 0x17171e,
-                accent: 0x94a3b8,
-                text_primary: 0xf8fafc,
-                text_muted: 0x848d9b,
-                border: 0x262732,
+                name: "Plana".to_owned(),
+                frame_bg: 0x07070a,
+                sidebar_bg: 0x0d0d12,
+                surface_bg: 0x17171f,
+                accent: 0xc9b8ff,
+                text_primary: 0xf4f2fb,
+                text_muted: 0x9a97ad,
+                border: 0x24242f,
             },
             Self {
-                name: "Obsidian Black".to_owned(),
+                name: "Kuroko".to_owned(),
                 frame_bg: 0x000000,
                 sidebar_bg: 0x000000,
                 surface_bg: 0x111113,
-                accent: 0x6c8cff,
+                accent: 0xff4d6d,
                 text_primary: 0xf4f4f5,
                 text_muted: 0x8e8e93,
                 border: 0x222226,
@@ -1566,6 +1567,35 @@ impl BrowserData {
 
     /// Returns the number of Favorite columns to render for a given sidebar width.
     /// `None` uses adaptive sizing (`3` at `>= 270px`, `2` below); explicit values clamp to `1..=6`.
+    /// Moves Spaces still using one of the earlier ready-made themes onto its replacement, and
+    /// carries over any name the user gave it. Hand-edited colours are left alone.
+    pub fn upgrade_themes(&mut self) {
+        // (earlier name, sidebar colour, accent) in the order of `SpaceTheme::presets()`.
+        const EARLIER: [(&str, u32, u32); 9] = [
+            ("Midnight Indigo", 0x151930, 0x6c8cff),
+            ("Obsidian Violet", 0x1d1630, 0xb17cff),
+            ("Deep Ocean", 0x112430, 0x38bdf8),
+            ("Forest Pine", 0x142821, 0x34d399),
+            ("Warm Terracotta", 0x2c1915, 0xf97352),
+            ("Slate Rose", 0x2b1926, 0xf472b6),
+            ("Amber Dusk", 0x292114, 0xfbbf24),
+            ("Pure OLED", 0x0d0d11, 0x94a3b8),
+            ("Obsidian Black", 0x000000, 0x6c8cff),
+        ];
+        let presets = SpaceTheme::presets();
+        for ((name, sidebar, accent), new) in EARLIER.into_iter().zip(presets) {
+            for space in &mut self.spaces {
+                let theme = &space.theme;
+                if theme.name == name && theme.sidebar_bg == sidebar && theme.accent == accent {
+                    space.theme = new.clone();
+                }
+            }
+            if let Some(label) = self.theme_names.remove(name) {
+                self.theme_names.insert(new.name, label);
+            }
+        }
+    }
+
     /// What to call a theme in the UI.
     pub fn theme_label(&self, name: &str) -> String {
         self.theme_names
@@ -4088,16 +4118,16 @@ mod tests {
         assert!(!parsed.hide_top_bar);
 
         let presets = SpaceTheme::presets();
-        assert_eq!(presets[2].name, "Deep Ocean");
+        assert_eq!(presets[2].name, "Shiroko");
         let obsidian = presets
             .iter()
-            .find(|p| p.name == "Obsidian Black")
-            .expect("Obsidian Black preset");
+            .find(|p| p.name == "Kuroko")
+            .expect("pure black preset");
         assert_eq!(obsidian.frame_bg, 0x000000);
         assert_eq!(obsidian.sidebar_bg, 0x000000);
         assert_eq!(obsidian.surface_bg, 0x111113);
         assert_eq!(obsidian.border, 0x222226);
-        assert_eq!(obsidian.accent, 0x6c8cff);
+        assert_eq!(obsidian.accent, 0xff4d6d);
         assert_eq!(obsidian.text_primary, 0xf4f4f5);
         assert_eq!(obsidian.text_muted, 0x8e8e93);
     }
@@ -4114,6 +4144,22 @@ mod tests {
     }
 
     #[test]
+    fn earlier_themes_are_replaced_but_edited_colors_are_kept() {
+        let mut data = BrowserData::default_workspace();
+        data.spaces[0].theme.name = "Deep Ocean".into();
+        data.spaces[0].theme.sidebar_bg = 0x112430;
+        data.spaces[0].theme.accent = 0x38bdf8;
+        data.theme_names.insert("Deep Ocean".into(), "Work".into());
+        data.upgrade_themes();
+        assert_eq!(data.spaces[0].theme, SpaceTheme::presets()[2]);
+        assert_eq!(data.theme_label("Shiroko"), "Work");
+        data.spaces[0].theme.name = "Deep Ocean".into();
+        data.spaces[0].theme.accent = 0x123456;
+        data.upgrade_themes();
+        assert_eq!(data.spaces[0].theme.accent, 0x123456);
+    }
+
+    #[test]
     fn themes_can_be_renamed_and_custom_is_always_offered() {
         let mut data = BrowserData::default_workspace();
         let current = SpaceTheme::presets()[1].clone();
@@ -4121,10 +4167,10 @@ mod tests {
         assert_eq!(choices.len(), SpaceTheme::presets().len() + 1);
         let custom = choices.last().unwrap();
         assert_eq!((custom.name.as_str(), custom.accent), ("Custom", current.accent));
-        data.set_theme_label("Deep Ocean", "  Work  ");
-        assert_eq!(data.theme_label("Deep Ocean"), "Work");
-        data.set_theme_label("Deep Ocean", "");
-        assert_eq!(data.theme_label("Deep Ocean"), "Deep Ocean");
+        data.set_theme_label("Shiroko", "  Work  ");
+        assert_eq!(data.theme_label("Shiroko"), "Work");
+        data.set_theme_label("Shiroko", "");
+        assert_eq!(data.theme_label("Shiroko"), "Shiroko");
     }
 
     #[test]

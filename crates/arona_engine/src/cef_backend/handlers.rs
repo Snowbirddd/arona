@@ -2116,12 +2116,12 @@ mod setup_message_tests {
 
     #[test]
     fn setup_page_message_parses_and_presets_match() {
-        let raw = r#"{"type":"setup_done","retard_mode":true,"search_engine":"Kagi","search_suggestions":false,"theme":"Deep Ocean","adblock":true,"cosmetic_filtering":false,"block_popups":true,"youtube_ad_blocking":true,"auto_pip":true,"spellcheck":false,"open_import":true,"app_icon":"halo_ribbon"}"#;
+        let raw = r#"{"type":"setup_done","retard_mode":true,"search_engine":"Kagi","search_suggestions":false,"theme":"Shiroko","adblock":true,"cosmetic_filtering":false,"block_popups":true,"youtube_ad_blocking":true,"auto_pip":true,"spellcheck":false,"open_import":true,"app_icon":"halo_ribbon"}"#;
         let Ok(BridgeMessage::SetupDone(c)) = serde_json::from_str::<BridgeMessage>(raw) else {
             panic!("setup_done did not parse");
         };
         assert!(c.retard_mode && c.auto_pip && c.open_import && !c.cosmetic_filtering);
-        assert_eq!((c.search_engine.as_str(), c.theme.as_str()), ("Kagi", "Deep Ocean"));
+        assert_eq!((c.search_engine.as_str(), c.theme.as_str()), ("Kagi", "Shiroko"));
         assert_eq!(c.app_icon, "halo_ribbon");
 
         // The setup page hardcodes preset labels; keep them in sync with the Rust presets.
