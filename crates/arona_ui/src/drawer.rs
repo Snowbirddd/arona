@@ -973,7 +973,12 @@ fn render_space_panel(
         )
     };
     let hover_bg = subtle_white(0.08);
-    let presets = SpaceTheme::presets();
+    let (presets, labels) = {
+        let data = &win.controller.read(cx).data;
+        let presets = data.theme_choices(theme);
+        let labels: Vec<String> = presets.iter().map(|t| data.theme_label(&t.name)).collect();
+        (presets, labels)
+    };
 
     let swatches: Vec<_> = presets
         .into_iter()
@@ -999,7 +1004,7 @@ fn render_space_panel(
                 })
                 .text_color(hex_rgba(preset.text_primary, 1.0))
                 .child(div().w(px(10.)).h(px(10.)).rounded_full().bg(hex_rgba(preset.accent, 1.0)))
-                .child(div().text_xs().child(SharedString::from(preset.name)))
+                .child(div().text_xs().child(SharedString::from(labels[i].clone())))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     let rgb = theme_color_for_target(&p_clone, this.color_picker_target);
                     this.color_picker_hsv = rgb_to_hsv(rgb);

@@ -708,9 +708,13 @@ impl BrowserController {
         if let Some(sp) = self.data.active_space_mut() {
             sp.theme = theme.clone();
         }
+        if theme.name == arona_core::model::CUSTOM_THEME_NAME {
+            self.data.custom_theme = Some(theme.clone());
+        }
         self.sync_active_semantic_theme(cx);
         self.save_now();
-        self.show_toast(format!("Space color saved: {}", theme.name), cx);
+        let label = self.data.theme_label(&theme.name);
+        self.show_toast(format!("Space color saved: {label}"), cx);
     }
 
     /// Updates a single color slot on the active Space's theme without brightness clamping.
@@ -728,6 +732,9 @@ impl BrowserController {
                 crate::color_picker::ColorTarget::Surface => sp.theme.surface_bg = clean_rgb,
                 crate::color_picker::ColorTarget::Accent => sp.theme.accent = clean_rgb,
             }
+            // Hand-picked colors become the custom theme; ready-made ones stay as they were.
+            sp.theme.name = arona_core::model::CUSTOM_THEME_NAME.to_owned();
+            self.data.custom_theme = Some(sp.theme.clone());
         }
         self.sync_active_semantic_theme(cx);
         self.mark_dirty(cx);

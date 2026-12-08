@@ -101,7 +101,7 @@ pub struct BrowserWindow {
     pub dragging_tab_id: Option<TabId>,
     pub drag_over_space_id: Option<SpaceId>,
     pub drag_over_split_zone: bool,
-    pub last_media_snapshot: Option<(TabId, String, bool)>,
+    pub(crate) last_media_snapshot: Option<crate::sidebar::MediaSnapshot>,
     pub(crate) media_settled: Rc<Cell<bool>>,
     pub seen_tab_ids: HashSet<TabId>,
     pub last_space_id: Option<SpaceId>,
@@ -811,16 +811,21 @@ impl BrowserWindow {
     }
 
     fn sync_auto_hide_top_bar_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let (hide_top_bar, popup_open) = {
+        let (hide_top_bar, popups) = {
             let ctrl = self.controller.read(cx);
             (
                 ctrl.data.hide_top_bar,
-                ctrl.site_info_window.is_some()
-                    || ctrl.context_menu_window.is_some()
-                    || ctrl.extension_cluster_window.is_some()
-                    || ctrl.command_bar_window.is_some(),
+                [
+                    ctrl.site_info_window.map(Into::into),
+                    ctrl.context_menu_window,
+                    ctrl.extension_cluster_window,
+                    ctrl.command_bar_window,
+                ],
             )
         };
+        // Only windows that still exist hold the bar in place: a stale handle must not freeze it.
+        let open: Vec<gpui::AnyWindowHandle> = cx.windows();
+        let popup_open = popups.into_iter().flatten().any(|h| open.contains(&h));
         if !hide_top_bar || self.window_minimized {
             if self.top_bar_hover_reveal {
                 self.top_bar_hover_reveal = false;
@@ -971,6 +976,17 @@ impl Render for BrowserWindow {
             std::mem::take(&mut c.rename_focus_pending).then(|| c.sidebar_rename_initial_text())
         });
         if let Some(text) = rename_text {
+            // Clicking the sidebar leaves Windows keyboard focus on the web page, so typing
+            // would go there. Take it back before focusing the rename field.
+            #[cfg(windows)]
+            if let Some(arona_engine::ParentWindowHandle::Win32(raw)) = hwnd_from_window(window) {
+                // SAFETY: plain Win32 call on this window's own handle.
+                unsafe {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(
+                        windows::Win32::Foundation::HWND(raw as *mut std::ffi::c_void),
+                    ));
+                }
+            }
             self.rename_input.update(cx, |tf, cx| {
                 tf.set_text(text, window, cx);
                 tf.select_all_text(window, cx);
@@ -1125,6 +1141,12 @@ impl Render for BrowserWindow {
             .when(retard_mode, |d| d.font_family("Comic Sans MS"))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                // The release can be missed (let go over the web page or outside the window):
+                // a move without the button held ends the resize.
+                if this.dragging_sidebar && ev.pressed_button != Some(MouseButton::Left) {
+                    this.dragging_sidebar = false;
+                    this.controller.update(cx, |c, cx| c.mark_dirty(cx));
+                }
                 if this.dragging_sidebar {
                     let dx = f32::from(ev.position.x) - this.drag_start_x;
                     let next = (this.drag_start_width + dx).clamp(180.0, 380.0);

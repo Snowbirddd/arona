@@ -1276,6 +1276,18 @@ impl BrowserController {
         self.show_toast(msg, cx);
     }
 
+    pub fn rename_theme(&mut self, name: &str, label: &str, cx: &mut Context<Self>) {
+        self.data.set_theme_label(name, label);
+        self.save_now();
+        cx.notify();
+    }
+
+    pub fn set_favorite_icon_size(&mut self, size: Option<u8>, cx: &mut Context<Self>) {
+        self.data.favorite_icon_size = size;
+        self.save_now();
+        cx.notify();
+    }
+
     pub fn set_favorites_per_row(&mut self, count: Option<u8>, cx: &mut Context<Self>) {
         let normalized = count.map(|n| n.clamp(1, 6));
         self.data.favorites_per_row = normalized;

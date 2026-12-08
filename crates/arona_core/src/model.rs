@@ -255,6 +255,9 @@ pub struct SpaceTheme {
     pub border: u32,
 }
 
+/// Name of the user's own theme (see `BrowserData::custom_theme`).
+pub const CUSTOM_THEME_NAME: &str = "Custom";
+
 impl SpaceTheme {
     pub fn presets() -> Vec<Self> {
         vec![
@@ -1297,6 +1300,9 @@ pub struct BrowserData {
     pub hide_folder_counts: bool,
     #[serde(default)]
     pub favorites_per_row: Option<u8>,
+    /// Favourite icon size in pixels; `None` is the standard 18.
+    #[serde(default)]
+    pub favorite_icon_size: Option<u8>,
     #[serde(default)]
     pub hidden_top_bar_items: Vec<TopBarItem>,
     #[serde(default)]
@@ -1347,6 +1353,12 @@ pub struct BrowserData {
     /// Selected desktop window/taskbar icon ID (`APP_ICON_PRESETS`).
     #[serde(default)]
     pub app_icon: String,
+    /// The user's own colour theme, offered next to the ready-made ones.
+    #[serde(default)]
+    pub custom_theme: Option<SpaceTheme>,
+    /// Names the user gave themes, keyed by the theme's original name.
+    #[serde(default)]
+    pub theme_names: HashMap<String, String>,
 }
 
 /// Bundled Arona desktop icon presets: `(id, display_label)`.
@@ -1469,6 +1481,7 @@ impl BrowserData {
             hide_top_bar: false,
             hide_folder_counts: false,
             favorites_per_row: None,
+            favorite_icon_size: None,
             hidden_top_bar_items: Vec::new(),
             extensions: Vec::new(),
             easels: Vec::new(),
@@ -1488,6 +1501,8 @@ impl BrowserData {
             setup_completed: false,
             retard_mode: false,
             app_icon: "default".to_owned(),
+            custom_theme: None,
+            theme_names: HashMap::new(),
         }
     }
 
@@ -1539,6 +1554,38 @@ impl BrowserData {
 
     /// Returns the number of Favorite columns to render for a given sidebar width.
     /// `None` uses adaptive sizing (`3` at `>= 270px`, `2` below); explicit values clamp to `1..=6`.
+    /// What to call a theme in the UI.
+    pub fn theme_label(&self, name: &str) -> String {
+        self.theme_names
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.to_owned())
+    }
+
+    /// Renames a theme; an empty name (or the original one) restores the original.
+    pub fn set_theme_label(&mut self, name: &str, label: &str) {
+        let label: String = label.trim().chars().take(32).collect();
+        if label.is_empty() || label == name {
+            self.theme_names.remove(name);
+        } else {
+            self.theme_names.insert(name.to_owned(), label);
+        }
+    }
+
+    /// The ready-made themes followed by the custom one (started from `current` until saved).
+    pub fn theme_choices(&self, current: &SpaceTheme) -> Vec<SpaceTheme> {
+        let mut list = SpaceTheme::presets();
+        list.push(self.custom_theme.clone().unwrap_or_else(|| SpaceTheme {
+            name: CUSTOM_THEME_NAME.to_owned(),
+            ..current.clone()
+        }));
+        list
+    }
+
+    pub fn effective_favorite_icon_size(&self) -> u8 {
+        self.favorite_icon_size.unwrap_or(18).clamp(14, 28)
+    }
+
     pub fn effective_favorites_per_row(&self, sidebar_width: f32) -> u16 {
         match self.favorites_per_row {
             Some(n) => u16::from(n.clamp(1, 6)),
@@ -4048,6 +4095,20 @@ mod tests {
         val.as_object_mut().expect("object").remove("hide_folder_counts");
         let parsed: BrowserData = serde_json::from_value(val).expect("deserialize");
         assert!(!parsed.hide_folder_counts);
+    }
+
+    #[test]
+    fn themes_can_be_renamed_and_custom_is_always_offered() {
+        let mut data = BrowserData::default_workspace();
+        let current = SpaceTheme::presets()[1].clone();
+        let choices = data.theme_choices(&current);
+        assert_eq!(choices.len(), SpaceTheme::presets().len() + 1);
+        let custom = choices.last().unwrap();
+        assert_eq!((custom.name.as_str(), custom.accent), ("Custom", current.accent));
+        data.set_theme_label("Deep Ocean", "  Work  ");
+        assert_eq!(data.theme_label("Deep Ocean"), "Work");
+        data.set_theme_label("Deep Ocean", "");
+        assert_eq!(data.theme_label("Deep Ocean"), "Deep Ocean");
     }
 
     #[test]

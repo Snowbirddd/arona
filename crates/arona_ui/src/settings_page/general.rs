@@ -322,7 +322,49 @@ pub(super) fn render_appearance_section(
         })
         .collect();
 
-    let swatches: Vec<_> = SpaceTheme::presets()
+    let (choices, labels, current_renamed) = {
+        let data = &win.controller.read(cx).data;
+        let choices = data.theme_choices(theme);
+        let labels: Vec<String> = choices.iter().map(|t| data.theme_label(&t.name)).collect();
+        (choices, labels, data.theme_names.contains_key(&theme.name))
+    };
+    let current_theme_name = theme.name.clone();
+    let name_input = win.settings_inputs.as_ref().map(|s| s.theme_name.clone());
+    let rename_row = name_input.map(|input| {
+        let save_input = input.clone();
+        let save_name = current_theme_name.clone();
+        let reset_name = current_theme_name.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(div().flex_1().min_w_0().child(input))
+            .child(
+                pill_btn("set-theme-rename", "Rename", false, theme).on_click(cx.listener(
+                    move |this, _: &ClickEvent, window, cx| {
+                        let label = save_input.read(cx).text().trim().to_owned();
+                        if label.is_empty() {
+                            return;
+                        }
+                        save_input.update(cx, |tf, cx| tf.set_text("", window, cx));
+                        this.controller
+                            .update(cx, |c, cx| c.rename_theme(&save_name, &label, cx));
+                    },
+                )),
+            )
+            .when(current_renamed, |d| {
+                d.child(
+                    pill_btn("set-theme-reset", "Original name", false, theme).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.controller
+                                .update(cx, |c, cx| c.rename_theme(&reset_name, "", cx));
+                        }),
+                    ),
+                )
+            })
+    });
+
+    let swatches: Vec<_> = choices
         .into_iter()
         .enumerate()
         .map(|(i, preset)| {
@@ -369,7 +411,7 @@ pub(super) fn render_appearance_section(
                                 .bg(hex_rgba(preset.accent, 1.0)),
                         ),
                 )
-                .child(div().text_xs().truncate().child(SharedString::from(preset.name)))
+                .child(div().text_xs().truncate().child(SharedString::from(labels[i].clone())))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     let rgb = theme_color_for_target(&p_clone, this.color_picker_target);
                     this.color_picker_hsv = rgb_to_hsv(rgb);
@@ -472,6 +514,23 @@ pub(super) fn render_appearance_section(
         })
         .collect();
 
+    let favorite_icon_size = win.controller.read(cx).data.effective_favorite_icon_size();
+    let fav_size_btns: Vec<_> = [(Some(14), 14, "Small"), (None, 18, "Medium"), (Some(24), 24, "Large")]
+        .into_iter()
+        .map(|(val, px_size, label): (Option<u8>, u8, &str)| {
+            pill_btn(
+                SharedString::from(format!("set-fav-size-{px_size}")),
+                label,
+                favorite_icon_size == px_size,
+                theme,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.controller
+                    .update(cx, |c, cx| c.set_favorite_icon_size(val, cx));
+            }))
+        })
+        .collect();
+
     let topbar_btns: Vec<_> = TopBarItem::ALL
         .iter()
         .enumerate()
@@ -523,11 +582,12 @@ pub(super) fn render_appearance_section(
             section_card(theme)
                 .child(card_title("Theme colors", theme))
                 .child(choice_group(
-                    "Ready-made themes",
-                    "Pick a look for the Space you're in. It changes right away.",
+                    "Themes",
+                    "Pick a look for the Space you're in. \"Custom\" keeps the colors you set yourself.",
                     swatches,
                     theme,
                 ))
+                .children(rename_row)
                 .child(
                     div()
                         .flex()
@@ -540,7 +600,7 @@ pub(super) fn render_appearance_section(
                                 .gap(px(2.))
                                 .child(card_title("Custom colors", theme).font_weight(FontWeight::SEMIBOLD))
                                 .child(card_note(
-                                    "Fine-tune any color by hand. Pure black (#000000) works too.",
+                                    "Changing a color saves it to your Custom theme. Pure black (#000000) works too.",
                                     theme,
                                 )),
                         )
@@ -612,6 +672,12 @@ pub(super) fn render_appearance_section(
                     "Favorites per row",
                     "How many favorite site tiles fit on each row at the top of the sidebar.",
                     fav_row_btns,
+                    theme,
+                ))
+                .child(choice_group(
+                    "Favorite icon size",
+                    "How big the favorite site icons and their tiles are.",
+                    fav_size_btns,
                     theme,
                 ))
                 .child(setting_row(

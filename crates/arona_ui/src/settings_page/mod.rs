@@ -47,6 +47,7 @@ pub struct SettingsInputs {
     pub import_csv_path: Entity<TextField>,
     pub import_folder_path: Entity<TextField>,
     pub gecko_primary_pw: Entity<TextField>,
+    pub theme_name: Entity<TextField>,
     pub extension_store_input: Entity<TextField>,
     pub air_traffic_pattern: Entity<TextField>,
     pub live_folder_url: Entity<TextField>,
@@ -179,6 +180,9 @@ impl SettingsInputs {
             extension_store_input,
             air_traffic_pattern,
             live_folder_url,
+            theme_name: cx.new(|cx| {
+                TextField::new("New name for the selected theme", false, window, cx)
+            }),
             sync_server_url: cx.new(|cx| {
                 TextField::new("https://sync.example.com or http://192.168.1.50:8787", false, window, cx)
             }),
@@ -260,6 +264,7 @@ impl SettingsInputs {
             &self.import_csv_path,
             &self.import_folder_path,
             &self.gecko_primary_pw,
+            &self.theme_name,
             &self.extension_store_input,
             &self.air_traffic_pattern,
             &self.live_folder_url,

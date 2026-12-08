@@ -9,25 +9,207 @@ use arona_core::url_util::display_host;
 use arona_core::{BrowserAction, DownloadEntry, DownloadStatus, FolderId, SidebarNode, SpaceId, TabId};
 use arona_motion::{ColorRgba, ease_out_cubic};
 use gpui::{
-    Animation, AnimationExt, AnyElement, ClickEvent, Context, Entity, FontWeight, Image,
-    InteractiveElement, MouseButton, MouseDownEvent, ObjectFit, ParentElement, Render, Rgba,
-    SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled,
+    Animation, AnimationExt, AnyElement, ClickEvent, Context, Div, ElementId, Entity, FontWeight,
+    Image, InteractiveElement, MouseButton, MouseDownEvent, ObjectFit, ParentElement, Render, Rgba,
+    SharedString, SpringAnimation, SpringConfig, Stateful, StatefulInteractiveElement, Styled, Svg,
     Transformation, Window, WindowControlArea, div, ease_out_quint, img, linear_color_stop,
-    linear_gradient, prelude::*, px, radians, relative, rgba, svg, transparent_black,
+    linear_gradient, prelude::*, px, radians, relative, svg, transparent_black,
 };
 
 use crate::browser_window::BrowserWindow;
 use crate::command_bar::CommandBarMode;
 use crate::context_menu::{ContextMenuAction, ContextMenuItem, build_space_context_menu};
-use crate::state::{DrawerTab, SidebarRename};
+use crate::state::{DrawerTab, SettingsSection, SidebarRename};
 use crate::text_field::TextField;
 use crate::theme_util::{
-    FOLDER_SVG, ORBIT_GLASS, ORBIT_GLASS_HOVER, ORBIT_HIGHLIGHT, ORBIT_STROKE, PAUSE_SVG,
-    SKIP_BACK_SVG, SKIP_FORWARD_SVG, VOLUME_OFF_SVG, VOLUME_ON_SVG, hex_rgba, icon_btn, orbit_glass, orbit_raised_shadows, subtle_white,
-    text_tooltip, text_tooltip_gated, to_gpui_rgba,
+    FOLDER_SVG, PUZZLE_SVG, hex_rgba, icon_btn, orbit_glass, subtle_white, text_tooltip,
+    text_tooltip_gated, to_gpui_rgba,
 };
 
-const CHEVRON_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12"><path fill="none" stroke="#000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M4.25 2.5L7.75 6L4.25 9.5"/></svg>"##;
+/// Height of a pinned/Today/folder row, and the vertical gap between rows.
+const ROW_H: f32 = 32.0;
+const ROW_GAP: f32 = 2.0;
+/// Space between the sidebar's blocks (design: 12px padding and 12px gap).
+const BLOCK_GAP: f32 = 12.0;
+
+/// 24x24 stroke icon (stroke-width 1.8, round caps); tinted with `.text_color()`.
+macro_rules! icon_svg {
+    ($body:literal) => {
+        concat!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">"##,
+            $body,
+            "</svg>"
+        )
+        .as_bytes()
+    };
+}
+
+const ICON_SIDEBAR: &[u8] = icon_svg!(r#"<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>"#);
+const ICON_BACK: &[u8] = icon_svg!(r#"<path d="M19 12H5M11 6l-6 6 6 6"/>"#);
+const ICON_FORWARD: &[u8] = icon_svg!(r#"<path d="M5 12h14M13 6l6 6-6 6"/>"#);
+const ICON_RELOAD: &[u8] = icon_svg!(r#"<path d="M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7"/>"#);
+const ICON_SERVER: &[u8] = icon_svg!(r#"<rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5h.01M8 16.5h.01"/>"#);
+const ICON_LOCK: &[u8] = icon_svg!(r#"<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>"#);
+const ICON_ALERT: &[u8] = icon_svg!(r#"<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/>"#);
+const ICON_GLOBE: &[u8] = icon_svg!(r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>"#);
+const ICON_SEARCH: &[u8] = icon_svg!(r#"<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>"#);
+const ICON_FILE: &[u8] = icon_svg!(r#"<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>"#);
+const ICON_PLUS: &[u8] = icon_svg!(r#"<path d="M12 5v14M5 12h14"/>"#);
+const ICON_CHEVRON_RIGHT: &[u8] = icon_svg!(r#"<path d="M9 6l6 6-6 6"/>"#);
+const ICON_CHEVRON_DOWN: &[u8] = icon_svg!(r#"<path d="M6 9l6 6 6-6"/>"#);
+const ICON_FOLDER: &[u8] = icon_svg!(r#"<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"#);
+const ICON_CLOSE: &[u8] = icon_svg!(r#"<path d="M6 6l12 12M18 6L6 18"/>"#);
+const ICON_PLAY: &[u8] = icon_svg!(r#"<path d="M8 5l11 7-11 7z"/>"#);
+const ICON_PAUSE: &[u8] = icon_svg!(r#"<path d="M9 5v14M15 5v14"/>"#);
+const ICON_VOLUME_ON: &[u8] = icon_svg!(r#"<path d="M4 9v6h4l5 4V5L8 9zM16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12"/>"#);
+const ICON_VOLUME_OFF: &[u8] = icon_svg!(r#"<path d="M4 9v6h4l5 4V5L8 9zM17 9l5 6M22 9l-5 6"/>"#);
+const ICON_SKIP_BACK: &[u8] = icon_svg!(r#"<path d="M18 6l-8 6 8 6zM6 6v12"/>"#);
+const ICON_SKIP_FORWARD: &[u8] = icon_svg!(r#"<path d="M6 6l8 6-8 6zM18 6v12"/>"#);
+const ICON_PIP: &[u8] = icon_svg!(r#"<rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="12" width="6" height="4" rx="1"/>"#);
+const ICON_SPLIT: &[u8] = icon_svg!(r#"<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M12 4v16"/>"#);
+const ICON_PIN: &[u8] = icon_svg!(r#"<path d="M12 16v5M9 3h6l-1 6 3 3H7l3-3z"/>"#);
+const ICON_SLIDERS: &[u8] = icon_svg!(r#"<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>"#);
+const ICON_DOWNLOAD: &[u8] = icon_svg!(r#"<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>"#);
+const ICON_LIBRARY: &[u8] = icon_svg!(r#"<path d="M5 4h4v16H5zM13 4l4 1-3 15-4-1z"/>"#);
+const ICON_EASELS: &[u8] = icon_svg!(r#"<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M12 4v16M3 12h9"/>"#);
+
+/// Dark ink on accent-coloured surfaces (play button, profile avatar).
+const ON_ACCENT: u32 = 0x101114;
+
+/// Sidebar colours. The design's neutral greys (#1B1D22, #252932, #2A2D35 ... over #101114)
+/// are expressed as alphas of the theme's primary text colour, so they track the Space theme
+/// (custom sidebar colours, pure black) instead of being hard-coded.
+#[derive(Clone, Copy)]
+struct Palette {
+    text: Rgba,
+    icon: Rgba,
+    dim: Rgba,
+    label: Rgba,
+    badge_text: Rgba,
+    surface: Rgba,
+    surface_hover: Rgba,
+    row_hover: Rgba,
+    active: Rgba,
+    active_hover: Rgba,
+    chip: Rgba,
+    guide: Rgba,
+    accent: Rgba,
+    on_accent: Rgba,
+}
+
+impl Palette {
+    fn new(theme: &arona_core::SpaceTheme, accent: Rgba) -> Self {
+        let t = |a: f32| hex_rgba(theme.text_primary, a);
+        Self {
+            text: t(1.0),
+            icon: t(0.75),
+            dim: t(0.42),
+            label: t(0.63),
+            badge_text: t(0.84),
+            surface: t(0.05),
+            surface_hover: t(0.08),
+            row_hover: t(0.05),
+            active: t(0.095),
+            active_hover: t(0.12),
+            chip: t(0.118),
+            guide: t(0.136),
+            accent,
+            on_accent: hex_rgba(ON_ACCENT, 1.0),
+        }
+    }
+}
+
+fn icon(data: &'static [u8], size: f32, color: Rgba) -> Svg {
+    svg().data(data).size(px(size)).flex_none().text_color(color)
+}
+
+/// Square, transparent icon button (design: 32x32, radius 8).
+fn square_btn(id: impl Into<ElementId>, size: f32, pal: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .hover(move |s| s.bg(pal.row_hover))
+        .active(move |s| s.bg(pal.chip))
+}
+
+/// Small grey pill used in the address bar ("Local", "Not secure").
+fn badge(text: &'static str, pal: Palette) -> Div {
+    div()
+        .flex_none()
+        .px(px(7.))
+        .py(px(3.))
+        .rounded(px(6.))
+        .bg(pal.chip)
+        .text_size(px(11.))
+        .line_height(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(pal.badge_text)
+        .child(text)
+}
+
+/// True for hosts on this machine or the local network (private/loopback/link-local IPs,
+/// `localhost`, mDNS `.local` and common home-router suffixes).
+fn is_local_host(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+        }
+        Err(_) => {
+            host == "localhost"
+                || [".localhost", ".local", ".lan", ".home.arpa", ".internal"]
+                    .iter()
+                    .any(|s| host.ends_with(s))
+        }
+    }
+}
+
+/// Leading icon and optional badge for the address pill. Badges only state facts:
+/// "Local" for local-network hosts, "Not secure" for plain http on a public host.
+fn address_kind(url: &str) -> (&'static [u8], Option<&'static str>) {
+    let lower = url.trim().to_ascii_lowercase();
+    if arona_core::url_util::is_new_tab_url(url) {
+        return (ICON_SEARCH, None);
+    }
+    if lower.starts_with("file:") {
+        return (ICON_FILE, Some("File"));
+    }
+    if lower.starts_with("chrome-extension://")
+        || lower.starts_with("extension://")
+        || lower.starts_with("arona-ext://")
+    {
+        return (PUZZLE_SVG, Some("Extension"));
+    }
+    if !arona_core::url_util::is_web_url(url) {
+        return (ICON_GLOBE, None);
+    }
+    let host = arona_core::url_util::extract_host(url).unwrap_or_default();
+    if is_local_host(&host) {
+        (ICON_SERVER, Some("Local"))
+    } else if lower.starts_with("https://") {
+        (ICON_LOCK, None)
+    } else {
+        (ICON_ALERT, Some("Not secure"))
+    }
+}
+
+/// What the mini media player shows; kept after playback stops so the card can animate out.
+#[derive(Clone)]
+pub(crate) struct MediaSnapshot {
+    tab_id: TabId,
+    title: String,
+    url: String,
+    favicon: Option<Arc<Image>>,
+    muted: bool,
+    playing: bool,
+}
 
 #[derive(Clone)]
 pub(crate) struct DraggedTab {
@@ -470,8 +652,9 @@ fn collect_folders(nodes: &[SidebarNode], out: &mut Vec<(FolderId, String)>) {
     }
 }
 
-/// Computes the total pixel height occupied by a slice of pinned `SidebarNode`s
-/// (`32px` per tab row including `2px` gap, `30px` per folder header + open descendants).
+/// Computes the total pixel height occupied by a slice of pinned `SidebarNode`s: every
+/// rendered row (tab or folder header) is `ROW_H` plus the `ROW_GAP` that precedes it, and an
+/// open folder adds its descendants.
 fn calculate_nodes_height(
     nodes: &[SidebarNode],
     tabs_map: &HashMap<TabId, (arona_core::Tab, Option<Arc<Image>>, bool)>,
@@ -481,7 +664,7 @@ fn calculate_nodes_height(
         .map(|node| match node {
             SidebarNode::Tab { tab_id } => {
                 if tabs_map.contains_key(tab_id) {
-                    32.0
+                    ROW_H + ROW_GAP
                 } else {
                     0.0
                 }
@@ -492,9 +675,9 @@ fn calculate_nodes_height(
                 ..
             } => {
                 if *collapsed {
-                    30.0
+                    ROW_H + ROW_GAP
                 } else {
-                    30.0 + calculate_nodes_height(children, tabs_map)
+                    ROW_H + ROW_GAP + calculate_nodes_height(children, tabs_map)
                 }
             }
         })
@@ -562,6 +745,9 @@ pub fn render_sidebar(
         active_space_id,
         target_sidebar_width,
         hide_folder_counts,
+        fav_cols,
+        fav_icon_size,
+        new_tab_hint,
     ) = {
         let ctrl = win.controller.read(cx);
         let data = &ctrl.data;
@@ -635,7 +821,10 @@ pub fn render_sidebar(
 
         // Mini player only for a playing tab that is not on screen; while you are in the
         // playing tab itself the page's own controls are enough.
-        let media_tab_opt = data.background_playing_tab().cloned();
+        let media_tab_opt = data.background_playing_tab().cloned().map(|t| {
+            let icon = ctrl.favicon_for_url(&t.url);
+            (t, icon)
+        });
         let toast_msg = ctrl.toast.as_ref().map(|(m, _)| m.clone());
         let mut downloads_snapshot: Vec<DownloadEntry> = data.downloads.iter().rev().cloned().collect();
         downloads_snapshot.sort_by_key(|d| if d.status == DownloadStatus::InProgress { 0 } else { 1 });
@@ -670,9 +859,15 @@ pub fn render_sidebar(
             data.active_space_id,
             data.sidebar_width,
             data.hide_folder_counts,
+            // Design default is 3 columns; an explicit user setting wins.
+            data.favorites_per_row.map_or(3, |n| u16::from(n.clamp(1, 6))),
+            data.effective_favorite_icon_size(),
+            arona_core::shortcuts::binding_for("command_bar", &data.shortcut_overrides),
         )
     };
 
+    let fav_icon_px = f32::from(fav_icon_size);
+    let fav_tile_h = fav_icon_px + 22.0;
     let current_tab_ids: HashSet<TabId> = fav_tabs
         .iter()
         .map(|(t, _, _)| t.id)
@@ -718,8 +913,8 @@ pub fn render_sidebar(
         win.hovered_folder = None;
     }
 
-    let hover_bg = rgba(ORBIT_GLASS_HOVER);
     let accent_gpui = to_gpui_rgba(accent);
+    let pal = Palette::new(&theme, accent_gpui);
     let is_pure_black_sb = sidebar_bg.r < 0.01 && sidebar_bg.g < 0.01 && sidebar_bg.b < 0.01;
     let sidebar_gpui = if is_pure_black_sb {
         to_gpui_rgba(sidebar_bg)
@@ -727,7 +922,8 @@ pub fn render_sidebar(
         to_gpui_rgba(sidebar_bg.with_alpha(0.55))
     };
     let tip = |label: &'static str| text_tooltip(label, theme.sidebar_bg, theme.border, theme.text_primary);
-    let compact_top = target_sidebar_width < 220.0;
+    // Narrow sidebar: smaller buttons, and secondary labels/badges are dropped.
+    let compact = target_sidebar_width < 220.0;
     let can_delete_space = spaces_snapshot.len() > 1;
     let all_spaces: Vec<(SpaceId, String)> = spaces_snapshot
         .iter()
@@ -741,82 +937,72 @@ pub fn render_sidebar(
         .map(|s| s.name.clone())
         .unwrap_or_else(|| "Space".to_owned());
 
-    // 1. Top Nav & Window Drag Strip
+    // 1. Top row: sidebar toggle, window drag strip, Back / Forward / Reload.
     let can_back = active_tab.as_ref().is_some_and(|t| t.can_go_back);
     let can_fwd = active_tab.as_ref().is_some_and(|t| t.can_go_forward);
 
-    let make_top_btn = |id: &'static str, label: &'static str, tip_label: &'static str| {
-        let btn = icon_btn(id, label, subtle_white(0.06)).tooltip(tip(tip_label));
-        if compact_top { btn.px_1() } else { btn.px_1p5() }
+    let nav_btn = |id: &'static str, data: &'static [u8], enabled: bool, tip_label: &'static str| {
+        square_btn(id, 28.0, pal)
+            .tooltip(tip(tip_label))
+            .child(icon(data, 16.0, if enabled { pal.icon } else { pal.dim }))
     };
 
+    // Same height as the content frame's top bar, so both rows of controls line up.
     let top_row = div()
         .flex()
+        .flex_none()
         .items_center()
-        .gap_1()
-        .h(px(34.))
-        .px_2p5()
+        .gap(px(2.))
+        .h(px(crate::content_frame::TOP_CHROME_HEIGHT))
         .child(
-            make_top_btn("sb-collapse", "◧", "Hide Sidebar (Ctrl+S)")
-                .text_color(hex_rgba(theme.text_muted, 0.88))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            nav_btn("sb-collapse", ICON_SIDEBAR, true, "Hide Sidebar (Ctrl+S)").on_click(
+                cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.controller.update(cx, |c, cx| c.toggle_sidebar(cx));
-                })),
+                }),
+            ),
         )
         .child(
             div()
                 .flex_1()
-                .min_w(px(16.))
-                .when(!is_maximized, |d| d.h(px(30.)).mt(px(4.)))
+                .min_w(px(8.))
+                .when(!is_maximized, |d| d.h(px(crate::content_frame::TOP_CHROME_HEIGHT - 4.0)))
                 .when(is_maximized, |d| d.h_full())
                 .window_control_area(WindowControlArea::Drag),
         )
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_0p5()
-                .child(
-                    make_top_btn("sb-back", "←", "Back (Alt+Left)")
-                        .text_color(hex_rgba(
-                            theme.text_primary,
-                            if can_back { 0.86 } else { 0.28 },
-                        ))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.controller.update(cx, |c, cx| {
-                                if let Some(id) = c.data.active_tab_id() {
-                                    c.go_back(id, cx);
-                                }
-                            });
-                        })),
-                )
-                .child(
-                    make_top_btn("sb-fwd", "→", "Forward (Alt+Right)")
-                        .text_color(hex_rgba(
-                            theme.text_primary,
-                            if can_fwd { 0.86 } else { 0.28 },
-                        ))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.controller.update(cx, |c, cx| {
-                                if let Some(id) = c.data.active_tab_id() {
-                                    c.go_forward(id, cx);
-                                }
-                            });
-                        })),
-                )
-                .child(
-                    make_top_btn("sb-reload", "↻", "Reload (Ctrl+R)")
-                        .text_color(hex_rgba(theme.text_primary, 0.78))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            let c = this.controller.read(cx);
-                            if let Some(id) = c.data.active_tab_id() {
-                                c.engine.reload(id);
-                            }
-                        })),
-                ),
+            nav_btn("sb-back", ICON_BACK, can_back, "Back (Alt+Left)").on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    this.controller.update(cx, |c, cx| {
+                        if let Some(id) = c.data.active_tab_id() {
+                            c.go_back(id, cx);
+                        }
+                    });
+                },
+            )),
+        )
+        .child(
+            nav_btn("sb-fwd", ICON_FORWARD, can_fwd, "Forward (Alt+Right)").on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    this.controller.update(cx, |c, cx| {
+                        if let Some(id) = c.data.active_tab_id() {
+                            c.go_forward(id, cx);
+                        }
+                    });
+                },
+            )),
+        )
+        .child(
+            nav_btn("sb-reload", ICON_RELOAD, true, "Reload (Ctrl+R)").on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    let c = this.controller.read(cx);
+                    if let Some(id) = c.data.active_tab_id() {
+                        c.engine.reload(id);
+                    }
+                },
+            )),
         );
 
-    // 2. Sleek URL Pill + Extension Cluster Trigger
+    // 2. Address pill (host, kind icon, fact badge) + Extension Cluster trigger.
     let url_display = active_tab
         .as_ref()
         .map(|t| {
@@ -828,76 +1014,71 @@ pub fn render_sidebar(
             }
         })
         .unwrap_or_else(|| "New Tab".to_owned());
+    let (addr_icon, addr_badge) = active_tab
+        .as_ref()
+        .map_or((ICON_SEARCH, None), |t| address_kind(&t.url));
 
-    let url_pill = div().px_2p5().pb_2().child(
-        orbit_glass(
-            div()
-                .id("sb-url-pill")
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_1p5()
-                .pl_3()
-                .pr_1p5()
-                .h(px(34.))
-                .rounded(px(10.)),
-        )
+    let url_pill = div()
+        .id("sb-url-pill")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(10.))
+        // Same height as a favorite tile, so both follow the favorite icon size.
+        .h(px(fav_tile_h))
+        .pl(px(12.))
+        .pr(px(8.))
+        .mb(px(6.))
+        .rounded(px(10.))
+        .bg(pal.surface)
         .cursor_pointer()
-        .hover(|s| s.bg(rgba(ORBIT_GLASS_HOVER)))
-            .tooltip(tip("Search or Edit URL (Ctrl+L)"))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.controller.update(cx, |c, cx| {
-                    let cur = c.data.active_tab().map(|t| t.url.clone()).unwrap_or_default();
-                    c.open_command_bar(cur, CommandBarMode::EditCurrentUrl, cx);
-                });
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_xs()
-                    .text_color(hex_rgba(theme.text_primary, 0.92))
-                    .truncate()
-                    .child(SharedString::from(url_display)),
-            )
-            .child(
-                div()
-                    .id("sb-ext-cluster-btn")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .w(px(22.))
-                    .h(px(22.))
-                    .rounded_full()
-                    .bg(subtle_white(0.08))
-                    .hover(|s| s.bg(subtle_white(0.16)))
-                    .text_xs()
-                    .text_color(hex_rgba(theme.text_primary, 0.85))
-                    .cursor_pointer()
-                    .tooltip(tip("Extensions"))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            let pos = ev.position;
-                            this.controller
-                                .update(cx, |c, cx| c.open_extension_cluster(pos, cx));
-                        }),
-                    )
-                    .on_click(|_: &ClickEvent, _, cx| {
+        .hover(move |s| s.bg(pal.surface_hover))
+        .tooltip(tip("Search or Edit URL (Ctrl+L)"))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.controller.update(cx, |c, cx| {
+                let cur = c.data.active_tab().map(|t| t.url.clone()).unwrap_or_default();
+                c.open_command_bar(cur, CommandBarMode::EditCurrentUrl, cx);
+            });
+        }))
+        .child(icon(addr_icon, 16.0, pal.accent))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(14.))
+                .text_color(pal.text)
+                .truncate()
+                .child(SharedString::from(url_display)),
+        )
+        .when_some(addr_badge.filter(|_| !compact), |d, b| d.child(badge(b, pal)))
+        .child(
+            div()
+                .id("sb-ext-cluster-btn")
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(24.))
+                .rounded(px(6.))
+                .hover(move |s| s.bg(pal.chip))
+                .cursor_pointer()
+                .tooltip(tip("Extensions"))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                    })
-                    .child("◎"),
-            ),
-    );
+                        let pos = ev.position;
+                        this.controller
+                            .update(cx, |c, cx| c.open_extension_cluster(pos, cx));
+                    }),
+                )
+                .on_click(|_: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(icon(PUZZLE_SVG, 14.0, pal.icon)),
+        );
 
-    // 3. Minimalist Icon-Only Favorites Grid (Profile-scoped, supports drag reorder & drop-to-promote)
-    let fav_cols: u16 = win
-        .controller
-        .read(cx)
-        .data
-        .effective_favorites_per_row(target_sidebar_width);
+    // 3. Icon-only Favorites grid (profile-scoped, drag reorder & drop-to-promote).
     let fav_tiles: Vec<AnyElement> = fav_tabs
         .iter()
         .map(|(tab, fav_icon, is_loaded)| {
@@ -916,15 +1097,12 @@ pub fn render_sidebar(
                 .justify_center()
                 .w_full()
                 .min_w_0()
-                .h(px(38.))
+                .h(px(fav_tile_h))
                 .rounded(px(10.))
                 .border_1()
-                .border_color(transparent_black())
-                .when(is_active, |d| {
-                    d.shadow(orbit_raised_shadows())
-                        .hover(|s| s.bg(subtle_white(0.18)))
-                })
-                .when(!is_active, |d| d.hover(|s| s.bg(rgba(ORBIT_GLASS_HOVER))))
+                .bg(if is_active { pal.active } else { pal.surface })
+                .border_color(if is_active { pal.accent } else { transparent_black().into() })
+                .hover(move |s| s.bg(if is_active { pal.active_hover } else { pal.surface_hover }))
                 .cursor_pointer()
                 .tooltip(text_tooltip(
                     tab_tooltip_text(&tab_title, &tab.url),
@@ -956,10 +1134,8 @@ pub fn render_sidebar(
                         }
                     },
                 )
-                .drag_over::<DraggedTab>(|style, _, _, _| {
-                    style
-                        .border_color(subtle_white(0.24))
-                        .bg(subtle_white(0.14))
+                .drag_over::<DraggedTab>(move |style, _, _, _| {
+                    style.border_color(pal.accent).bg(pal.chip)
                 })
                 .on_drop::<DraggedTab>(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
                     this.controller.update(cx, |c, cx| {
@@ -1004,57 +1180,35 @@ pub fn render_sidebar(
                     &tab.url,
                     tab.display_title(),
                     tab.is_loading,
-                    16.0,
+                    fav_icon_px,
                     &theme,
                 ))
+                // Loaded (or audible) but not on screen: small dot under the icon.
                 .when(!is_active && (is_loaded || tab.is_playing_audio), |d| {
-                    let dot_alpha = if tab.is_playing_audio { 0.72 } else { 0.42 };
+                    let dot = if tab.is_playing_audio { pal.accent } else { pal.dim };
                     d.child(
                         div()
                             .absolute()
-                            .bottom(px(3.))
+                            .bottom(px(4.))
                             .left_0()
                             .right_0()
                             .flex()
                             .justify_center()
-                            .child(
-                                div()
-                                    .w(px(4.))
-                                    .h(px(4.))
-                                    .rounded_full()
-                                    .bg(subtle_white(dot_alpha)),
-                            ),
+                            .child(div().w(px(4.)).h(px(4.)).rounded_full().bg(dot)),
                     )
                 })
-                .with_spring(
-                    SharedString::from(format!("fav-spring-{}", tid.0)),
-                    SpringAnimation::new(SpringConfig::new(340.0, 37.0, 1.0)).to(is_active),
-                    |el, phase| {
-                        let bg = phase.interpolate_clamped(
-                            rgba(ORBIT_GLASS),
-                            subtle_white(0.15),
-                        );
-                        let border = phase.interpolate_clamped(
-                            rgba(ORBIT_STROKE),
-                            rgba(ORBIT_HIGHLIGHT),
-                        );
-                        el.bg(bg).border_color(border)
-                    },
-                )
                 .into_any_element()
         })
         .collect();
 
-    let fav_drop_bg = subtle_white(0.08);
     let no_favs = fav_tiles.is_empty();
     let favorites_section = div()
         .id("sb-fav-scroll")
-        .flex_shrink_0()
-        .max_h(px(136.))
-        .min_h(px(38.))
+        .flex_none()
+        // Three rows of tiles; more scroll.
+        .max_h(px(3.0 * fav_tile_h + 2.0 * 6.0))
         .overflow_y_scroll()
-        .px_2p5()
-        .pb_2()
+        .mb(px(BLOCK_GAP))
         .on_drop::<DraggedTab>(cx.listener(|this, dragged: &DraggedTab, _, cx| {
             this.controller.update(cx, |c, cx| {
                 c.promote_to_favorite_at(dragged.tab_id, None, cx);
@@ -1065,16 +1219,16 @@ pub fn render_sidebar(
             d.child(
                 div()
                     .w_full()
-                    .h(px(30.))
-                    .rounded_lg()
+                    .h(px(fav_tile_h))
+                    .rounded(px(10.))
                     .border_1()
-                    .border_color(subtle_white(0.08))
+                    .border_color(pal.chip)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_xs()
-                    .text_color(hex_rgba(theme.text_muted, 0.6))
-                    .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(fav_drop_bg))
+                    .text_size(px(12.))
+                    .text_color(pal.label)
+                    .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface_hover))
                     .child("Drop tab here for Favorites"),
             )
         })
@@ -1084,14 +1238,14 @@ pub fn render_sidebar(
                     .w_full()
                     .grid()
                     .grid_cols(fav_cols)
-                    .gap_1p5()
-                    .rounded_lg()
-                    .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(fav_drop_bg))
+                    .gap(px(6.))
+                    .rounded(px(10.))
+                    .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface))
                     .children(fav_tiles),
             )
         });
 
-    // 4. Quiet Space / Pinned Section (Recursive Folders + Pinned Tabs)
+    // 4. Pinned section (Space header, recursive folders + pinned tabs).
     let space_id = space.as_ref().map(|s| s.id);
     let rename: RenameState = win
         .controller
@@ -1100,7 +1254,6 @@ pub fn render_sidebar(
         .map(|t| (t, win.rename_input.clone()));
     let pinned_rows = render_pinned_nodes(
         &pinned_nodes,
-        0,
         &rename,
         space_id,
         win.hovered_tab,
@@ -1117,13 +1270,13 @@ pub fn render_sidebar(
         active_tab_id,
         hide_folder_counts,
         &theme,
-        accent_gpui,
+        pal,
         cx,
     );
 
     // Bring the active row into view when the active tab changes (never on plain re-renders,
     // so manual scrolling is left alone). Child order of `sb-scroll-tabs`: pinned header,
-    // top-level pinned rows, divider, New Tab row, Today rows.
+    // top-level pinned rows, spacer, Open Tabs header, New Tab row, Today rows.
     if win.last_scrolled_tab != active_tab_id {
         win.last_scrolled_tab = active_tab_id;
         if let Some(active) = active_tab_id {
@@ -1145,7 +1298,7 @@ pub fn render_sidebar(
                 target = today_tabs
                     .iter()
                     .position(|(t, _, _)| t.id == active)
-                    .map(|i| 1 + rendered_pinned + 2 + i);
+                    .map(|i| 1 + rendered_pinned + 3 + i);
             }
             if let Some(ix) = target {
                 win.tabs_scroll.scroll_to_item(ix);
@@ -1153,25 +1306,18 @@ pub fn render_sidebar(
         }
     }
 
-    let pin_hdr_drop_bg = subtle_white(0.08);
     let space_name_for_ctx = active_space_name.clone();
-    let is_pinned_hdr_hovered = win.hovered_pinned_hdr;
     let space_rename_input = rename_input_for(&rename, SidebarRename::Space(active_space_id));
     let pinned_header = div()
         .id("sb-pinned-hdr")
         .flex()
+        .flex_none()
         .items_center()
         .justify_between()
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-            if this.hovered_pinned_hdr != *hovered {
-                this.hovered_pinned_hdr = *hovered;
-                cx.notify();
-            }
-        }))
-        .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pin_hdr_drop_bg))
+        .h(px(28.))
+        .pl(px(8.))
+        .rounded(px(8.))
+        .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface_hover))
         .on_drop::<DraggedTab>(cx.listener(|this, dragged: &DraggedTab, _, cx| {
             this.controller.update(cx, |c, cx| {
                 c.move_tab_to_pinned(dragged.tab_id, None, None, cx);
@@ -1194,50 +1340,36 @@ pub fn render_sidebar(
             None => d.child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .truncate()
-                    .text_xs()
-                    .text_color(hex_rgba(theme.text_muted, 0.72))
-                    .child(SharedString::from(active_space_name)),
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.label)
+                    .child(SharedString::from(active_space_name.to_uppercase())),
             ),
         })
         .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .child(
-                    icon_btn("sb-new-folder", "+", subtle_white(0.08))
-                        .px_1p5()
-                        .text_color(hex_rgba(theme.text_muted, 0.85))
-                        .tooltip(tip("New Folder"))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            if let Some(sid) = space_id {
-                                this.controller.update(cx, |c, cx| {
-                                    let count = c
-                                        .data
-                                        .active_space()
-                                        .map(|s| s.pinned.len() + 1)
-                                        .unwrap_or(1);
-                                    c.data.create_folder(sid, format!("Folder {count}"), None);
-                                    c.save_now();
-                                    cx.notify();
-                                });
-                            }
-                        })),
-                )
-                .with_spring(
-                    "sb-pinned-hdr-actions",
-                    SpringAnimation::new(SpringConfig::new(360.0, 38.0, 1.0))
-                        .to(is_pinned_hdr_hovered),
-                    |el, phase| {
-                        let alpha = phase.0.clamp(0.0, 1.0);
-                        el.opacity(alpha).when(alpha < 0.02, |d| d.invisible())
-                    },
-                ),
+            square_btn("sb-new-folder", 28.0, pal)
+                .tooltip(tip("New Folder"))
+                .child(icon(ICON_PLUS, 16.0, pal.icon))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(sid) = space_id {
+                        this.controller.update(cx, |c, cx| {
+                            let count = c
+                                .data
+                                .active_space()
+                                .map(|s| s.pinned.len() + 1)
+                                .unwrap_or(1);
+                            c.data.create_folder(sid, format!("Folder {count}"), None);
+                            c.save_now();
+                            cx.notify();
+                        });
+                    }
+                })),
         );
 
-    // 5. Hairline Divider with inline `↓ Clear`, `+ New Tab` row, and Today Tabs
+    // 5. Open Tabs block: header with `Clear`, `New tab` row, and the Today tabs.
     let has_today_tabs = !today_tabs.is_empty();
     let today_rows: Vec<_> = today_tabs
         .iter()
@@ -1255,36 +1387,47 @@ pub fn render_sidebar(
                 &folders_in_space,
                 active_space_id,
                 &all_spaces,
-                0,
                 visible_ids.contains(&tid),
                 active_tab_id == Some(tid),
                 win.hovered_tab == Some(tid),
                 win.selected_tabs.contains(&tid),
                 !win.seen_tab_ids.contains(&tid),
                 &theme,
-                accent_gpui,
+                pal,
                 cx,
             )
         })
         .collect();
 
-    let today_hdr_drop_bg = subtle_white(0.08);
-    let divider_clear_row = div()
+    let open_tabs_header = div()
         .id("sb-today-divider")
         .flex()
+        .flex_none()
         .items_center()
-        .gap_2()
-        .px_1()
-        .py_1()
-        .rounded_md()
-        .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(today_hdr_drop_bg))
+        .justify_between()
+        .h(px(28.0 + 9.0))
+        .pt(px(8.))
+        .pl(px(8.))
+        .mb(px(4.))
+        .border_t_1()
+        .border_color(pal.chip)
+        .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface_hover))
         .on_drop::<DraggedTab>(cx.listener(|this, dragged: &DraggedTab, _, cx| {
             this.controller.update(cx, |c, cx| {
                 c.move_tab_to_today(dragged.tab_id, None, cx);
             });
             this.clear_tab_drag(cx);
         }))
-        .child(div().flex_1().h(px(1.)).bg(subtle_white(0.08)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(pal.label)
+                .child("OPEN TABS"),
+        )
         .when(has_today_tabs, |d| {
             d.child(
                 div()
@@ -1292,40 +1435,37 @@ pub fn render_sidebar(
                     .flex()
                     .flex_none()
                     .items_center()
-                    .px_1p5()
-                    .h(px(20.))
-                    .rounded_md()
+                    .px(px(8.))
+                    .h(px(28.))
+                    .rounded(px(6.))
                     .cursor_pointer()
-                    .text_xs()
-                    .text_color(hex_rgba(theme.text_muted, 0.72))
-                    .hover(|s| {
-                        s.bg(subtle_white(0.06))
-                            .text_color(hex_rgba(theme.text_primary, 0.9))
-                    })
+                    .text_size(px(12.))
+                    .text_color(pal.icon)
+                    .hover(move |s| s.bg(pal.row_hover).text_color(pal.text))
                     .tooltip(tip("Clear All Unpinned Today Tabs"))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         this.controller.update(cx, |c, cx| c.clear_today_tabs(cx));
                     }))
-                    .child("↓ Clear"),
+                    .child("Clear"),
             )
         });
 
     let new_tab_row = div()
         .id("sb-new-tab")
         .flex()
+        .flex_none()
         .items_center()
-        .gap_2()
+        .gap(px(10.))
         .w_full()
-        .h(px(30.))
-        .px_2()
-        .rounded_lg()
+        .h(px(ROW_H))
+        .px(px(8.))
+        .rounded(px(8.))
         .cursor_pointer()
-        .hover(|s| s.bg(subtle_white(0.06)))
-        .text_xs()
-        .text_color(hex_rgba(theme.text_muted, 0.78))
+        .hover(move |s| s.bg(pal.row_hover))
+        .text_color(pal.icon)
         .tooltip(tip("New Tab (Ctrl+T)"))
-        .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(today_hdr_drop_bg))
+        .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface_hover))
         .on_drop::<DraggedTab>(cx.listener(|this, dragged: &DraggedTab, _, cx| {
             this.controller.update(cx, |c, cx| {
                 c.move_tab_to_today(dragged.tab_id, None, cx);
@@ -1337,21 +1477,33 @@ pub fn render_sidebar(
             this.controller
                 .update(cx, |c, cx| c.open_new_tab_page(cx));
         }))
-        .child("+")
-        .child("New Tab");
+        .child(icon(ICON_PLUS, 16.0, pal.icon))
+        .child(div().flex_1().min_w_0().truncate().child("New tab"))
+        .when(!compact && !new_tab_hint.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.))
+                    .text_color(pal.label)
+                    .child(SharedString::from(new_tab_hint.replace('+', " "))),
+            )
+        });
 
-    // 6. Media Controls Bar (docked at the bottom of the sidebar whenever media is playing)
+    // 6. Mini media player: only for a tab playing in the background (not on screen).
     let has_media = media_tab_opt.is_some();
-    let media_dock_info = media_tab_opt
-        .as_ref()
-        .map(|t| (t.id, t.is_muted, t.media_title.clone().unwrap_or_else(|| t.display_title().to_owned())));
-    if let Some(media_tab) = media_tab_opt {
-        let label = media_tab
-            .media_title
-            .clone()
-            .unwrap_or_else(|| media_tab.display_title().to_owned());
+    if let Some((media_tab, media_icon)) = media_tab_opt {
         win.media_settled.set(false);
-        win.last_media_snapshot = Some((media_tab.id, label, media_tab.is_muted));
+        win.last_media_snapshot = Some(MediaSnapshot {
+            tab_id: media_tab.id,
+            title: media_tab
+                .media_title
+                .clone()
+                .unwrap_or_else(|| media_tab.display_title().to_owned()),
+            url: media_tab.url.clone(),
+            favicon: media_icon,
+            muted: media_tab.is_muted,
+            playing: media_tab.is_playing_audio,
+        });
     } else {
         win.media_trigger_hovered = false;
         win.media_panel_hovered = false;
@@ -1362,147 +1514,178 @@ pub fn render_sidebar(
     let show_media_panel = has_media;
 
     let media_settled_flag = win.media_settled.clone();
-    let media_card: Option<AnyElement> = win.last_media_snapshot.clone().map(|(mid, label, muted)| {
-        orbit_glass(
-            div()
-                .w_full()
-                .px_2()
-                .py(px(6.))
-                .rounded(px(10.))
-                .flex()
-                .flex_col()
-                .gap(px(4.)),
-        )
-        .border_color(hex_rgba(theme.accent, 0.48))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_1p5()
-                .child(
-                    div()
-                        .id("mini-media-jump")
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .cursor_pointer()
-                        .tooltip(tip("Jump to Playing Tab"))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.controller.update(cx, |c, cx| c.activate_tab(mid, cx));
-                        }))
-                        .child(div().text_xs().text_color(accent_gpui).child("♫"))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(hex_rgba(theme.text_primary, 0.95))
-                                .truncate()
-                                .child(SharedString::from(label)),
+    let media_card: Option<AnyElement> = win.last_media_snapshot.clone().map(|m| {
+        let mid = m.tab_id;
+        let status = if m.muted {
+            "Muted"
+        } else if m.playing {
+            "Playing"
+        } else {
+            "Paused"
+        };
+        let site = display_host(&m.url);
+        // Narrow sidebar: 28 + 32 + 32 + 28 + 3 * 4 = 132px still fits a 180px sidebar.
+        let (skip_w, wide_w) = if compact { (28.0, 32.0) } else { (32.0, 44.0) };
+        let small_btn = |id: &'static str, data: &'static [u8], tip_label: &'static str| {
+            square_btn(id, 28.0, pal)
+                .tooltip(tip(tip_label))
+                .child(icon(data, 16.0, pal.icon))
+        };
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .pt(px(10.))
+            .px(px(8.))
+            .pb(px(6.))
+            .rounded(px(12.))
+            .bg(pal.surface)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .h(px(32.))
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .id("mini-media-jump")
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .cursor_pointer()
+                            .tooltip(tip("Jump to Playing Tab"))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.controller.update(cx, |c, cx| c.activate_tab(mid, cx));
+                            }))
+                            .child(render_site_icon(
+                                SharedString::from("mini-media-icon"),
+                                m.favicon.clone(),
+                                &m.url,
+                                &m.title,
+                                false,
+                                20.0,
+                                &theme,
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .line_height(px(17.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text)
+                                            .truncate()
+                                            .child(SharedString::from(m.title.clone())),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .line_height(px(15.))
+                                            .text_color(pal.label)
+                                            .truncate()
+                                            .child(SharedString::from(format!("{site} · {status}"))),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        small_btn("mini-media-pip", ICON_PIP, "Picture-in-Picture (Alt+P)").on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.controller
+                                    .update(cx, |c, cx| c.toggle_picture_in_picture(mid, cx));
+                            }),
                         ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_0p5()
-                        .child(
-                            icon_btn("mini-media-pip", "⧉", hover_bg)
-                                .h(px(22.))
-                                .px_1()
-                                .tooltip(tip("Picture-in-Picture (Alt+P)"))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.controller
-                                        .update(cx, |c, cx| c.toggle_picture_in_picture(mid, cx));
-                                })),
-                        )
-                        .child(
-                            div()
-                                .id("mini-media-mute")
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .h(px(22.))
-                                .px_1()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(hover_bg))
-                                .tooltip(tip(if muted { "Unmute Tab" } else { "Mute Tab" }))
-                                .child(
-                                    svg()
-                                        .data(if muted { VOLUME_OFF_SVG } else { VOLUME_ON_SVG })
-                                        .size(px(12.))
-                                        .text_color(hex_rgba(theme.text_primary, 0.85)),
-                                )
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.controller.update(cx, |c, cx| c.toggle_mute_tab(mid, cx));
-                                })),
-                        ),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap_1()
-                .child(
-                    icon_btn("mini-media-prev", "", hover_bg)
-                        .h(px(22.))
-                        .px_2()
-                        .child(
-                            svg()
-                                .data(SKIP_BACK_SVG)
-                                .size(px(11.))
-                                .text_color(hex_rgba(theme.text_primary, 0.88)),
-                        )
-                        .tooltip(tip("Previous / Rewind 10s"))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.controller.update(cx, |c, cx| c.media_prev_track(mid, cx));
-                        })),
-                )
-                .child(
-                    icon_btn("mini-media-play-pause", "", hex_rgba(theme.accent, 0.30))
-                        .h(px(22.))
-                        .px_2p5()
-                        .bg(hex_rgba(theme.accent, 0.18))
-                        .child(
-                            svg()
-                                .data(PAUSE_SVG)
-                                .size(px(11.))
-                                .text_color(hex_rgba(theme.text_primary, 0.98)),
-                        )
-                        .tooltip(tip("Pause / Play"))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.controller
-                                .update(cx, |c, cx| c.media_toggle_play_pause(mid, cx));
-                        })),
-                )
-                .child(
-                    icon_btn("mini-media-next", "", hover_bg)
-                        .h(px(22.))
-                        .px_2()
-                        .child(
-                            svg()
-                                .data(SKIP_FORWARD_SVG)
-                                .size(px(11.))
-                                .text_color(hex_rgba(theme.text_primary, 0.88)),
-                        )
-                        .tooltip(tip("Next / Forward 10s"))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.controller.update(cx, |c, cx| c.media_next_track(mid, cx));
-                        })),
-                ),
-        )
-        .into_any_element()
+                    )
+                    .child(small_btn("mini-media-close", ICON_CLOSE, "Close Tab").on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.controller.update(cx, |c, cx| c.close_tab(mid, cx));
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(if compact { 4. } else { 12. }))
+                    .child(
+                        square_btn("mini-media-prev", skip_w, pal)
+                            .tooltip(tip("Previous / Rewind 10s"))
+                            .child(icon(ICON_SKIP_BACK, 16.0, pal.icon))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.controller.update(cx, |c, cx| c.media_prev_track(mid, cx));
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("mini-media-play-pause")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .w(px(wide_w))
+                            .h(px(32.))
+                            .rounded(px(8.))
+                            .bg(pal.accent)
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.85))
+                            .tooltip(tip("Pause / Play"))
+                            .child(icon(
+                                if m.playing { ICON_PAUSE } else { ICON_PLAY },
+                                16.0,
+                                pal.on_accent,
+                            ))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.controller
+                                    .update(cx, |c, cx| c.media_toggle_play_pause(mid, cx));
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("mini-media-mute")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .w(px(wide_w))
+                            .h(px(32.))
+                            .rounded(px(8.))
+                            .bg(pal.chip)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(pal.guide))
+                            .tooltip(tip(if m.muted { "Unmute Tab" } else { "Mute Tab" }))
+                            .child(icon(
+                                if m.muted { ICON_VOLUME_OFF } else { ICON_VOLUME_ON },
+                                16.0,
+                                pal.text,
+                            ))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.controller.update(cx, |c, cx| c.toggle_mute_tab(mid, cx));
+                            })),
+                    )
+                    .child(
+                        square_btn("mini-media-next", skip_w, pal)
+                            .tooltip(tip("Next / Forward 10s"))
+                            .child(icon(ICON_SKIP_FORWARD, 16.0, pal.icon))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.controller.update(cx, |c, cx| c.media_next_track(mid, cx));
+                            })),
+                    ),
+            )
+            .into_any_element()
     });
 
+    // Card: 10 + 32 (title row) + 6 + 32 (controls) + 6 = 86px, plus 8px above it.
+    const MEDIA_CARD_H: f32 = 86.0;
+    const MEDIA_GAP: f32 = 8.0;
     let mini_media = div()
         .id("sb-mini-media-host")
-        .mx_2p5()
+        .flex_none()
         .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
             if this.media_panel_hovered != *hovered {
                 this.media_panel_hovered = *hovered;
@@ -1519,13 +1702,13 @@ pub fn render_sidebar(
                         media_settled_flag.set(true);
                     }
                     el.h(px(0.))
-                        .pb(px(0.))
+                        .pt(px(0.))
                         .opacity(0.0)
                         .overflow_hidden()
                         .invisible()
                 } else {
-                    el.h(px(66.0 * t))
-                        .pb(px(6.0 * t))
+                    el.h(px((MEDIA_CARD_H + MEDIA_GAP) * t))
+                        .pt(px(MEDIA_GAP * t))
                         .opacity(t)
                         .overflow_hidden()
                         .when(t < 0.02, |d| d.invisible())
@@ -1534,14 +1717,14 @@ pub fn render_sidebar(
             },
         );
 
-    // 6a. Status Toast Notification (docked at the bottom of the sidebar)
+    // 6a. Status Toast Notification (docked above the footer).
     let toast_a = toast_alpha.clamp(0.0, 1.0);
     let status_toast: Option<AnyElement> = if toast_a > 0.02 {
         toast_msg.map(|msg| {
             div()
-                .mx_2p5()
-                .h(px(34.0 * toast_a))
-                .pb(px(6.0 * toast_a))
+                .flex_none()
+                .h(px(36.0 * toast_a))
+                .pt(px(8.0 * toast_a))
                 .overflow_hidden()
                 .opacity(toast_a)
                 .child(
@@ -1573,8 +1756,7 @@ pub fn render_sidebar(
     } else {
         None
     };
-
-    // 6b. Downloads Flyout (tucked behind bottom dock `↓` progress pill; reveals on hover or click)
+    // 6b. Downloads Flyout (above the footer's downloads button; reveals on hover or click)
     let active_downloads_count = downloads_snapshot
         .iter()
         .filter(|d| d.status == DownloadStatus::InProgress)
@@ -1862,7 +2044,7 @@ pub fn render_sidebar(
 
     let downloads_flyout = div()
         .id("sb-downloads-flyout-host")
-        .mx_2p5()
+        .flex_none()
         .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
             if this.downloads_flyout_hovered != *hovered {
                 this.downloads_flyout_hovered = *hovered;
@@ -1876,13 +2058,13 @@ pub fn render_sidebar(
                 let t = phase.0.clamp(0.0, 1.0);
                 if !show_downloads_flyout && t <= 0.01 {
                     el.h(px(0.))
-                        .pb(px(0.))
+                        .pt(px(0.))
                         .opacity(0.0)
                         .overflow_hidden()
                         .invisible()
                 } else {
-                    el.h(px(dl_flyout_target_h * t))
-                        .pb(px(6.0 * t))
+                    el.h(px((dl_flyout_target_h + 2.0) * t))
+                        .pt(px(8.0 * t))
                         .opacity(t)
                         .overflow_hidden()
                         .when(t < 0.02, |d| d.invisible())
@@ -1891,7 +2073,7 @@ pub fn render_sidebar(
             },
         );
 
-    // 7. Bottom Space & Tool Dock
+    // 7. Footer: Space switcher strip, then profile button + tools + sidebar settings.
     let space_buttons: Vec<_> = spaces_snapshot
         .into_iter()
         .map(|(sid, sp_icon, sp_name)| {
@@ -1906,9 +2088,8 @@ pub fn render_sidebar(
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .w(px(26.))
-                .h(px(26.))
-                .rounded_md()
+                .size(px(28.))
+                .rounded(px(8.))
                 .border_1()
                 .border_color(transparent_black())
                 .cursor_pointer()
@@ -1918,8 +2099,8 @@ pub fn render_sidebar(
                     theme.border,
                     theme.text_primary,
                 ))
-                .when(!is_cur, |d| d.hover(move |s| s.bg(hover_bg)))
-                .text_xs()
+                .when(!is_cur, |d| d.hover(move |s| s.bg(pal.row_hover)))
+                .text_size(px(13.))
                 .child(SharedString::from(sp_icon))
                 .drag_over::<DraggedTab>(move |style, _, _, _| {
                     style
@@ -1956,13 +2137,96 @@ pub fn render_sidebar(
                             hex_rgba(theme_text_muted, 1.0),
                             hex_rgba(theme_text_primary, 1.0),
                         );
-                        el.when(t > 0.005, |d| d.bg(hex_rgba(theme_accent, 0.28 * t)))
+                        el.when(t > 0.005, |d| d.bg(hex_rgba(theme_accent, 0.22 * t)))
                             .border_color(hex_rgba(theme_accent, t))
                             .text_color(text_col)
                     },
                 )
         })
         .collect();
+
+    let spaces_row = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .h(px(28.))
+        .child(
+            div()
+                .id("dock-spaces-scroll")
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .flex_1()
+                .min_w_0()
+                .overflow_x_scroll()
+                .children(space_buttons),
+        )
+        .child(
+            square_btn("dock-add-space", 28.0, pal)
+                .tooltip(tip("Create New Space"))
+                .child(icon(ICON_PLUS, 14.0, pal.icon))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.controller.update(cx, |c, cx| {
+                        c.execute_action(BrowserAction::NewSpace, cx);
+                    });
+                })),
+        );
+
+    let tool_size = if compact { 28.0 } else { 32.0 };
+    let selected_bg = hex_rgba(theme.accent, 0.22);
+    let profile_initial = profile
+        .name
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "•".to_owned());
+    let profile_btn = div()
+        .id("sb-profile-btn")
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(32.))
+        .px(px(if compact { 6. } else { 8. }))
+        .min_w_0()
+        .rounded(px(8.))
+        .cursor_pointer()
+        .hover(move |s| s.bg(pal.row_hover))
+        .tooltip(text_tooltip(
+            format!("Profile: {} · Manage Profiles", profile.name),
+            theme.sidebar_bg,
+            theme.border,
+            theme.text_primary,
+        ))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.controller.update(cx, |c, cx| {
+                c.toggle_settings_page(Some(SettingsSection::Profiles), cx);
+            });
+        }))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(20.))
+                .rounded(px(6.))
+                .bg(pal.accent)
+                .text_size(px(11.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(pal.on_accent)
+                .child(SharedString::from(profile_initial)),
+        )
+        .when(!compact, |d| {
+            d.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(pal.text)
+                    .child(SharedString::from(profile.name.clone())),
+            )
+            .child(icon(ICON_CHEVRON_DOWN, 14.0, pal.icon))
+        });
 
     let dock_settings_tip = text_tooltip(
         format!("Settings · Profile: {} (Ctrl+,)", profile.name),
@@ -1971,215 +2235,127 @@ pub fn render_sidebar(
         theme.text_primary,
     );
 
-    let bottom_dock = div()
+    let downloads_btn = div()
+        .id("dock-downloads-wrap")
         .flex()
+        .flex_none()
         .items_center()
-        .justify_between()
-        .gap_1()
-        .h(px(38.))
-        .px_2p5()
-        .border_t_1()
-        .border_color(hex_rgba(theme.border, 0.45))
+        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            if this.downloads_trigger_hovered != *hovered {
+                this.downloads_trigger_hovered = *hovered;
+                cx.notify();
+            }
+        }))
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .id("dock-spaces-scroll")
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_x_scroll()
-                        .children(space_buttons),
+            square_btn("dock-downloads-btn", tool_size, pal)
+                .relative()
+                .when(has_active_downloads, |d| d.bg(hex_rgba(theme.accent, 0.20)))
+                .when(
+                    !has_active_downloads && (downloads_page_open || win.downloads_flyout_pinned),
+                    |d| d.bg(selected_bg),
                 )
-                .child(
-                    icon_btn("dock-add-space", "+", hover_bg)
-                        .px_1p5()
-                        .text_color(hex_rgba(theme.text_muted, 1.0))
-                        .tooltip(tip("Create New Space"))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.controller.update(cx, |c, cx| {
-                                c.execute_action(BrowserAction::NewSpace, cx);
-                            });
-                        })),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .h_full()
-                .gap_0p5()
-                .when_some(media_dock_info, |d, (mid, muted, title)| {
+                .tooltip(text_tooltip(
+                    if has_active_downloads {
+                        if let Some(p) = overall_dl_progress {
+                            format!(
+                                "Downloading ({active_downloads_count}) · {}% — Click to pin",
+                                (p * 100.0).round() as u32
+                            )
+                        } else {
+                            format!("Downloading ({active_downloads_count}) — Click to pin")
+                        }
+                    } else {
+                        "Downloads (Ctrl+J) — Hover for flyout".to_owned()
+                    },
+                    theme.sidebar_bg,
+                    theme.border,
+                    theme.text_primary,
+                ))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.downloads_flyout_pinned = !this.downloads_flyout_pinned;
+                    cx.notify();
+                }))
+                .child(icon(
+                    ICON_DOWNLOAD,
+                    16.0,
+                    if has_active_downloads { pal.accent } else { pal.icon },
+                ))
+                .when(has_active_downloads, |d| {
+                    let ratio = overall_dl_progress.unwrap_or(0.4).clamp(0.08, 1.0);
                     d.child(
                         div()
-                            .id("dock-media-wrap")
-                            .flex()
-                            .items_center()
-                            .h_full()
-                            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                                if this.media_trigger_hovered != *hovered {
-                                    this.media_trigger_hovered = *hovered;
-                                    cx.notify();
-                                }
-                            }))
+                            .absolute()
+                            .left(px(5.))
+                            .right(px(5.))
+                            .bottom(px(3.))
+                            .h(px(2.5))
+                            .rounded_full()
+                            .bg(pal.chip)
+                            .overflow_hidden()
                             .child(
-                                icon_btn("dock-media-pill", "♫", hover_bg)
-                                    .px_1p5()
-                                    .bg(if muted {
-                                        subtle_white(0.06)
-                                    } else {
-                                        hex_rgba(theme.accent, 0.18)
-                                    })
-                                    .text_color(if muted {
-                                        hex_rgba(theme.text_muted, 0.9)
-                                    } else {
-                                        accent_gpui
-                                    })
-                                    .tooltip(text_tooltip(
-                                        format!("Playing: {title} · Click to open"),
-                                        theme.sidebar_bg,
-                                        theme.border,
-                                        theme.text_primary,
-                                    ))
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        this.controller
-                                            .update(cx, |c, cx| c.activate_tab(mid, cx));
-                                    })),
+                                div()
+                                    .h_full()
+                                    .w(relative(ratio))
+                                    .rounded_full()
+                                    .bg(accent_gpui),
                             ),
                     )
-                })
-                .child(
-                    div()
-                        .id("dock-downloads-wrap")
-                        .flex()
-                        .items_center()
-                        .h_full()
-                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                            if this.downloads_trigger_hovered != *hovered {
-                                this.downloads_trigger_hovered = *hovered;
-                                cx.notify();
-                            }
-                        }))
-                        .child(
-                            div()
-                                .id("dock-downloads-btn")
-                                .relative()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .px_1p5()
-                                .h(px(26.))
-                                .rounded_md()
-                                .text_xs()
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(hover_bg))
-                                .when(has_active_downloads, |d| {
-                                    d.bg(hex_rgba(theme.accent, 0.20))
-                                        .text_color(accent_gpui)
-                                })
-                                .when(
-                                    !has_active_downloads
-                                        && (downloads_page_open || win.downloads_flyout_pinned),
-                                    |d| d.bg(hex_rgba(theme.accent, 0.25)),
-                                )
-                                .when(!has_active_downloads, |d| {
-                                    d.text_color(hex_rgba(theme.text_muted, 1.0))
-                                })
-                                .tooltip(text_tooltip(
-                                    if has_active_downloads {
-                                        if let Some(p) = overall_dl_progress {
-                                            format!(
-                                                "Downloading ({active_downloads_count}) · {}% — Click to pin",
-                                                (p * 100.0).round() as u32
-                                            )
-                                        } else {
-                                            format!("Downloading ({active_downloads_count}) — Click to pin")
-                                        }
-                                    } else {
-                                        "Downloads (Ctrl+J) — Hover for flyout".to_owned()
-                                    },
-                                    theme.sidebar_bg,
-                                    theme.border,
-                                    theme.text_primary,
-                                ))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.downloads_flyout_pinned = !this.downloads_flyout_pinned;
-                                    cx.notify();
-                                }))
-                                .child("↓")
-                                .when(has_active_downloads, |d| {
-                                    let ratio = overall_dl_progress.unwrap_or(0.4).clamp(0.08, 1.0);
-                                    d.child(
-                                        div()
-                                            .absolute()
-                                            .left(px(3.))
-                                            .right(px(3.))
-                                            .bottom(px(2.))
-                                            .h(px(2.5))
-                                            .rounded_full()
-                                            .bg(subtle_white(0.16))
-                                            .overflow_hidden()
-                                            .child(
-                                                div()
-                                                    .h_full()
-                                                    .w(relative(ratio))
-                                                    .rounded_full()
-                                                    .bg(accent_gpui),
-                                            ),
-                                    )
-                                }),
-                        ),
-                )
-                .child(
-                    icon_btn("dock-easels", "◫", hover_bg)
-                        .px_1p5()
-                        .when(active_is_easels, |d| {
-                            d.bg(hex_rgba(theme.accent, 0.25))
-                        })
-                        .text_color(hex_rgba(theme.text_muted, 1.0))
-                        .tooltip(tip("Easels (arona://easels)"))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.controller.update(cx, |c, cx| {
-                                c.open_easels_page(cx);
-                            });
-                        })),
-                )
-                .child(
-                    icon_btn("dock-lib", "▤", hover_bg)
-                        .px_1p5()
-                        .when(active_drawer == Some(DrawerTab::Library), |d| {
-                            d.bg(hex_rgba(theme.accent, 0.25))
-                        })
-                        .text_color(hex_rgba(theme.text_muted, 1.0))
-                        .tooltip(tip("History & Downloads"))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.controller.update(cx, |c, cx| {
-                                c.toggle_drawer(DrawerTab::Library, cx);
-                            });
-                        })),
-                )
-                .child(
-                    icon_btn("dock-settings", "⚙", hover_bg)
-                        .px_1p5()
-                        .when(settings_page_open, |d| {
-                            d.bg(hex_rgba(theme.accent, 0.25))
-                        })
-                        .text_color(hex_rgba(theme.text_muted, 1.0))
-                        .tooltip(dock_settings_tip)
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.controller.update(cx, |c, cx| {
-                                c.toggle_settings_page(None, cx);
-                            });
-                        })),
-                ),
+                }),
         );
+
+    let footer_row = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(2.))
+        .child(profile_btn)
+        .child(div().flex_1())
+        .child(downloads_btn)
+        .child(
+            square_btn("dock-easels", tool_size, pal)
+                .when(active_is_easels, |d| d.bg(selected_bg))
+                .tooltip(tip("Easels (arona://easels)"))
+                .child(icon(ICON_EASELS, 16.0, pal.icon))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.controller.update(cx, |c, cx| {
+                        c.open_easels_page(cx);
+                    });
+                })),
+        )
+        .child(
+            square_btn("dock-lib", tool_size, pal)
+                .when(active_drawer == Some(DrawerTab::Library), |d| d.bg(selected_bg))
+                .tooltip(tip("History & Downloads"))
+                .child(icon(ICON_LIBRARY, 16.0, pal.icon))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.controller.update(cx, |c, cx| {
+                        c.toggle_drawer(DrawerTab::Library, cx);
+                    });
+                })),
+        )
+        .child(
+            square_btn("dock-settings", tool_size, pal)
+                .when(settings_page_open, |d| d.bg(selected_bg))
+                .tooltip(dock_settings_tip)
+                .child(icon(ICON_SLIDERS, 16.0, pal.icon))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.controller.update(cx, |c, cx| {
+                        c.toggle_settings_page(None, cx);
+                    });
+                })),
+        );
+
+    let footer = div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap(px(8.))
+        .pt(px(BLOCK_GAP))
+        // The space switcher is only useful with a second space (Settings can add one).
+        .when(can_delete_space, |d| d.child(spaces_row))
+        .child(footer_row);
+
+    let show_open_tabs = !today_tabs.is_empty() || win.dragging_tab_id.is_some();
 
     let tabs_scroll = div()
         .id("sb-scroll-tabs")
@@ -2188,8 +2364,7 @@ pub fn render_sidebar(
         .flex_1()
         .overflow_y_scroll()
         .track_scroll(&win.tabs_scroll)
-        .px_2p5()
-        .gap_0p5()
+        .gap(px(ROW_GAP))
         .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
             if ev.click_count() == 2 {
                 this.controller.update(cx, |c, cx| {
@@ -2199,8 +2374,11 @@ pub fn render_sidebar(
         }))
         .child(pinned_header)
         .children(pinned_rows)
-        .child(divider_clear_row)
-        .child(new_tab_row)
+        // Pushes the Open Tabs block to the bottom while everything fits; collapses to
+        // `BLOCK_GAP` once the list scrolls.
+        .child(div().flex_1().min_h(px(BLOCK_GAP)))
+        // Only with tabs open, or while dragging a tab (the header is where it is unpinned).
+        .when(show_open_tabs, |d| d.child(open_tabs_header).child(new_tab_row))
         .children(today_rows);
 
     let tabs_section: AnyElement = if win.space_switch_seq > 0 {
@@ -2209,17 +2387,16 @@ pub fn render_sidebar(
             .flex()
             .flex_col()
             .flex_1()
+            .min_h_0()
             .overflow_hidden()
             .child(
-                tabs_scroll.with_animation(
+                tabs_scroll.relative().with_animation(
                     SharedString::from(format!("sb-space-fade-{}", win.space_switch_seq)),
                     Animation::new(Duration::from_millis(280)).with_easing(ease_out_cubic),
                     move |el, delta| {
                         let t = delta.clamp(0.0, 1.0);
                         let offset = (1.0 - t) * 56.0 * dir;
-                        el.opacity(0.25 + 0.75 * t)
-                            .pl(px((10.0 + offset).max(0.0)))
-                            .pr(px((10.0 - offset).max(0.0)))
+                        el.opacity(0.25 + 0.75 * t).left(px(offset))
                     },
                 ),
             )
@@ -2248,6 +2425,10 @@ pub fn render_sidebar(
                 .flex()
                 .flex_col()
                 .overflow_hidden()
+                .px(px(BLOCK_GAP))
+                .pb(px(BLOCK_GAP))
+                .text_size(px(13.))
+                .text_color(pal.text)
                 .opacity(content_alpha)
                 .when(content_alpha < 0.02, |d| d.invisible())
                 .child(top_row)
@@ -2257,7 +2438,7 @@ pub fn render_sidebar(
                 .children(status_toast)
                 .child(downloads_flyout)
                 .child(mini_media)
-                .child(bottom_dock),
+                .child(footer),
         )
         .child(
             div()
@@ -2266,7 +2447,8 @@ pub fn render_sidebar(
                 .top_0()
                 .bottom_0()
                 .right_0()
-                .w(px(5.))
+                .w(px(8.))
+                .cursor_col_resize()
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, ev: &MouseDownEvent, _, _| {
@@ -2279,12 +2461,11 @@ pub fn render_sidebar(
         .into_any_element()
 }
 
-/// Recursively renders pinned `SidebarNode` trees with accordion spring animation,
-/// rotating inline SVG chevron, fading child count, and soft hover actions.
+/// Recursively renders pinned `SidebarNode` trees: folder rows with a rotating chevron and an
+/// accordion spring for their children (indented behind a 1px guide line), plus tab rows.
 #[allow(clippy::too_many_arguments)]
 fn render_pinned_nodes(
     nodes: &[SidebarNode],
-    depth: usize,
     rename: &RenameState,
     space_id: Option<SpaceId>,
     hovered_tab: Option<TabId>,
@@ -2301,10 +2482,9 @@ fn render_pinned_nodes(
     active_tab_id: Option<TabId>,
     hide_folder_counts: bool,
     theme: &arona_core::SpaceTheme,
-    accent_gpui: Rgba,
+    pal: Palette,
     cx: &mut Context<BrowserWindow>,
 ) -> Vec<AnyElement> {
-    let hover_bg = subtle_white(0.08);
     let tip = |label: &'static str| text_tooltip(label, theme.sidebar_bg, theme.border, theme.text_primary);
 
     nodes
@@ -2313,14 +2493,13 @@ fn render_pinned_nodes(
             SidebarNode::Folder {
                 id: folder_id,
                 name,
-                icon,
+                icon: folder_icon,
                 collapsed,
                 children,
             } => {
                 let folder_id = *folder_id;
                 let collapsed = *collapsed;
                 let child_count = children.len();
-                let indent = px(8.0 + depth as f32 * 14.0);
                 let folder_drop_bg = hex_rgba(theme.accent, 0.18);
                 let is_folder_hovered = hovered_folder == Some(folder_id);
                 let is_live_folder = live_folder_ids.contains(&folder_id);
@@ -2331,7 +2510,6 @@ fn render_pinned_nodes(
                 let open_h = calculate_nodes_height(children, pinned_tabs_map);
                 let child_elements = render_pinned_nodes(
                     children,
-                    depth + 1,
                     rename,
                     space_id,
                     hovered_tab,
@@ -2348,7 +2526,7 @@ fn render_pinned_nodes(
                     active_tab_id,
                     hide_folder_counts,
                     theme,
-                    accent_gpui,
+                    pal,
                     cx,
                 );
 
@@ -2358,14 +2536,16 @@ fn render_pinned_nodes(
                     .relative()
                     .overflow_hidden()
                     .flex()
+                    .flex_none()
                     .items_center()
-                    .justify_between()
-                    .pl(indent)
-                    .pr_1p5()
-                    .h(px(28.))
+                    .gap(px(10.))
+                    .px(px(8.))
+                    .h(px(ROW_H))
                     .rounded(px(8.))
                     .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
+                    .text_color(if collapsed { pal.icon } else { pal.text })
+                    .when(!collapsed, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .hover(move |s| s.bg(pal.row_hover))
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         if *hovered {
                             if this.hovered_folder != Some(folder_id) {
@@ -2483,96 +2663,81 @@ fn render_pinned_nodes(
                         }
                     }))
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_xs()
-                            .text_color(hex_rgba(theme.text_primary, 0.92))
-                            .child(
-                                svg()
-                                    .data(CHEVRON_SVG)
-                                    .size(px(10.))
-                                    .flex_shrink_0()
-                                    .text_color(hex_rgba(theme.text_muted, 0.9))
-                                    .with_spring(
-                                        SharedString::from(format!("folder-chev-{}", folder_id.0)),
-                                        SpringAnimation::new(SpringConfig::new(300.0, 35.0, 1.0))
-                                            .to(!collapsed),
-                                        |el, phase| {
-                                            let t = phase.0.clamp(0.0, 1.0);
-                                            el.with_transformation(Transformation::rotate(radians(
-                                                t * std::f32::consts::FRAC_PI_2,
-                                            )))
-                                        },
-                                    ),
-                            )
-                            .when(!icon.is_empty() && icon != "📁", |d| {
-                                d.child(SharedString::from(icon.clone()))
-                            })
-                            .map(|d| match folder_rename_input {
-                                Some(input) => d.child(rename_field(input)),
-                                None => d.child(div().truncate().child(SharedString::from(name.clone()))),
-                            })
-                            .when(is_live_folder, |d| {
-                                d.child(
-                                    div()
-                                        .flex_none()
-                                        .px(px(5.))
-                                        .py(px(1.))
-                                        .rounded_full()
-                                        .bg(hex_rgba(0x10b981, 0.18))
-                                        .border_1()
-                                        .border_color(hex_rgba(0x34d399, 0.45))
-                                        .text_size(px(9.))
-                                        .line_height(px(12.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(hex_rgba(0x34d399, 0.98))
-                                        .child("LIVE"),
-                                )
-                            })
-                            .when(child_count > 0 && !hide_folder_counts, |d| {
-                                d.child(
-                                    div()
-                                        .text_color(hex_rgba(theme.text_muted, 0.7))
-                                        .child(format!("({child_count})"))
-                                        .with_spring(
-                                            SharedString::from(format!(
-                                                "folder-cnt-{}",
-                                                folder_id.0
-                                            )),
-                                            SpringAnimation::new(SpringConfig::new(
-                                                300.0, 35.0, 1.0,
-                                            ))
-                                            .to(!collapsed),
-                                            |el, phase| {
-                                                let t = phase.0.clamp(0.0, 1.0);
-                                                if t >= 0.98 {
-                                                    el.w(px(0.))
-                                                        .opacity(0.0)
-                                                        .overflow_hidden()
-                                                        .invisible()
-                                                } else {
-                                                    let alpha = (1.0 - t).clamp(0.0, 1.0);
-                                                    el.opacity(alpha)
-                                                        .when(alpha < 0.02, |d| d.invisible())
-                                                }
-                                            },
-                                        ),
-                                )
-                            }),
+                        icon(ICON_CHEVRON_RIGHT, 14.0, pal.icon).with_spring(
+                            SharedString::from(format!("folder-chev-{}", folder_id.0)),
+                            SpringAnimation::new(SpringConfig::new(300.0, 35.0, 1.0)).to(!collapsed),
+                            |el, phase| {
+                                let t = phase.0.clamp(0.0, 1.0);
+                                el.with_transformation(Transformation::rotate(radians(
+                                    t * std::f32::consts::FRAC_PI_2,
+                                )))
+                            },
+                        ),
                     )
-                    .child({
-                        let pin_btn = icon_btn(
-                            SharedString::from(format!("folder-pin-active-{}", folder_id.0)),
-                            "⌖",
-                            subtle_white(0.14),
+                    // A custom folder emoji replaces the folder glyph.
+                    .map(|d| {
+                        if !folder_icon.is_empty() && folder_icon != "📁" {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .justify_center()
+                                    .w(px(16.))
+                                    .child(SharedString::from(folder_icon.clone())),
+                            )
+                        } else {
+                            d.child(icon(
+                                ICON_FOLDER,
+                                16.0,
+                                if collapsed { pal.icon } else { pal.accent },
+                            ))
+                        }
+                    })
+                    .map(|d| match folder_rename_input {
+                        Some(input) => d.child(rename_field(input)),
+                        None => d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(SharedString::from(name.clone())),
+                        ),
+                    })
+                    .when(is_live_folder, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded_full()
+                                .bg(hex_rgba(0x10b981, 0.18))
+                                .border_1()
+                                .border_color(hex_rgba(0x34d399, 0.45))
+                                .text_size(px(9.))
+                                .line_height(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(hex_rgba(0x34d399, 0.98))
+                                .child("LIVE"),
                         )
-                        .text_color(hex_rgba(theme.text_muted, 0.9))
+                    })
+                    .when(child_count > 0 && !hide_folder_counts, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.label)
+                                .child(child_count.to_string()),
+                        )
+                    })
+                    .child({
+                        let pin_btn = square_btn(
+                            SharedString::from(format!("folder-pin-active-{}", folder_id.0)),
+                            24.0,
+                            pal,
+                        )
                         .tooltip(tip("Pin Active Tab Into Folder"))
+                        .child(icon(ICON_PIN, 14.0, pal.icon))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             this.controller.update(cx, |c, cx| {
@@ -2588,7 +2753,7 @@ fn render_pinned_nodes(
                             .flex()
                             .items_center()
                             .pl(px(14.))
-                            .pr(px(2.))
+                            .pr(px(4.))
                             .rounded_r(px(8.))
                             .bg(linear_gradient(
                                 90.0,
@@ -2612,10 +2777,16 @@ fn render_pinned_nodes(
                             )
                     });
 
+                // Children sit behind a 1px guide line (margin-left 15, padding-left 8).
                 let children_box = div()
                     .flex()
                     .flex_col()
-                    .gap_0p5()
+                    .flex_none()
+                    .gap(px(ROW_GAP))
+                    .ml(px(15.))
+                    .pl(px(8.))
+                    .border_l_1()
+                    .border_color(pal.guide)
                     .with_spring(
                         SharedString::from(format!("folder-children-{}", folder_id.0)),
                         SpringAnimation::new(SpringConfig::new(300.0, 35.0, 1.0)).to(!collapsed),
@@ -2624,7 +2795,7 @@ fn render_pinned_nodes(
                             if (collapsed && t <= 0.005) || open_h <= 0.0 {
                                 el.h(px(0.)).opacity(0.0).overflow_hidden().invisible()
                             } else {
-                                el.pt(px(2.0))
+                                el.pt(px(ROW_GAP))
                                     .h(px(open_h * t))
                                     .opacity(t)
                                     .overflow_hidden()
@@ -2639,6 +2810,7 @@ fn render_pinned_nodes(
                         .id(SharedString::from(format!("pin-folder-wrap-{}", folder_id.0)))
                         .flex()
                         .flex_col()
+                        .flex_none()
                         .child(folder_header)
                         .child(children_box)
                         .into_any_element(),
@@ -2658,14 +2830,13 @@ fn render_pinned_nodes(
                     folders_in_space,
                     current_space_id,
                     all_spaces,
-                    depth,
                     visible_ids.contains(tab_id),
                     active_tab_id == Some(*tab_id),
                     hovered_tab == Some(*tab_id),
                     selected_tabs.contains(tab_id),
                     !seen_tab_ids.contains(tab_id),
                     theme,
-                    accent_gpui,
+                    pal,
                     cx,
                 ))
             }
@@ -2685,25 +2856,22 @@ fn render_tab_row(
     folders: &[(FolderId, String)],
     current_space_id: SpaceId,
     all_spaces: &[(SpaceId, String)],
-    depth: usize,
     is_visible: bool,
     is_focused: bool,
     is_hovered: bool,
     is_selected: bool,
     is_new_tab: bool,
     theme: &arona_core::SpaceTheme,
-    accent_gpui: Rgba,
+    pal: Palette,
     cx: &mut Context<BrowserWindow>,
 ) -> AnyElement {
     let tid: TabId = tab.id;
-    let indent = px(8.0 + depth as f32 * 14.0);
     let title = tab.display_title().to_owned();
     let tab_for_menu = tab.clone();
     let folders_for_menu = folders.to_vec();
     let spaces_for_menu = all_spaces.to_vec();
     let drag_bg = theme.surface_bg;
     let drag_text = theme.text_primary;
-    let accent_rgb = theme.accent;
     let tip = |label: &'static str| text_tooltip(label, theme.sidebar_bg, theme.border, theme.text_primary);
     let row_tip = {
         let weak = cx.weak_entity();
@@ -2730,9 +2898,26 @@ fn render_tab_row(
     let text_alpha = if is_visible {
         1.0
     } else if is_sleeping {
-        0.72
+        0.6
     } else {
-        0.90
+        0.9
+    };
+
+    // Active row: raised surface + 1px accent border. Split partners on screen get the surface
+    // only; a multi-selection is an accent tint (bordered only when it is also the active row).
+    let accent_tint = hex_rgba(theme.accent, 0.16);
+    let (row_bg, row_border, row_hover) = if is_selected {
+        (
+            Some(accent_tint),
+            if is_focused { pal.accent } else { transparent_black().into() },
+            accent_tint,
+        )
+    } else if is_focused {
+        (Some(pal.active), pal.accent, pal.active_hover)
+    } else if is_visible {
+        (Some(pal.active), transparent_black().into(), pal.active_hover)
+    } else {
+        (None, transparent_black().into(), pal.row_hover)
     };
 
     let row_fade_bg = theme.sidebar_bg;
@@ -2742,18 +2927,17 @@ fn render_tab_row(
         .relative()
         .overflow_hidden()
         .flex()
+        .flex_none()
         .items_center()
-        .justify_between()
-        .gap_1()
-        .pl(indent)
-        .pr_1p5()
-        .h(px(30.))
-        .rounded(px(10.))
+        .gap(px(10.))
+        .px(px(8.))
+        .h(px(ROW_H))
+        .rounded(px(8.))
         .border_1()
-        .border_color(transparent_black())
+        .border_color(row_border)
+        .when_some(row_bg, |d, bg| d.bg(bg))
         .cursor_pointer()
-        .when(is_focused, |d| d.shadow(orbit_raised_shadows()))
-        .when(!is_visible, |d| d.hover(|s| s.bg(rgba(ORBIT_GLASS_HOVER))))
+        .hover(move |s| s.bg(row_hover))
         .tooltip(row_tip)
         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
             if *hovered {
@@ -2790,11 +2974,11 @@ fn render_tab_row(
                 }
             },
         )
-        .drag_over::<DraggedTab>(|style, _, _, _| {
+        .drag_over::<DraggedTab>(move |style, _, _, _| {
             style
                 .border_t_2()
-                .border_color(subtle_white(0.32))
-                .bg(subtle_white(0.06))
+                .border_color(pal.accent)
+                .bg(pal.row_hover)
         })
         .on_drop::<DraggedTab>(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
             this.controller.update(cx, |c, cx| {
@@ -2887,124 +3071,65 @@ fn render_tab_row(
                 }
             });
         }))
-        .child(
-            div()
-                .absolute()
-                .left(px(1.))
-                .top(px(7.))
-                .w(px(2.))
-                .rounded_full()
-                .bg(accent_gpui)
-                .with_spring(
-                    SharedString::from(format!("{id_prefix}-accent-bar")),
-                    SpringAnimation::new(SpringConfig::new(420.0, 38.0, 1.0)).to(is_focused),
-                    |el, phase| {
-                        let t = phase.0.clamp(0.0, 1.0);
-                        el.h(px(6.0 + 10.0 * t))
-                            .opacity(t)
-                            .when(t < 0.02, |d| d.invisible())
-                    },
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .child(render_site_icon(
-                    SharedString::from(format!("{id_prefix}-spin")),
-                    favicon,
-                    &tab.url,
-                    &title,
-                    tab.is_loading,
-                    16.0,
-                    theme,
-                ))
-                .map(|d| match rename_input {
-                    Some(input) => d.child(rename_field(input)),
-                    None => d.child(
-                        div()
-                            .text_xs()
-                            .text_color(hex_rgba(theme.text_primary, text_alpha))
-                            .truncate()
-                            .child(SharedString::from(title)),
-                    ),
-                }),
-        )
-        .when(has_status_badges, |d| {
-            d.child(
+        .child(render_site_icon(
+            SharedString::from(format!("{id_prefix}-spin")),
+            favicon,
+            &tab.url,
+            &title,
+            tab.is_loading,
+            16.0,
+            theme,
+        ))
+        .map(|d| match rename_input {
+            Some(input) => d.child(rename_field(input)),
+            None => d.child(
                 div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_0p5()
-                    .when(tab.is_playing_audio || tab.is_muted, |d| {
-                        let muted = tab.is_muted;
-                        d.child(
-                            div()
-                                .id(SharedString::from(format!("{id_prefix}-mute")))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .h(px(22.))
-                                .px_1p5()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(subtle_white(0.14)))
-                                .on_hover(cx.listener(track_actions_hover))
-                                .tooltip(tip(if muted { "Unmute Tab" } else { "Mute Tab" }))
-                                .child(
-                                    svg()
-                                        .data(if muted { VOLUME_OFF_SVG } else { VOLUME_ON_SVG })
-                                        .size(px(12.))
-                                        .text_color(if muted {
-                                            hex_rgba(theme.text_muted, 0.85)
-                                        } else {
-                                            accent_gpui
-                                        }),
-                                )
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    this.controller
-                                        .update(cx, |c, cx| c.toggle_mute_tab(tid, cx));
-                                })),
-                        )
-                    }),
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(hex_rgba(theme.text_primary, text_alpha))
+                    .when(is_focused, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .child(SharedString::from(title)),
+            ),
+        })
+        .when(has_status_badges, |d| {
+            let muted = tab.is_muted;
+            d.child(
+                square_btn(SharedString::from(format!("{id_prefix}-mute")), 24.0, pal)
+                    .on_hover(cx.listener(track_actions_hover))
+                    .tooltip(tip(if muted { "Unmute Tab" } else { "Mute Tab" }))
+                    .child(icon(
+                        if muted { ICON_VOLUME_OFF } else { ICON_VOLUME_ON },
+                        14.0,
+                        if muted { pal.dim } else { pal.accent },
+                    ))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.controller
+                            .update(cx, |c, cx| c.toggle_mute_tab(tid, cx));
+                    })),
             )
         })
         .child({
-            let split_btn = icon_btn(
-                SharedString::from(format!("{id_prefix}-split")),
-                "◫",
-                subtle_white(0.14),
-            )
-            .px_1p5()
-            .text_color(hex_rgba(theme.text_muted, 0.85))
-            .tooltip(tip("Open in Split View"))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                this.controller
-                    .update(cx, |c, cx| c.toggle_split_with_tab(Some(tid), cx));
-            }));
-            let close_btn = icon_btn(
-                SharedString::from(format!("{id_prefix}-close")),
-                "×",
-                subtle_white(0.14),
-            )
-            .px_1p5()
-            .text_color(hex_rgba(theme.text_muted, 0.85))
-            .tooltip(tip(if is_pinned {
-                "Close Tab (Keep Pinned)"
-            } else {
-                "Close Tab"
-            }))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                this.controller.update(cx, |c, cx| c.close_tab(tid, cx));
-            }));
+            let split_btn = square_btn(SharedString::from(format!("{id_prefix}-split")), 24.0, pal)
+                .tooltip(tip("Open in Split View"))
+                .child(icon(ICON_SPLIT, 14.0, pal.icon))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.controller
+                        .update(cx, |c, cx| c.toggle_split_with_tab(Some(tid), cx));
+                }));
+            let close_btn = square_btn(SharedString::from(format!("{id_prefix}-close")), 24.0, pal)
+                .tooltip(tip(if is_pinned {
+                    "Close Tab (Keep Pinned)"
+                } else {
+                    "Close Tab"
+                }))
+                .child(icon(ICON_CLOSE, 14.0, pal.icon))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.controller.update(cx, |c, cx| c.close_tab(tid, cx));
+                }));
             div()
                 .id(SharedString::from(format!("{id_prefix}-actions-wrap")))
                 .on_hover(cx.listener(track_actions_hover))
@@ -3013,10 +3138,10 @@ fn render_tab_row(
                 .bottom_0()
                 .flex()
                 .items_center()
-                .gap_0p5()
+                .gap(px(2.))
                 .pl(px(18.))
                 .pr(px(3.))
-                .rounded_r(px(9.))
+                .rounded_r(px(8.))
                 .bg(linear_gradient(
                     90.0,
                     linear_color_stop(hex_rgba(row_fade_bg, 0.0), 0.0),
@@ -3037,42 +3162,12 @@ fn render_tab_row(
                         }
                     },
                 )
-        })
-        .with_spring(
-            SharedString::from(format!("{id_prefix}-focus")),
-            SpringAnimation::new(SpringConfig::new(340.0, 37.0, 1.0)).to(is_focused),
-            move |el, phase| {
-                let t = phase.0.clamp(0.0, 1.0);
-                let bg = if is_visible {
-                    Some(phase.interpolate_clamped(
-                        rgba(ORBIT_GLASS),
-                        subtle_white(0.13),
-                    ))
-                } else if t > 0.005 {
-                    Some(subtle_white(0.13 * t))
-                } else {
-                    None
-                };
-                let border = if is_visible {
-                    phase.interpolate_clamped(rgba(ORBIT_STROKE), rgba(ORBIT_HIGHLIGHT))
-                } else if t > 0.005 {
-                    subtle_white(0.13 * t)
-                } else {
-                    subtle_white(0.0)
-                };
-                // Multi-selection: accent tint, distinct from the white active-row glass.
-                let (bg, border) = match (is_selected, is_focused) {
-                    (true, false) => (Some(hex_rgba(accent_rgb, 0.16)), hex_rgba(accent_rgb, 0.55)),
-                    (true, true) => (bg, hex_rgba(accent_rgb, 0.55)),
-                    _ => (bg, border),
-                };
-                el.when_some(bg, |d, c| d.bg(c)).border_color(border)
-            },
-        );
+        });
 
     if is_new_tab {
         div()
             .w_full()
+            .flex_none()
             .overflow_hidden()
             .child(row_el)
             .with_animation(
@@ -3080,7 +3175,7 @@ fn render_tab_row(
                 Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
                 |el, delta| {
                     let d = delta.clamp(0.0, 1.0);
-                    el.h(px(20.0 + 10.0 * d)).opacity(0.25 + 0.75 * d)
+                    el.h(px(ROW_H * (0.65 + 0.35 * d))).opacity(0.25 + 0.75 * d)
                 },
             )
             .into_any_element()
@@ -3113,5 +3208,44 @@ mod tests {
         assert_eq!(cut.chars().count(), 91);
         assert!(cut.ends_with('…'));
         assert_eq!(tab_tooltip_text("Title", ""), "Title");
+    }
+
+    #[test]
+    fn address_badges_only_state_facts() {
+        assert_eq!(address_kind("http://10.0.0.20:8989/"), (ICON_SERVER, Some("Local")));
+        assert_eq!(address_kind("https://192.168.1.1"), (ICON_SERVER, Some("Local")));
+        assert_eq!(address_kind("http://[::1]:3000"), (ICON_SERVER, Some("Local")));
+        assert_eq!(address_kind("http://nas.local"), (ICON_SERVER, Some("Local")));
+        assert_eq!(address_kind("http://localhost:5173"), (ICON_SERVER, Some("Local")));
+        assert_eq!(address_kind("http://example.com"), (ICON_ALERT, Some("Not secure")));
+        assert_eq!(address_kind("https://example.com"), (ICON_LOCK, None));
+        assert_eq!(address_kind("https://8.8.8.8"), (ICON_LOCK, None));
+        assert_eq!(address_kind("arona://newtab"), (ICON_SEARCH, None));
+        assert_eq!(address_kind("arona://settings"), (ICON_GLOBE, None));
+    }
+
+    #[test]
+    fn folder_height_counts_rows_and_open_children() {
+        let tab = arona_core::Tab::new(
+            arona_core::ProfileId::new(),
+            "https://a.com".into(),
+            "A".into(),
+        );
+        let tid = tab.id;
+        let map = HashMap::from([(tid, (tab, None, false))]);
+        let leaf = SidebarNode::Tab { tab_id: tid };
+        let folder = |collapsed| SidebarNode::Folder {
+            id: FolderId::new(),
+            name: "F".into(),
+            icon: String::new(),
+            collapsed,
+            children: vec![leaf.clone(), leaf.clone()],
+        };
+        let row = ROW_H + ROW_GAP;
+        assert_eq!(calculate_nodes_height(&[folder(true)], &map), row);
+        assert_eq!(calculate_nodes_height(&[folder(false)], &map), 3.0 * row);
+        // Tabs missing from the map are not rendered.
+        let gone = SidebarNode::Tab { tab_id: TabId::new() };
+        assert_eq!(calculate_nodes_height(&[gone], &map), 0.0);
     }
 }
