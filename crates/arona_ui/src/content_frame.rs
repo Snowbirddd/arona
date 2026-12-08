@@ -153,15 +153,13 @@ fn record_page_area(
 }
 
 /// Computes exact physical-pixel WebView2 bounds and applies visibility for all tabs.
-pub fn sync_webview_bounds(
-    win: &BrowserWindow,
-    sidebar_w: f32,
-    drawer_w: f32,
-    find_h: f32,
-    top_bar_h: f32,
-    window: &Window,
-    cx: &App,
-) {
+pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
+    // Size the page for where the panels are going, not where they are mid-slide: resizing it on
+    // every animation frame made the page lay itself out again and again.
+    let sidebar_w = win.sidebar_width_spring.target();
+    let drawer_w = win.drawer_width_spring.target();
+    let find_h = win.find_bar_height_spring.target();
+    let top_bar_h = win.top_bar_height_spring.target();
     #[cfg(windows)]
     record_page_area(win, sidebar_w, drawer_w, find_h, top_bar_h, window, cx);
     let ctrl = win.controller.read(cx);
@@ -235,7 +233,7 @@ pub fn sync_webview_bounds(
     let top_pad = top_bar_h.max(BEZEL_PAD);
     let top_y =
         top_pad + find_h + save_h + if is_split { SPLIT_PANE_HEADER_HEIGHT } else { 0.0 };
-    let drag_split_reserve: f32 = win.drag_split_spring.value().clamp(0.0, 140.0);
+    let drag_split_reserve: f32 = win.drag_split_spring.target().clamp(0.0, 140.0);
     let left_x = effective_sb + left_pad;
     let right_x = (vp_w - effective_dr - drag_split_reserve.max(BEZEL_PAD)).max(left_x);
     let avail_w = (right_x - left_x).max(0.0);

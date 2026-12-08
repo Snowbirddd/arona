@@ -1194,6 +1194,10 @@ pub enum DeleteSpaceOutcome {
     NotFound,
 }
 
+const fn default_game_mode() -> bool {
+    true
+}
+
 const fn default_sidebar_width() -> f32 {
     256.0
 }
@@ -1321,6 +1325,12 @@ pub struct BrowserData {
     /// Efficiency mode: background tabs sleep sooner and fewer stay loaded.
     #[serde(default)]
     pub efficiency_mode: bool,
+    /// Yield GPU and CPU time while a game is on screen.
+    #[serde(default = "default_game_mode")]
+    pub game_mode: bool,
+    /// True while a game is on screen (never saved).
+    #[serde(skip)]
+    pub game_running: bool,
     /// User shortcut rebinds: shortcut id (see `shortcuts::BINDINGS`) -> chord like `Ctrl+Shift+K`.
     #[serde(default)]
     pub shortcut_overrides: HashMap<String, String>,
@@ -1490,6 +1500,8 @@ impl BrowserData {
             site_permissions: HashMap::new(),
             search_suggestions: false,
             efficiency_mode: false,
+            game_mode: true,
+            game_running: false,
             shortcut_overrides: HashMap::new(),
             spellcheck_enabled: true,
             spellcheck_languages: default_spellcheck_languages(),
@@ -2300,7 +2312,11 @@ impl BrowserData {
 
     /// `(minutes a background tab may idle before it sleeps, most tabs kept loaded)`.
     pub fn tab_sleep_limits(&self) -> (i64, usize) {
-        if self.efficiency_mode { (1, 3) } else { (5, 8) }
+        if self.efficiency_mode || self.game_running {
+            (1, 3)
+        } else {
+            (5, 8)
+        }
     }
 
     /// Returns non-visible, non-audio-playing tabs inactive for at least `idle_mins` minutes

@@ -13,6 +13,7 @@ pub mod drawer;
 pub mod easels_page;
 pub mod history_page;
 pub mod extension_cluster;
+pub mod game_mode;
 pub mod new_tab_page;
 pub mod peek_window;
 pub mod pip_window;

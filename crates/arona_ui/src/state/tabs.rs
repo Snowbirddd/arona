@@ -119,6 +119,55 @@ impl BrowserController {
         self.enforce_live_tab_cap();
     }
 
+    pub fn set_game_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.data.game_mode = enabled;
+        if !enabled {
+            self.apply_game_mode(false);
+        }
+        self.save_now();
+        cx.notify();
+    }
+
+    /// Watches for games every two seconds (see `game_mode`).
+    pub fn start_game_mode_monitor(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut detector = crate::game_mode::Detector::default();
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(2))
+                    .await;
+                let alive = this.update(cx, |this, cx| {
+                    let running = if this.data.game_mode {
+                        detector.poll()
+                    } else {
+                        detector.forget();
+                        false
+                    };
+                    let changed = running != this.data.game_running;
+                    this.apply_game_mode(running);
+                    if changed {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn apply_game_mode(&mut self, running: bool) {
+        let was = std::mem::replace(&mut self.data.game_running, running);
+        if running {
+            // Every pass: Chromium starts new processes, and tabs go idle during the game.
+            crate::game_mode::set_yield(true);
+            self.sleep_idle_tabs();
+        } else if was {
+            crate::game_mode::set_yield(false);
+        }
+    }
+
     pub fn set_efficiency_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.data.efficiency_mode = enabled;
         self.sleep_idle_tabs();

@@ -299,7 +299,13 @@ pub fn compile_youtube_adblock_js(enabled: bool, host: &str) -> Option<String> {
       } catch (_) {}
     };
     tick();
-    new MutationObserver(tick).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+    // The player changes classes constantly: check at most five times a second.
+    let queued = false;
+    new MutationObserver(() => {
+      if (queued) return;
+      queued = true;
+      setTimeout(() => { queued = false; tick(); }, 200);
+    }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
     setInterval(tick, 750);
   } catch (_) {}
 })();"#;
@@ -429,7 +435,13 @@ pub fn compile_x_control_panel_js(cfg: &XControlPanelSettings, host: &str) -> Op
     }};
     if (!window.__aronaCpXInit) {{
       window.__aronaCpXInit = true;
-      new MutationObserver(apply).observe(document.documentElement, {{ childList: true, subtree: true }});
+      // `apply` rescans the page, and the feed changes constantly: run it at most every 200 ms.
+      let queued = false;
+      new MutationObserver(() => {{
+        if (queued) return;
+        queued = true;
+        setTimeout(() => {{ queued = false; apply(); }}, 200);
+      }}).observe(document.documentElement, {{ childList: true, subtree: true }});
       document.addEventListener('copy', () => {{
         const c = window.__aronaCpXCfg;
         if (!c || !c.clean_tweet_links) return;

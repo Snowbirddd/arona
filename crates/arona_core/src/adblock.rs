@@ -747,8 +747,12 @@ fn builtin_resources() -> Vec<Resource> {
       });
     } catch (_) {}
   };
+  let scheduled = false;
+  const kick = () => {
+    if (!scheduled) { scheduled = true; setTimeout(() => { scheduled = false; run(); }, 100); }
+  };
   run();
-  new MutationObserver(run).observe(document.documentElement || document, { childList: true, subtree: true });
+  new MutationObserver(kick).observe(document.documentElement || document, { childList: true, subtree: true });
 })();"#,
         ),
         scriptlet_resource(

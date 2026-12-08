@@ -144,6 +144,7 @@ fn render_browser_pref_cards(
     let is_default = arona_core::default_browser::is_default_browser();
     let auto_pip_on = win.controller.read(cx).data.auto_pip;
     let efficiency_on = win.controller.read(cx).data.efficiency_mode;
+    let game_mode_on = win.controller.read(cx).data.game_mode;
 
     let lang_btns: Vec<_> = SPELLCHECK_LANGUAGES
         .iter()
@@ -229,6 +230,16 @@ fn render_browser_pref_cards(
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.controller
                             .update(cx, |c, cx| c.set_efficiency_mode(!efficiency_on, cx));
+                    })),
+                theme,
+            ))
+            .child(setting_row(
+                "Game mode",
+                "While a full-screen or borderless game is on screen, Arona gives it priority on the graphics card and processor and puts idle tabs to sleep. Visible pages and videos keep playing.",
+                pill_btn("set-game-mode", if game_mode_on { "On" } else { "Off" }, game_mode_on, theme)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.controller
+                            .update(cx, |c, cx| c.set_game_mode(!game_mode_on, cx));
                     })),
                 theme,
             ))

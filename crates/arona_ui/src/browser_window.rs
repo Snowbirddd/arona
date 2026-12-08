@@ -325,15 +325,7 @@ impl BrowserWindow {
                 });
             }
             if !minimized {
-                sync_webview_bounds(
-                    this,
-                    this.sidebar_width_spring.value(),
-                    this.drawer_width_spring.value(),
-                    this.find_bar_height_spring.value(),
-                    this.top_bar_height_spring.value(),
-                    window,
-                    cx,
-                );
+                sync_webview_bounds(this, window, cx);
             }
         });
 
@@ -369,15 +361,7 @@ impl BrowserWindow {
             });
             this.window_minimized = minimized;
             if active && !minimized {
-                sync_webview_bounds(
-                    this,
-                    this.sidebar_width_spring.value(),
-                    this.drawer_width_spring.value(),
-                    this.find_bar_height_spring.value(),
-                    this.top_bar_height_spring.value(),
-                    window,
-                    cx,
-                );
+                sync_webview_bounds(this, window, cx);
             } else if !active {
                 this.clear_tab_drag(cx);
             }
@@ -385,6 +369,7 @@ impl BrowserWindow {
 
         if start_background_loops {
             controller.update(cx, |ctrl, cx| ctrl.start_background_asset_prewarm(cx));
+            controller.update(cx, |ctrl, cx| ctrl.start_game_mode_monitor(cx));
 
             let ctrl_init = controller.clone();
             window.on_next_frame(move |_, cx| {
@@ -793,15 +778,7 @@ impl BrowserWindow {
                 active |= this.sidebar_bg_spring.step(dt);
                 active |= this.accent_spring.step(dt);
 
-                sync_webview_bounds(
-                    this,
-                    this.sidebar_width_spring.value(),
-                    this.drawer_width_spring.value(),
-                    this.find_bar_height_spring.value(),
-                    this.top_bar_height_spring.value(),
-                    window,
-                    cx,
-                );
+                sync_webview_bounds(this, window, cx);
                 if !active {
                     this.clock.reset();
                 }
@@ -1027,7 +1004,7 @@ impl Render for BrowserWindow {
         let accent = self.accent_spring.value();
         let toast_alpha = self.toast_spring.value();
 
-        sync_webview_bounds(self, sb_w, dr_w, find_h, top_bar_h, window, cx);
+        sync_webview_bounds(self, window, cx);
 
         let (setup_active, retard_mode) = {
             let c = self.controller.read(cx);
@@ -1155,15 +1132,7 @@ impl Render for BrowserWindow {
                         c.data.sidebar_width = next;
                         c.dirty = true;
                     });
-                    sync_webview_bounds(
-                        this,
-                        next,
-                        this.drawer_width_spring.value(),
-                        this.find_bar_height_spring.value(),
-                        this.top_bar_height_spring.value(),
-                        window,
-                        cx,
-                    );
+                    sync_webview_bounds(this, window, cx);
                     cx.notify();
                 } else if let Some(div_idx) = this.dragging_split_divider {
                     let vp_w = f32::from(window.viewport_size().width);
@@ -1186,15 +1155,7 @@ impl Render for BrowserWindow {
                             c.dirty = true;
                         }
                     });
-                    sync_webview_bounds(
-                        this,
-                        this.sidebar_width_spring.value(),
-                        this.drawer_width_spring.value(),
-                        this.find_bar_height_spring.value(),
-                        this.top_bar_height_spring.value(),
-                        window,
-                        cx,
-                    );
+                    sync_webview_bounds(this, window, cx);
                     cx.notify();
                 } else {
                     let (hide_top_bar, sidebar_collapsed, sidebar_width, popup_open) = {
