@@ -132,7 +132,7 @@ mod win {
         }
     }
 
-    pub fn foreground_game() -> Option<isize> {
+    fn foreground_window_and_pid() -> Option<(HWND, u32)> {
         unsafe {
             let hwnd = GetForegroundWindow();
             if hwnd.0.is_null() {
@@ -140,6 +140,19 @@ mod win {
             }
             let mut pid = 0u32;
             GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            Some((hwnd, pid))
+        }
+    }
+
+    /// Whether an Arona window currently owns foreground focus.
+    pub fn arona_is_foreground() -> bool {
+        foreground_window_and_pid()
+            .is_some_and(|(_, pid)| pid == unsafe { GetCurrentProcessId() })
+    }
+
+    pub fn foreground_game() -> Option<isize> {
+        let (hwnd, pid) = foreground_window_and_pid()?;
+        unsafe {
             if pid == GetCurrentProcessId() {
                 return None;
             }
@@ -224,6 +237,9 @@ impl Detector {
     /// Whether a game is on screen right now.
     #[cfg(windows)]
     pub fn poll(&mut self) -> bool {
+        if win::arona_is_foreground() {
+            return false;
+        }
         if !self.game.is_some_and(win::still_on_screen) {
             self.game = win::foreground_game();
         }

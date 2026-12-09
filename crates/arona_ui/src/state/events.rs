@@ -239,17 +239,24 @@ impl BrowserController {
                 cx.write_to_clipboard(ClipboardItem::new_string(url));
                 self.show_toast("Copied URL to clipboard", cx);
             }
-            ContextMenuAction::ReloadTab(tid) => self.engine.reload(tid),
+            ContextMenuAction::ReloadTab(tid) => {
+                self.tab_init_script_hashes.remove(&tid);
+                self.engine.reload(tid);
+            }
             ContextMenuAction::ToggleMuteTab(tid) => self.toggle_mute_tab(tid, cx),
             ContextMenuAction::TogglePictureInPicture(tid) => {
                 self.toggle_picture_in_picture(tid, cx);
             }
-            ContextMenuAction::CloseTab(tid) => self.close_tab(tid, cx),
+            ContextMenuAction::CloseTab(tid) => {
+                self.tab_init_script_hashes.remove(&tid);
+                self.close_tab(tid, cx);
+            }
             ContextMenuAction::CloseAndUnpinTab(tid) => {
                 match self.data.close_and_unpin_tab(tid) {
                     CloseTabOutcome::ArchivedToday(closed_id) | CloseTabOutcome::Removed(closed_id) => {
                         self.mru_tabs.retain(|&id| id != closed_id);
                         self.clear_tab_runtime_stats(closed_id);
+                        self.tab_init_script_hashes.remove(&closed_id);
                         self.engine.close_view(closed_id);
                         self.save_now();
                         self.ensure_visible_views_created();
@@ -257,6 +264,7 @@ impl BrowserController {
                     }
                     CloseTabOutcome::SwitchedAwayFromPersistent => {
                         self.mru_tabs.retain(|&id| id != tid);
+                        self.tab_init_script_hashes.remove(&tid);
                         self.save_now();
                         self.ensure_visible_views_created();
                         cx.notify();
@@ -296,20 +304,34 @@ impl BrowserController {
             }
             ContextMenuAction::CloseOtherTabs(tid) => {
                 let ids = self.data.today_tabs_to_close(tid, false);
+                for &id in &ids {
+                    self.tab_init_script_hashes.remove(&id);
+                }
                 self.close_tabs_batch(tid, ids, cx);
             }
             ContextMenuAction::CloseTabsBelow(tid) => {
                 let ids = self.data.today_tabs_to_close(tid, true);
+                for &id in &ids {
+                    self.tab_init_script_hashes.remove(&id);
+                }
                 self.close_tabs_batch(tid, ids, cx);
             }
             ContextMenuAction::CloseTabsAbove(tid) => {
                 let ids = self.data.today_tabs_above(tid);
+                for &id in &ids {
+                    self.tab_init_script_hashes.remove(&id);
+                }
                 self.close_tabs_batch(tid, ids, cx);
             }
             ContextMenuAction::ReopenClosedTab => self.reopen_last_archived(cx),
             ContextMenuAction::NewFolderWithTabs(ids) => self.new_folder_with_tabs(&ids, cx),
             ContextMenuAction::SleepTabs(ids) => self.sleep_tabs(&ids, cx),
-            ContextMenuAction::CloseTabs(ids) => self.close_tabs(ids, cx),
+            ContextMenuAction::CloseTabs(ids) => {
+                for &id in &ids {
+                    self.tab_init_script_hashes.remove(&id);
+                }
+                self.close_tabs(ids, cx);
+            }
             ContextMenuAction::SetTabsPinned(ids, pin) => self.set_tabs_pinned(&ids, pin, cx),
             ContextMenuAction::MoveTabsToSpace(ids, sid) => {
                 // Pinned tabs are appended in the target, Today tabs inserted at the top:
@@ -632,6 +654,7 @@ impl BrowserController {
             BrowserAction::ToggleAdblockForSite => self.toggle_adblock_for_current_site(cx),
             BrowserAction::ReloadTab => {
                 if let Some(tid) = self.data.active_tab_id() {
+                    self.tab_init_script_hashes.remove(&tid);
                     self.engine.reload(tid);
                 }
             }
@@ -693,6 +716,7 @@ impl BrowserController {
             ShortcutKey::NewWindow => self.open_new_browser_window(cx),
             ShortcutKey::CloseTab => {
                 if let Some(tid) = self.data.active_tab_id() {
+                    self.tab_init_script_hashes.remove(&tid);
                     self.close_tab(tid, cx);
                 }
             }
@@ -713,6 +737,7 @@ impl BrowserController {
             }
             ShortcutKey::Reload => {
                 if let Some(tid) = self.data.active_tab_id() {
+                    self.tab_init_script_hashes.remove(&tid);
                     self.engine.reload(tid);
                 }
             }
@@ -818,7 +843,7 @@ impl BrowserController {
                 cx.notify();
             }
             WebEvent::ViewReady { tab_id } => {
-                let _ = tab_id;
+                self.tab_init_script_hashes.remove(&tab_id);
                 cx.notify();
             }
             WebEvent::ViewFocused { tab_id } => {
@@ -848,6 +873,7 @@ impl BrowserController {
                 cx.notify();
             }
             WebEvent::NavigationCompleted { tab_id, success } => {
+                self.last_adblock_notify = None;
                 if let Some(peek) = self.peek_sessions.get_mut(&tab_id) {
                     peek.is_loading = false;
                 } else if let Some(tab) = self.data.tabs.get_mut(&tab_id) {
@@ -867,8 +893,16 @@ impl BrowserController {
                     peek.url = url;
                 } else if let Some(tab) = self.data.tabs.get_mut(&tab_id) {
                     tab.url = url.clone();
-                    let full_init = self.build_init_script_for_url(&url);
-                    self.engine.update_init_script(tab_id, &full_init);
+                    let script_key = self.init_script_source_key(&url);
+                    if self.tab_init_script_hashes.get(&tab_id).copied() != Some(script_key) {
+                        let full_init = self.build_init_script_for_url(&url);
+                        self.engine.update_init_script(tab_id, &full_init);
+                        self.tab_init_script_hashes.insert(tab_id, script_key);
+                    }
+                    if self.tab_init_script_hashes.len() > self.data.tabs.len().saturating_add(32) {
+                        self.tab_init_script_hashes
+                            .retain(|id, _| self.data.tabs.contains_key(id));
+                    }
                     self.mark_dirty(cx);
                 }
                 self.push_autofill_candidates(tab_id);
@@ -1058,6 +1092,7 @@ impl BrowserController {
                     .and_then(|t| extract_host(&t.url))
                 {
                     self.data.add_zapped_selector(&host, selector.clone());
+                    self.tab_init_script_hashes.remove(&tab_id);
                     self.apply_boost_live_to_active_tab();
                     self.mark_dirty(cx);
                     self.show_toast(format!("Zapped {selector}"), cx);
@@ -1075,7 +1110,33 @@ impl BrowserController {
                 }
                 let blocked_host = extract_host(&url).unwrap_or(url);
                 self.recent_blocked.push_front((blocked_host, host));
-                cx.notify();
+                let shield_popover_open = if let Some(handle) = self.site_info_window {
+                    let handle_any: AnyWindowHandle = handle.into();
+                    if cx.windows().contains(&handle_any) {
+                        true
+                    } else {
+                        self.site_info_window = None;
+                        false
+                    }
+                } else {
+                    false
+                };
+                let adblock_ui_open = (self.settings_page_open
+                    && matches!(
+                        self.settings_section,
+                        SettingsSection::Adblock | SettingsSection::AdblockLogger
+                    ))
+                    || (!self.settings_page_open
+                        && !self.downloads_page_open
+                        && self.active_drawer == Some(DrawerTab::Adblock))
+                    || shield_popover_open;
+                let throttle_elapsed = self
+                    .last_adblock_notify
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(500));
+                if adblock_ui_open || throttle_elapsed {
+                    self.last_adblock_notify = Some(Instant::now());
+                    cx.notify();
+                }
             }
             WebEvent::NetworkLogged {
                 tab_id,

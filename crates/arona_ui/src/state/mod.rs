@@ -326,6 +326,8 @@ pub struct BrowserController {
     pub mru_tabs: Vec<TabId>,
     pub tab_blocked_counts: HashMap<TabId, usize>,
     pub tab_network_logs: HashMap<TabId, VecDeque<NetworkLogEntry>>,
+    pub last_adblock_notify: Option<Instant>,
+    tab_init_script_hashes: HashMap<TabId, u64>,
     pub logger_tab_id: Option<TabId>,
     /// One-shot token armed by `start_element_picker`; a picked rule is accepted only with it.
     pub picker_armed: Option<(TabId, String)>,
@@ -544,6 +546,8 @@ impl BrowserController {
             mru_tabs,
             tab_blocked_counts: HashMap::new(),
             tab_network_logs: HashMap::new(),
+            last_adblock_notify: None,
+            tab_init_script_hashes: HashMap::new(),
             logger_tab_id: None,
             picker_armed: None,
             setup_tab: None,
@@ -750,19 +754,59 @@ impl BrowserController {
         self.data.active_tab().and_then(|t| extract_host(&t.url))
     }
 
+    /// Fingerprint of all inputs read by `build_init_script_for_url(&url)`, so repeated
+    /// same-host SPA `UrlChanged` events avoid rebuilding or re-sending an unchanged script.
+    pub(super) fn init_script_source_key(&self, url: &str) -> u64 {
+        use std::fmt::Write as _;
+        use std::hash::{Hash, Hasher};
+
+        struct HashWriter<'a>(&'a mut std::collections::hash_map::DefaultHasher);
+        impl std::fmt::Write for HashWriter<'_> {
+            fn write_str(&mut self, s: &str) -> std::fmt::Result {
+                self.0.write(s.as_bytes());
+                Ok(())
+            }
+        }
+
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut hw = HashWriter(&mut h);
+        let host = extract_host(url).unwrap_or_default();
+        host.hash(hw.0);
+        if let Some(b) = self.data.boost_for_host(&host) {
+            true.hash(hw.0);
+            let _ = write!(hw, "{b:?}");
+        } else {
+            false.hash(hw.0);
+        }
+        let scripts = self.data.userscripts_for_host(&host);
+        scripts.len().hash(hw.0);
+        for s in scripts {
+            let _ = write!(hw, "{s:?}");
+        }
+        if arona_core::site_controls::is_youtube_host(&host) {
+            let yt_ad = self.data.active_profile().adblock_enabled
+                && !arona_core::adblock::host_in_allowlist(&host, &self.data.adblock_allowlist)
+                && self.data.adblock_extra.youtube_ad_blocking;
+            yt_ad.hash(hw.0);
+            let _ = write!(hw, "{:?}", self.data.youtube_control_panel);
+        }
+        if arona_core::site_controls::is_x_host(&host) {
+            let _ = write!(hw, "{:?}", self.data.x_control_panel);
+        }
+        if arona_core::site_controls::is_reddit_host(&host) {
+            let _ = write!(hw, "{:?}", self.data.reddit_control_panel);
+        }
+        h.finish()
+    }
+
     pub fn build_init_script_for_url(&self, url: &str) -> String {
         let host = extract_host(url).unwrap_or_default();
         let boost = self.data.boost_for_host(&host);
-        // Scriptlets + procedural cosmetics are not added here: the engine injects them once
-        // per document via its guarded document_start bundle. This script runs on both
-        // load start and load end.
-        let cosmetic = if self.data.adblock_extra.cosmetic_filtering {
-            self.adblock.read().cosmetic_and_scriptlets_for_url(url).0
-        } else {
-            String::new()
-        };
+        // Adblock cosmetic CSS (#__arona_cosmetic_css), scriptlets, and procedural cosmetics
+        // are injected once per document by the engine; passing "" avoids injecting and
+        // re-parsing duplicate cosmetic CSS here on load start, load end, and UrlChanged.
         let scripts = self.data.userscripts_for_host(&host);
-        let mut js = compile_init_script(&host, boost, &cosmetic, &scripts);
+        let mut js = compile_init_script(&host, boost, "", &scripts);
         if let Some(panel_js) = self.data.compile_site_controls_for_host(&host) {
             js.push('\n');
             js.push_str(&panel_js);

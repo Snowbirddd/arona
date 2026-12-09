@@ -320,8 +320,9 @@ impl BrowserWindow {
                         ctrl.engine.set_window_hidden(minimized);
                     }
                     // A floated PiP keeps playing; process-wide EcoQoS would make it stutter.
+                    // Only throttle when minimized so unfocusing or popups don't put CEF into EcoQoS mid-load.
                     ctrl.engine
-                        .set_background_power_mode((minimized || !active) && ctrl.pip.is_none());
+                        .set_background_power_mode(minimized && ctrl.pip.is_none());
                 });
             }
             if !minimized {
@@ -356,7 +357,7 @@ impl BrowserWindow {
                     ctrl.engine.set_window_hidden(min);
                 }
                 ctrl.engine
-                    .set_background_power_mode((!active || min) && ctrl.pip.is_none());
+                    .set_background_power_mode(min && ctrl.pip.is_none());
                 min
             });
             this.window_minimized = minimized;

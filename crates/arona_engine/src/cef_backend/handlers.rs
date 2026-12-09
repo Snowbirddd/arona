@@ -39,6 +39,18 @@ fn renderer_pending_scriptlets() -> &'static Mutex<HashMap<i32, (String, String)
     RENDERER_PENDING_SCRIPTLETS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+static SENT_DOC_START_URLS: OnceLock<Mutex<HashMap<i32, String>>> = OnceLock::new();
+
+fn sent_doc_start_urls() -> &'static Mutex<HashMap<i32, String>> {
+    SENT_DOC_START_URLS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static PENDING_COLLAPSE_URLS: OnceLock<Mutex<HashMap<i32, Vec<String>>>> = OnceLock::new();
+
+fn pending_collapse_urls() -> &'static Mutex<HashMap<i32, Vec<String>>> {
+    PENDING_COLLAPSE_URLS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn strip_url_fragment(url: &str) -> &str {
     url.split('#').next().unwrap_or(url)
 }
@@ -51,9 +63,11 @@ const BLOCKED_ELEMENT_COLLAPSER_JS: &str = r#"(() => {
   if (window.__aronaCollapseUrl) return;
   const blocked = new Set();
   const norm = (u) => {
+    if (typeof u === 'string' && (u.startsWith('http://') || u.startsWith('https://'))) return u;
     try { return new URL(u, location.href).href; } catch (_) { return String(u || ''); }
   };
   const normNoQuery = (u) => u.split('#')[0].split('?')[0];
+  const SEL = 'iframe[src], img[src], object[data], embed[src], video[src], audio[src]';
   const WRAPPER_TAGS = new Set(['DIV', 'ASIDE', 'SECTION', 'INS', 'A', 'SPAN', 'FIGURE', 'HEADER', 'FOOTER']);
   const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'TEMPLATE']);
   const hideEl = (el) => {
@@ -69,14 +83,12 @@ const BLOCKED_ELEMENT_COLLAPSER_JS: &str = r#"(() => {
   };
   const isWrapperEmpty = (p) => {
     if (!p || !WRAPPER_TAGS.has(p.tagName)) return false;
-    if ((p.innerText || '').trim().length > 0) return false;
+    if ((p.textContent || '').trim().length > 0) return false;
     for (const child of p.children) {
       if (SKIP_TAGS.has(child.tagName)) continue;
       if (child.dataset && child.dataset.aronaCollapsed === '1') continue;
-      const cs = getComputedStyle(child);
-      if (cs.display === 'none' || cs.visibility === 'hidden') continue;
-      const r = child.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) return false;
+      if (child.hidden || (child.style && child.style.display === 'none')) continue;
+      return false;
     }
     return true;
   };
@@ -89,16 +101,43 @@ const BLOCKED_ELEMENT_COLLAPSER_JS: &str = r#"(() => {
       p = p.parentElement;
     }
   };
+  const checkEl = (el) => {
+    if (!el || (el.dataset && el.dataset.aronaCollapsed === '1')) return;
+    const raw = el.getAttribute('src') || el.getAttribute('data') || el.currentSrc || '';
+    if (!raw) return;
+    const full = norm(raw);
+    if (blocked.has(full) || blocked.has(normNoQuery(full))) {
+      collapseElAndEmptyWrappers(el);
+    }
+  };
+  const pendingSubtrees = new Set();
+  const pendingElements = new Set();
+  let fullScanNeeded = false;
   const sweep = () => {
     if (!blocked.size || !document.documentElement) return;
-    const nodes = document.querySelectorAll('iframe[src], img[src], object[data], embed[src], video[src], audio[src]');
-    for (const el of nodes) {
-      if (el.dataset && el.dataset.aronaCollapsed === '1') continue;
-      const raw = el.getAttribute('src') || el.getAttribute('data') || el.currentSrc || '';
-      if (!raw) continue;
-      const full = norm(raw);
-      if (blocked.has(full) || blocked.has(normNoQuery(full))) {
-        collapseElAndEmptyWrappers(el);
+    if (fullScanNeeded) {
+      fullScanNeeded = false;
+      pendingSubtrees.clear();
+      pendingElements.clear();
+      for (const el of document.querySelectorAll(SEL)) checkEl(el);
+      return;
+    }
+    if (pendingSubtrees.size) {
+      const roots = Array.from(pendingSubtrees);
+      pendingSubtrees.clear();
+      for (const root of roots) {
+        if (!root.isConnected) continue;
+        if (root.matches && root.matches(SEL)) checkEl(root);
+        if (root.firstElementChild) {
+          for (const el of root.querySelectorAll(SEL)) checkEl(el);
+        }
+      }
+    }
+    if (pendingElements.size) {
+      const els = Array.from(pendingElements);
+      pendingElements.clear();
+      for (const el of els) {
+        if (el.isConnected && el.matches && el.matches(SEL)) checkEl(el);
       }
     }
   };
@@ -107,23 +146,170 @@ const BLOCKED_ELEMENT_COLLAPSER_JS: &str = r#"(() => {
     if (timer) return;
     timer = setTimeout(() => { timer = 0; sweep(); }, 40);
   };
-  window.__aronaCollapseUrl = (u) => {
-    if (!u) return;
-    const full = norm(u);
-    blocked.add(full);
-    blocked.add(normNoQuery(full));
-    schedule();
+  let observer = null;
+  let domWait = false;
+  const ensureObserver = () => {
+    if (observer) return;
+    if (!document.documentElement) {
+      if (!domWait) {
+        domWait = true;
+        document.addEventListener('DOMContentLoaded', () => {
+          domWait = false;
+          ensureObserver();
+          if (blocked.size) schedule();
+        }, { once: true });
+      }
+      return;
+    }
+    observer = new MutationObserver((records) => {
+      for (const rec of records) {
+        if (rec.type === 'attributes') {
+          if (rec.target && rec.target.nodeType === 1) pendingElements.add(rec.target);
+        } else if (rec.addedNodes) {
+          for (const node of rec.addedNodes) {
+            if (node.nodeType === 1) pendingSubtrees.add(node);
+          }
+        }
+      }
+      if (pendingSubtrees.size || pendingElements.size) schedule();
+    });
+    observer.observe(document.documentElement, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'data']
+    });
   };
-  const start = () => {
-    sweep();
-    if (document.documentElement) {
-      new MutationObserver(schedule).observe(document.documentElement, {
-        childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'data']
-      });
+  window.__aronaCollapseUrls = (urls) => {
+    if (!Array.isArray(urls) || !urls.length) return;
+    let added = false;
+    for (const u of urls) {
+      if (!u) continue;
+      const full = norm(u);
+      const noQuery = normNoQuery(full);
+      if (!blocked.has(full) || !blocked.has(noQuery)) {
+        blocked.add(full);
+        blocked.add(noQuery);
+        fullScanNeeded = true;
+        added = true;
+      }
+    }
+    ensureObserver();
+    if (added || fullScanNeeded) schedule();
+  };
+  window.__aronaCollapseUrl = (u) => {
+    if (u) window.__aronaCollapseUrls([u]);
+  };
+})();"#;
+
+/// Lightweight on-demand generic cosmetic injector (~1.5 KB): collects unseen DOM
+/// `class` tokens and `id`s on `DOMContentLoaded` and `MutationObserver` (skipping
+/// hidden tabs), queries the browser process in idle batches of up to 256, and
+/// appends returned CSS into `<style id="__arona_cosmetic_css">`.
+const ON_DEMAND_GENERIC_COSMETICS_JS: &str = r#"(() => {
+  'use strict';
+  if (window.__aronaAppendCosmeticCss) return;
+  window.__aronaAppendCosmeticCss = (css) => {
+    if (!css) return;
+    const parent = document.head || document.documentElement;
+    if (!parent) return;
+    let s = document.getElementById('__arona_cosmetic_css');
+    if (!s) {
+      s = document.createElement('style');
+      s.id = '__arona_cosmetic_css';
+      parent.appendChild(s);
+    }
+    s.appendChild(document.createTextNode('\n' + css));
+  };
+  const seenClasses = new Set();
+  const seenIds = new Set();
+  const qC = [];
+  const qI = [];
+  const pending = new Set();
+  let needFull = false;
+  let scheduled = false;
+  const rIC = window.requestIdleCallback
+    ? (cb) => window.requestIdleCallback(cb, { timeout: 120 })
+    : (cb) => setTimeout(cb, 120);
+  const scanEl = (el) => {
+    if (el.id && !seenIds.has(el.id)) {
+      seenIds.add(el.id);
+      qI.push(el.id);
+    }
+    const cl = el.classList;
+    if (cl && cl.length) {
+      for (let j = 0; j < cl.length; j++) {
+        const c = cl[j];
+        if (c && !seenClasses.has(c)) {
+          seenClasses.add(c);
+          qC.push(c);
+        }
+      }
     }
   };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
-  else start();
+  const scanRoot = (root) => {
+    if (!root || root.nodeType !== 1) return;
+    scanEl(root);
+    if (root.firstElementChild) {
+      for (const el of root.querySelectorAll('[id],[class]')) scanEl(el);
+    }
+  };
+  const sched = () => {
+    if (scheduled || document.hidden) return;
+    scheduled = true;
+    rIC(flush);
+  };
+  const flush = () => {
+    scheduled = false;
+    if (document.hidden) return;
+    if (needFull) {
+      needFull = false;
+      pending.clear();
+      if (document.documentElement) scanRoot(document.documentElement);
+    } else if (pending.size) {
+      const roots = Array.from(pending);
+      pending.clear();
+      for (const r of roots) {
+        if (r.isConnected) scanRoot(r);
+      }
+    }
+    const classes = qC.splice(0, 256);
+    const ids = qI.splice(0, 256);
+    if (classes.length || ids.length) {
+      try {
+        window.chrome && window.chrome.webview && window.chrome.webview.postMessage(
+          JSON.stringify({ type: 'cosmetic_query', classes, ids })
+        );
+      } catch (_) {}
+    }
+    if (qC.length || qI.length || needFull || pending.size) sched();
+  };
+  const start = () => {
+    if (!document.documentElement) return;
+    needFull = true;
+    if (!document.hidden) sched();
+    new MutationObserver((recs) => {
+      if (document.hidden) {
+        needFull = true;
+        return;
+      }
+      let added = false;
+      for (const rec of recs) {
+        for (const n of rec.addedNodes) {
+          if (n.nodeType === 1) {
+            if (!needFull) pending.add(n);
+            added = true;
+          }
+        }
+      }
+      if (added) sched();
+    }).observe(document.documentElement, { childList: true, subtree: true });
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start, { once: true });
+  } else {
+    start();
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && (needFull || pending.size || qC.length || qI.length)) sched();
+  });
 })();"#;
 
 fn build_document_start_bundle(adblock: &AdblockEngine, url: &str) -> String {
@@ -153,6 +339,10 @@ fn build_document_start_bundle(adblock: &AdblockEngine, url: &str) -> String {
              else document.addEventListener('DOMContentLoaded', apply, {{ once: true }}); \
              }} catch (_) {{}} }})();\n"
         ));
+    }
+    if adblock.should_run_generic_cosmetics(url) {
+        bundle.push_str(ON_DEMAND_GENERIC_COSMETICS_JS);
+        bundle.push('\n');
     }
     if !scriptlets.is_empty() {
         bundle.push_str(&scriptlets);
@@ -211,6 +401,13 @@ enum BridgeMessage {
     PipVideoSize { width: u32, height: u32 },
     #[serde(rename = "setup_done")]
     SetupDone(crate::SetupChoices),
+    #[serde(rename = "cosmetic_query")]
+    CosmeticQuery {
+        #[serde(default)]
+        classes: Vec<String>,
+        #[serde(default)]
+        ids: Vec<String>,
+    },
 }
 
 wrap_v8_handler! {
@@ -402,12 +599,10 @@ wrap_app! {
             cmd.append_switch(Some(&CefString::from("disable-sync")));
             cmd.append_switch(Some(&CefString::from("disable-translate")));
             cmd.append_switch(Some(&CefString::from("disable-client-side-phishing-detection")));
-            // Share one Chromium renderer process across tabs on the same site to save RAM.
-            cmd.append_switch(Some(&CefString::from("process-per-site")));
             cmd.append_switch_with_value(
                 Some(&CefString::from("enable-features")),
                 Some(&CefString::from(
-                    "OverlayScrollbar,FluentOverlayScrollbar,CalculateNativeWinOcclusion,UseEcoQoSForBackgroundProcess,IntensiveWakeUpThrottling,QuickIntensiveTimerThrottlingAfterLoading,PictureInPicture,DocumentPictureInPictureAPI,AutoPictureInPictureForVideoPlayback",
+                    "OverlayScrollbar,FluentOverlayScrollbar,CalculateNativeWinOcclusion,UseEcoQoSForBackgroundProcess,IntensiveWakeUpThrottling,PictureInPicture,DocumentPictureInPictureAPI,AutoPictureInPictureForVideoPlayback",
                 )),
             );
             // Load enabled Arona extensions natively into Chromium's MV3 runtime on browser startup.
@@ -912,7 +1107,12 @@ wrap_life_span_handler! {
             1
         }
 
-        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+        fn on_before_close(&self, browser: Option<&mut Browser>) {
+            if let Some(b) = browser.as_ref() {
+                let bid = b.identifier();
+                sent_doc_start_urls().lock().remove(&bid);
+                pending_collapse_urls().lock().remove(&bid);
+            }
             let stale: Vec<PendingPageContextMenu> = {
                 let mut guard = self.shared.pending_context_menus.lock();
                 let stale_ids: Vec<u64> = guard
@@ -1101,7 +1301,7 @@ wrap_load_handler! {
 
         fn on_load_start(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             _transition_type: TransitionType,
         ) {
@@ -1120,16 +1320,33 @@ wrap_load_handler! {
                 url: url.clone(),
             });
 
-            // Fallback document_start injection (guarded by `window.__aronaScriptletsRan` so it
-            // is a no-op when `on_context_created` already ran synchronously in the renderer).
-            let adblock = Arc::clone(&*self.shared.adblock.read());
-            let bundle = build_document_start_bundle(&adblock, &url);
-            if !bundle.is_empty() {
-                frame.execute_java_script(
-                    Some(&CefString::from(bundle.as_str())),
-                    Some(&CefString::from(url.as_str())),
-                    0,
-                );
+            // Skip rebuilding/re-executing when `on_before_browse` already sent this URL's
+            // document_start bundle via `SCRIPTLET_MSG_NAME` to `on_context_created`.
+            let already_sent = browser.as_ref().is_some_and(|b| {
+                let bid = b.identifier();
+                let mut map = sent_doc_start_urls().lock();
+                if map
+                    .get(&bid)
+                    .is_some_and(|sent| strip_url_fragment(sent) == strip_url_fragment(&url))
+                {
+                    map.remove(&bid);
+                    true
+                } else {
+                    false
+                }
+            });
+            if !already_sent {
+                // Fallback document_start injection (guarded by `window.__aronaScriptletsRan` so it
+                // is a no-op when `on_context_created` already ran synchronously in the renderer).
+                let adblock = Arc::clone(&*self.shared.adblock.read());
+                let bundle = build_document_start_bundle(&adblock, &url);
+                if !bundle.is_empty() {
+                    frame.execute_java_script(
+                        Some(&CefString::from(bundle.as_str())),
+                        Some(&CefString::from(url.as_str())),
+                        0,
+                    );
+                }
             }
 
             // Inject Arona's page bridge / Boosts / Autofill init script.
@@ -1145,7 +1362,7 @@ wrap_load_handler! {
 
         fn on_load_end(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             _http_status_code: i32,
         ) {
@@ -1156,6 +1373,21 @@ wrap_load_handler! {
                 return;
             }
             let url = cef_userfree_to_string(&frame.url());
+
+            if let Some(b) = browser.as_ref()
+                && let Some(urls) = pending_collapse_urls().lock().remove(&b.identifier())
+                && !urls.is_empty()
+                && let Ok(urls_json) = serde_json::to_string(&urls)
+            {
+                let js = format!(
+                    "window.__aronaCollapseUrls && window.__aronaCollapseUrls({urls_json});"
+                );
+                frame.execute_java_script(
+                    Some(&CefString::from(js.as_str())),
+                    Some(&CefString::from(url.as_str())),
+                    0,
+                );
+            }
 
             // Re-run init script after DOM ready so fast local pages & forms always receive listeners.
             let script = self.init_script.read().clone();
@@ -1196,11 +1428,14 @@ wrap_resource_request_handler! {
             let Some(req) = request else {
                 return ReturnValue::CONTINUE;
             };
+            let log_net = self.network_logging.load(Ordering::Acquire);
             let url = cef_userfree_to_string(&req.url());
-            // Never adblock-filter extension pages or extension assets.
+            // Never adblock-filter extension pages/assets or inline data/blob URLs.
             if url.starts_with("chrome-extension://")
                 || url.starts_with("extension://")
                 || url.starts_with("arona-ext://")
+                || url.starts_with("data:")
+                || url.starts_with("blob:")
             {
                 return ReturnValue::CONTINUE;
             }
@@ -1217,24 +1452,22 @@ wrap_resource_request_handler! {
                 Rt::RT_SUB_FRAME => (RequestKind::Subdocument, "frame"),
                 _ => (RequestKind::Other, "other"),
             };
-            let outcome = engine.check_network_decision_detailed(&url, &page_host, kind);
-            let log_net = self.network_logging.load(Ordering::Acquire);
-            match outcome.decision {
+            let (decision, matched_rule) = if log_net {
+                let outcome = engine.check_network_decision_detailed(&url, &page_host, kind);
+                (outcome.decision, outcome.matched_rule)
+            } else {
+                (engine.check_network_decision(&url, &page_host, kind), None)
+            };
+            match decision {
                 NetworkDecision::Block => {
-                    if matches!(
-                        kind,
-                        RequestKind::Subdocument | RequestKind::Image | RequestKind::Other
-                    ) && let Some(main_frame) = browser.and_then(|b| b.main_frame())
-                        && let Ok(url_json) = serde_json::to_string(&url)
+                    if matches!(kind, RequestKind::Image | RequestKind::Subdocument)
+                        && let Some(b) = browser.as_ref()
                     {
-                        let js = format!(
-                            "window.__aronaCollapseUrl && window.__aronaCollapseUrl({url_json});"
-                        );
-                        main_frame.execute_java_script(
-                            Some(&CefString::from(js.as_str())),
-                            None,
-                            0,
-                        );
+                        let mut map = pending_collapse_urls().lock();
+                        let urls = map.entry(b.identifier()).or_default();
+                        if urls.len() < 128 && !urls.contains(&url) {
+                            urls.push(url.clone());
+                        }
                     }
                     if log_net {
                         let _ = self.tx.send(WebEvent::AdBlocked {
@@ -1248,7 +1481,7 @@ wrap_resource_request_handler! {
                             host: page_host,
                             kind: kind_label.to_owned(),
                             action: AdblockLogAction::Blocked,
-                            matched_rule: outcome.matched_rule,
+                            matched_rule,
                         });
                     } else {
                         let _ = self.tx.send(WebEvent::AdBlocked {
@@ -1272,7 +1505,7 @@ wrap_resource_request_handler! {
                             host: page_host,
                             kind: kind_label.to_owned(),
                             action: AdblockLogAction::Redirected,
-                            matched_rule: outcome.matched_rule,
+                            matched_rule,
                         });
                     } else {
                         let _ = self.tx.send(WebEvent::AdBlocked {
@@ -1291,7 +1524,7 @@ wrap_resource_request_handler! {
                             host: page_host,
                             kind: kind_label.to_owned(),
                             action: AdblockLogAction::Stripped,
-                            matched_rule: outcome.matched_rule,
+                            matched_rule,
                         });
                     }
                     req.set_url(Some(&CefString::from(rewritten.as_str())));
@@ -1304,7 +1537,7 @@ wrap_resource_request_handler! {
                             host: page_host,
                             kind: kind_label.to_owned(),
                             action: AdblockLogAction::Allowed,
-                            matched_rule: outcome.matched_rule,
+                            matched_rule,
                         });
                     }
                 }
@@ -1326,7 +1559,7 @@ wrap_request_handler! {
     impl RequestHandler {
         fn on_before_browse(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             request: Option<&mut Request>,
             user_gesture: i32,
@@ -1337,6 +1570,9 @@ wrap_request_handler! {
             };
             if frame.is_main() == 0 {
                 return 0;
+            }
+            if let Some(b) = browser.as_ref() {
+                pending_collapse_urls().lock().remove(&b.identifier());
             }
             let Some(req) = request else {
                 return 0;
@@ -1423,6 +1659,11 @@ wrap_request_handler! {
                     list.set_string(1, Some(&CefString::from(bundle.as_str())));
                 }
                 frame.send_process_message(ProcessId::RENDERER, Some(&mut msg));
+                if let Some(b) = browser.as_ref() {
+                    sent_doc_start_urls()
+                        .lock()
+                        .insert(b.identifier(), url.clone());
+                }
             }
             0
         }
@@ -1488,7 +1729,7 @@ wrap_request_handler! {
             &self,
             _browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
-            _request: Option<&mut Request>,
+            request: Option<&mut Request>,
             is_navigation: i32,
             _is_download: i32,
             _request_initiator: Option<&CefString>,
@@ -1497,6 +1738,20 @@ wrap_request_handler! {
             // Never block top-level document navigations; filter subresources and sub-frame navigations.
             if is_navigation != 0 && frame.as_ref().is_none_or(|f| f.is_main() != 0) {
                 return None;
+            }
+            if !self.network_logging.load(Ordering::Acquire) && !self.adblock.read().is_enabled() {
+                return None;
+            }
+            if let Some(req) = request {
+                let url = cef_userfree_to_string(&req.url());
+                if url.starts_with("chrome-extension://")
+                    || url.starts_with("extension://")
+                    || url.starts_with("arona-ext://")
+                    || url.starts_with("data:")
+                    || url.starts_with("blob:")
+                {
+                    return None;
+                }
             }
             Some(AronaResourceRequestHandler::new(
                 self.tab_id,
@@ -2027,7 +2282,10 @@ wrap_client! {
             _source_process: ProcessId,
             message: Option<&mut ProcessMessage>,
         ) -> i32 {
-            if frame.is_none_or(|f| f.is_main() == 0) {
+            let Some(frame) = frame else {
+                return 0;
+            };
+            if frame.is_main() == 0 {
                 return 0;
             }
             let Some(msg) = message else {
@@ -2042,7 +2300,36 @@ wrap_client! {
             };
             let raw_json = cef_userfree_to_string(&list.string(0));
             if let Ok(parsed) = serde_json::from_str::<BridgeMessage>(&raw_json) {
-                dispatch_bridge_message(self.tab_id, parsed, &self.shared.tx);
+                match parsed {
+                    BridgeMessage::CosmeticQuery {
+                        mut classes,
+                        mut ids,
+                    } => {
+                        classes.truncate(512);
+                        ids.truncate(512);
+                        if !classes.is_empty() || !ids.is_empty() {
+                            let frame_url = cef_userfree_to_string(&frame.url());
+                            let css = self
+                                .shared
+                                .adblock
+                                .read()
+                                .generic_cosmetic_css_for_classes_ids(&frame_url, &classes, &ids);
+                            if !css.is_empty()
+                                && let Ok(css_json) = serde_json::to_string(&css)
+                            {
+                                let js = format!(
+                                    "window.__aronaAppendCosmeticCss && window.__aronaAppendCosmeticCss({css_json});"
+                                );
+                                frame.execute_java_script(
+                                    Some(&CefString::from(js.as_str())),
+                                    Some(&CefString::from(frame_url.as_str())),
+                                    0,
+                                );
+                            }
+                        }
+                    }
+                    other => dispatch_bridge_message(self.tab_id, other, &self.shared.tx),
+                }
             }
             1
         }
@@ -2051,6 +2338,7 @@ wrap_client! {
 
 fn dispatch_bridge_message(tab_id: TabId, msg: BridgeMessage, tx: &flume::Sender<WebEvent>) {
     let ev = match msg {
+        BridgeMessage::CosmeticQuery { .. } => return,
         BridgeMessage::Peek { url } => WebEvent::PeekRequested { tab_id, url },
         BridgeMessage::SetupDone(choices) => WebEvent::SetupFinished { tab_id, choices },
         BridgeMessage::Zapped { selector, nonce } => WebEvent::ElementZapped {

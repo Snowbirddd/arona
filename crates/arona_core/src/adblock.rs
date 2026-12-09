@@ -824,12 +824,6 @@ pub struct AdblockEngine {
     engine: BraveEngine,
     /// Companion Brave engine for `$popup` rules (since `adblock-rust` 0.13 skips the `popup` option).
     popup_engine: BraveEngine,
-    /// Precomputed sorted/deduped generic cosmetic selectors with no excluded domains (`##.sel`).
-    unconditional_generic_selectors: Vec<String>,
-    /// Pre-joined CSS rule for `unconditional_generic_selectors` (fast path when a page has no exceptions).
-    unconditional_generic_css: String,
-    /// Generic cosmetic rules with excluded domains (`~excluded.org##.sel`).
-    excluded_generic_cosmetics: Vec<(Vec<String>, String)>,
     allowlisted_hosts: HashSet<String>,
     blocked_count: AtomicU64,
 }
@@ -876,11 +870,10 @@ fn translate_adguard_scriptlet(line: &str) -> Option<String> {
 
 /// Normalizes a filter list: converts `0.0.0.0 host` / `127.0.0.1 host` hosts-file lines to `||host^`,
 /// translates AdGuard `#%#//scriptlet(...)` to uBlock `##+js(...)`, extracts `$popup` rules into
-/// `popup_rules`, and records generic/negated cosmetic hiding rules (`##sel` or `~dom##sel`).
+/// `popup_rules`, and collects `@@||host^$document` allowlisted hosts.
 fn preprocess_filter_lines<'a>(
     lines: impl IntoIterator<Item = &'a str>,
     popup_rules: &mut Vec<String>,
-    generic_cosmetics: &mut Vec<(Vec<String>, String)>,
     allowlisted_hosts: &mut HashSet<String>,
 ) -> String {
     let mut out = String::new();
@@ -923,35 +916,6 @@ fn preprocess_filter_lines<'a>(
                 }
             }
             continue;
-        }
-        // Generic (`##sel`) or negated-only (`~a.org,~b.org##sel`) plain CSS hiding rules.
-        // Skip HTML filters (`##^...`), scriptlets (`##+js(...)`), and procedural/extended syntax
-        // so non-CSS selectors never land in a CSS stylesheet.
-        if !line.contains("#@#")
-            && !line.contains("#?#")
-            && !line.contains("#$#")
-            && let Some((doms, sel)) = line.split_once("##")
-        {
-            let sel_trimmed = sel.trim();
-            if is_plain_css_selector(sel_trimmed) {
-                if doms.is_empty() {
-                    generic_cosmetics.push((Vec::new(), sel_trimmed.to_owned()));
-                } else {
-                    let parts: Vec<&str> = doms
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .collect();
-                    if !parts.is_empty() && parts.iter().all(|p| p.starts_with('~')) {
-                        let excluded = parts
-                            .into_iter()
-                            .map(|p| normalize_host(&p[1..]))
-                            .filter(|h| !h.is_empty())
-                            .collect();
-                        generic_cosmetics.push((excluded, sel_trimmed.to_owned()));
-                    }
-                }
-            }
         }
         // Extract `$popup` rules into the companion popup engine
         if !line.contains("##")
@@ -1015,7 +979,6 @@ impl AdblockEngine {
         let mut filter_set = FilterSet::new(debug_rules);
         let mut popup_set = FilterSet::new(debug_rules);
         let mut popup_rules: Vec<String> = Vec::new();
-        let mut generic_cosmetics: Vec<(Vec<String>, String)> = Vec::new();
         let mut allowlisted_hosts: HashSet<String> = HashSet::new();
         let opts = ParseOptions::default();
 
@@ -1033,7 +996,6 @@ impl AdblockEngine {
             let cleaned = preprocess_filter_lines(
                 list_text.lines(),
                 &mut popup_rules,
-                &mut generic_cosmetics,
                 &mut allowlisted_hosts,
             );
             filter_set.add_filter_list(cleaned, opts);
@@ -1079,7 +1041,6 @@ impl AdblockEngine {
             let cleaned = preprocess_filter_lines(
                 normalized.iter().map(String::as_str),
                 &mut popup_rules,
-                &mut generic_cosmetics,
                 &mut allowlisted_hosts,
             );
             filter_set.add_filter_list(cleaned, opts);
@@ -1107,26 +1068,6 @@ impl AdblockEngine {
         engine.use_resources(builtin_resources());
         let popup_engine = BraveEngine::new_with_filter_set(popup_set);
 
-        let mut unconditional_generic_selectors: Vec<String> = DEFAULT_COSMETIC_SELECTORS
-            .iter()
-            .map(|&s| s.to_owned())
-            .collect();
-        let mut excluded_generic_cosmetics: Vec<(Vec<String>, String)> = Vec::new();
-        for (excluded, sel) in generic_cosmetics {
-            if excluded.is_empty() {
-                unconditional_generic_selectors.push(sel);
-            } else {
-                excluded_generic_cosmetics.push((excluded, sel));
-            }
-        }
-        unconditional_generic_selectors.sort_unstable();
-        unconditional_generic_selectors.dedup();
-        let unconditional_generic_refs: Vec<&str> = unconditional_generic_selectors
-            .iter()
-            .map(String::as_str)
-            .collect();
-        let unconditional_generic_css = format_hiding_css(&unconditional_generic_refs);
-
         Self {
             enabled,
             block_popups: true,
@@ -1134,9 +1075,6 @@ impl AdblockEngine {
             source_key: 0,
             engine,
             popup_engine,
-            unconditional_generic_selectors,
-            unconditional_generic_css,
-            excluded_generic_cosmetics,
             allowlisted_hosts,
             blocked_count: AtomicU64::new(0),
         }
@@ -1189,13 +1127,15 @@ impl AdblockEngine {
 
     /// Full uBlock Origin / Brave network evaluation returning `Allow`, `Block`,
     /// `Redirect(data_uri)` (`$redirect=`), or `RewriteUrl(url)` (`$removeparam=`).
+    ///
+    /// Fast non-logging path that skips building/cloning `matched_rule`.
     pub fn check_network_decision(
         &self,
-        request_url: &str,
+        url: &str,
         page_host: &str,
         kind: RequestKind,
     ) -> NetworkDecision {
-        self.check_network_decision_detailed(request_url, page_host, kind)
+        self.evaluate_network_decision(url, page_host, kind, false)
             .decision
     }
 
@@ -1207,6 +1147,16 @@ impl AdblockEngine {
         page_host: &str,
         kind: RequestKind,
     ) -> NetworkOutcome {
+        self.evaluate_network_decision(request_url, page_host, kind, true)
+    }
+
+    fn evaluate_network_decision(
+        &self,
+        request_url: &str,
+        page_host: &str,
+        kind: RequestKind,
+        include_matched_rule: bool,
+    ) -> NetworkOutcome {
         let allow = |matched_rule| NetworkOutcome {
             decision: NetworkDecision::Allow,
             matched_rule,
@@ -1214,17 +1164,19 @@ impl AdblockEngine {
         if !self.enabled {
             return allow(None);
         }
-        let lower_url = request_url.trim().to_ascii_lowercase();
-        if !lower_url.starts_with("http://") && !lower_url.starts_with("https://") {
+        let trimmed = request_url.trim();
+        if !is_http_url(trimmed) {
             return allow(None);
         }
 
         let norm_page = normalize_host(page_host);
         if !norm_page.is_empty() && host_matches_set(&norm_page, &self.allowlisted_hosts) {
-            return allow(Some(format!("@@||{norm_page}^$document")));
+            return allow(
+                include_matched_rule.then(|| format!("@@||{norm_page}^$document")),
+            );
         }
 
-        let Some(req_host) = extract_host(&lower_url) else {
+        let Some(req_host) = extract_host(trimmed) else {
             return allow(None);
         };
         let norm_req = normalize_host(&req_host);
@@ -1242,7 +1194,7 @@ impl AdblockEngine {
         };
 
         let req_type = match kind {
-            RequestKind::Unknown => infer_request_type(&lower_url),
+            RequestKind::Unknown => infer_request_type(trimmed),
             RequestKind::Document => "document",
             RequestKind::Script => "script",
             RequestKind::Image => "image",
@@ -1253,21 +1205,26 @@ impl AdblockEngine {
             RequestKind::Other => "other",
         };
 
-        let Ok(req) = BraveRequest::new(request_url.trim(), &source_url, req_type, "get") else {
+        let Ok(req) = BraveRequest::new(trimmed, &source_url, req_type, "get") else {
             return allow(None);
         };
         let result = self.engine.check_network_request(&req);
         if result.should_block() {
             self.blocked_count.fetch_add(1, Ordering::Relaxed);
+            let matched_rule = if include_matched_rule {
+                result.filter.and_then(|f| f.raw_line)
+            } else {
+                None
+            };
             if let Some(data_uri) = result.redirect {
                 return NetworkOutcome {
                     decision: NetworkDecision::Redirect(data_uri),
-                    matched_rule: result.filter.and_then(|f| f.raw_line),
+                    matched_rule,
                 };
             }
             return NetworkOutcome {
                 decision: NetworkDecision::Block,
-                matched_rule: result.filter.and_then(|f| f.raw_line),
+                matched_rule,
             };
         }
         if kind == RequestKind::Popup && self.block_popups && result.exception.is_none() {
@@ -1276,19 +1233,31 @@ impl AdblockEngine {
                 self.blocked_count.fetch_add(1, Ordering::Relaxed);
                 return NetworkOutcome {
                     decision: NetworkDecision::Block,
-                    matched_rule: pop_res.filter.and_then(|f| f.raw_line),
+                    matched_rule: if include_matched_rule {
+                        pop_res.filter.and_then(|f| f.raw_line)
+                    } else {
+                        None
+                    },
                 };
             }
         }
         if let Some(rewritten) = result.rewritten_url
-            && rewritten != request_url.trim()
+            && rewritten != trimmed
         {
             return NetworkOutcome {
                 decision: NetworkDecision::RewriteUrl(rewritten),
-                matched_rule: result.filter.and_then(|f| f.raw_line),
+                matched_rule: if include_matched_rule {
+                    result.filter.and_then(|f| f.raw_line)
+                } else {
+                    None
+                },
             };
         }
-        allow(result.exception.and_then(|f| f.raw_line))
+        allow(if include_matched_rule {
+            result.exception.and_then(|f| f.raw_line)
+        } else {
+            None
+        })
     }
 
     /// Returns merged `$csp=` directives from uBlock/AdGuard/Brave filter lists for `url`.
@@ -1429,22 +1398,22 @@ impl AdblockEngine {
         self.cosmetic_and_scriptlets_for_url(url).1
     }
 
-    /// Returns `(cosmetic_css, scriptlet_js)` from Brave's `url_cosmetic_resources(url)`.
+    /// Returns `(cosmetic_css, scriptlet_js)` from Brave's `url_cosmetic_resources(url)`
+    /// without unconditional generic class/id CSS megasheets.
     pub fn cosmetic_and_scriptlets_for_url(&self, url: &str) -> (String, String) {
         if !self.enabled {
             return (String::new(), String::new());
         }
-        let lower = url.trim().to_ascii_lowercase();
-        if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        let trimmed = url.trim();
+        if !is_http_url(trimmed) {
             return (String::new(), String::new());
         }
-        if let Some(host) = extract_host(&lower)
+        if let Some(host) = extract_host(trimmed)
             && self.is_host_allowlisted(&host)
         {
             return (String::new(), String::new());
         }
-        let page_norm = extract_host(&lower).map(|h| normalize_host(&h)).unwrap_or_default();
-        let res = self.engine.url_cosmetic_resources(url.trim());
+        let res = self.engine.url_cosmetic_resources(trimmed);
         let css = if !self.cosmetic_filtering {
             String::new()
         } else {
@@ -1454,39 +1423,9 @@ impl AdblockEngine {
                 .map(String::as_str)
                 .filter(|s| is_plain_css_selector(s))
                 .collect();
-            let mut use_precomputed_generic = false;
-            if !res.generichide {
-                if res.exceptions.is_empty() {
-                    use_precomputed_generic = !self.unconditional_generic_css.is_empty();
-                } else {
-                    for s in &self.unconditional_generic_selectors {
-                        if !res.exceptions.contains(s.as_str()) {
-                            selectors.push(s.as_str());
-                        }
-                    }
-                }
-                for (excluded, sel) in &self.excluded_generic_cosmetics {
-                    if res.exceptions.contains(sel.as_str()) {
-                        continue;
-                    }
-                    if excluded
-                        .iter()
-                        .any(|d| host_is_or_subdomain(&page_norm, d))
-                    {
-                        continue;
-                    }
-                    selectors.push(sel.as_str());
-                }
-            }
             selectors.sort_unstable();
             selectors.dedup();
-            let extra_css = format_hiding_css(&selectors);
-            match (use_precomputed_generic, extra_css.is_empty()) {
-                (false, true) => String::new(),
-                (true, true) => self.unconditional_generic_css.clone(),
-                (false, false) => extra_css,
-                (true, false) => format!("{}\n{}", self.unconditional_generic_css, extra_css),
-            }
+            format_hiding_css(&selectors)
         };
         let mut script = res.injected_script;
         if self.cosmetic_filtering && !res.procedural_actions.is_empty() {
@@ -1500,6 +1439,70 @@ impl AdblockEngine {
         }
         (css, script)
     }
+
+    /// Returns `true` iff cosmetic filtering is enabled, `url` is HTTP(S), its host is not
+    /// allowlisted, and `$generichide` does not exempt `url`.
+    pub fn should_run_generic_cosmetics(&self, url: &str) -> bool {
+        if !self.enabled || !self.cosmetic_filtering {
+            return false;
+        }
+        let trimmed = url.trim();
+        if !is_http_url(trimmed) {
+            return false;
+        }
+        if let Some(host) = extract_host(trimmed)
+            && self.is_host_allowlisted(&host)
+        {
+            return false;
+        }
+        !self.engine.url_cosmetic_resources(trimmed).generichide
+    }
+
+    /// Returns on-demand generic cosmetic hiding CSS for the given DOM `classes` and `ids` on
+    /// `url`, honoring `$generichide` and hostname exceptions (`#@#` / `~domain##`).
+    pub fn generic_cosmetic_css_for_classes_ids(
+        &self,
+        url: &str,
+        classes: &[String],
+        ids: &[String],
+    ) -> String {
+        if !self.enabled
+            || !self.cosmetic_filtering
+            || (classes.is_empty() && ids.is_empty())
+        {
+            return String::new();
+        }
+        let trimmed = url.trim();
+        if !is_http_url(trimmed) {
+            return String::new();
+        }
+        if let Some(host) = extract_host(trimmed)
+            && self.is_host_allowlisted(&host)
+        {
+            return String::new();
+        }
+        let res = self.engine.url_cosmetic_resources(trimmed);
+        if res.generichide {
+            return String::new();
+        }
+        let matched = self
+            .engine
+            .hidden_class_id_selectors(classes, ids, &res.exceptions);
+        let mut refs: Vec<&str> = matched
+            .iter()
+            .map(String::as_str)
+            .filter(|s| is_plain_css_selector(s))
+            .collect();
+        refs.sort_unstable();
+        refs.dedup();
+        format_hiding_css(&refs)
+    }
+}
+
+fn is_http_url(trimmed: &str) -> bool {
+    let b = trimmed.as_bytes();
+    b.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://"))
+        || b.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://"))
 }
 
 /// Returns `true` if `sel` is a plain CSS selector suitable for a `<style>` sheet
@@ -1599,16 +1602,25 @@ fn compile_procedural_cosmetics_js(actions: &HashSet<String>) -> String {
   'use strict';
   const rules = {json_array};
   if (!rules.length) return;
+  const reCache = new Map();
   const toRe = (s) => {{
-    if (typeof s === 'string' && s.startsWith('/') && s.lastIndexOf('/') > 0) {{
+    if (typeof s !== 'string') return null;
+    if (reCache.has(s)) return reCache.get(s);
+    let re = null;
+    if (s.startsWith('/') && s.lastIndexOf('/') > 0) {{
       const i = s.lastIndexOf('/');
-      try {{ return new RegExp(s.slice(1, i), s.slice(i + 1)); }} catch (_) {{}}
+      try {{ re = new RegExp(s.slice(1, i), s.slice(i + 1)); }} catch (_) {{}}
     }}
-    return null;
+    reCache.set(s, re);
+    return re;
+  }};
+  const testRe = (re, hay) => {{
+    if (re.global || re.sticky) re.lastIndex = 0;
+    return re.test(hay);
   }};
   const matchStr = (hay, needle) => {{
     const re = toRe(needle);
-    return re ? re.test(hay) : hay.includes(needle);
+    return re ? testRe(re, hay) : hay.includes(needle);
   }};
   const applyOp = (els, op) => {{
     const t = op.type, a = op.arg || '';
@@ -1623,7 +1635,12 @@ fn compile_procedural_cosmetics_js(actions: &HashSet<String>) -> String {
       }}
       return out;
     }}
-    if (t === 'has-text') return els.filter((el) => matchStr(el.textContent || '', a));
+    if (t === 'has-text') {{
+      const re = toRe(a);
+      return re
+        ? els.filter((el) => testRe(re, el.textContent || ''))
+        : els.filter((el) => (el.textContent || '').includes(a));
+    }}
     if (t === 'min-text-length') {{
       const n = parseInt(a, 10) || 0;
       return els.filter((el) => (el.textContent || '').trim().length >= n);
@@ -1633,7 +1650,8 @@ fn compile_procedural_cosmetics_js(actions: &HashSet<String>) -> String {
       const eq = a.indexOf('=');
       const name = eq >= 0 ? a.slice(0, eq).replace(/^"|"$/g, '') : a.replace(/^"|"$/g, '');
       const val = eq >= 0 ? a.slice(eq + 1).replace(/^"|"$/g, '') : null;
-      return els.filter((el) => el.hasAttribute && el.hasAttribute(name) && (val === null || matchStr(el.getAttribute(name) || '', val)));
+      const re = val === null ? null : toRe(val);
+      return els.filter((el) => el.hasAttribute && el.hasAttribute(name) && (val === null || (re ? testRe(re, el.getAttribute(name) || '') : (el.getAttribute(name) || '').includes(val))));
     }}
     if (t === 'upward') {{
       const n = /^\d+$/.test(a) ? parseInt(a, 10) : 0;
@@ -1679,6 +1697,7 @@ fn compile_procedural_cosmetics_js(actions: &HashSet<String>) -> String {
     }}
   }};
   let scheduled = false;
+  let pendingWhileHidden = false;
   const run = () => {{
     scheduled = false;
     if (!document.documentElement) return;
@@ -1697,25 +1716,31 @@ fn compile_procedural_cosmetics_js(actions: &HashSet<String>) -> String {
     }}
   }};
   const kick = () => {{
-    if (!scheduled) {{ scheduled = true; setTimeout(run, 60); }}
+    if (document.hidden) {{ pendingWhileHidden = true; return; }}
+    if (!scheduled) {{
+      scheduled = true;
+      setTimeout(() => {{
+        if (document.hidden) {{ scheduled = false; pendingWhileHidden = true; return; }}
+        run();
+      }}, 60);
+    }}
   }};
   const start = () => {{
     run();
     if (document.documentElement) {{
       new MutationObserver(kick).observe(document.documentElement, {{ childList: true, subtree: true }});
+      document.addEventListener('visibilitychange', () => {{
+        if (!document.hidden && pendingWhileHidden) {{
+          pendingWhileHidden = false;
+          kick();
+        }}
+      }});
     }}
   }};
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, {{ once: true }});
   else start();
 }})();"#
     )
-}
-
-fn host_is_or_subdomain(host: &str, domain: &str) -> bool {
-    host == domain
-        || (host.len() > domain.len()
-            && host.ends_with(domain)
-            && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
 }
 
 fn normalize_host(raw: &str) -> String {
@@ -1825,9 +1850,23 @@ mod tests {
         assert!(!engine.should_block("https://doubleclick.net/ad.js", "trusted.example"));
         assert!(!engine.should_block("https://localhost:3000/app.js", "localhost"));
 
-        let css = engine.cosmetic_css("news.org");
-        assert!(css.contains(".annoying-banner"));
+        assert!(!engine.cosmetic_css("news.org").contains(".annoying-banner"));
+        let generic_css = engine.generic_cosmetic_css_for_classes_ids(
+            "https://news.org/",
+            &["annoying-banner".to_owned()],
+            &[],
+        );
+        assert!(generic_css.contains(".annoying-banner"));
         assert!(engine.cosmetic_css("trusted.example").is_empty());
+        assert!(
+            engine
+                .generic_cosmetic_css_for_classes_ids(
+                    "https://trusted.example/",
+                    &["annoying-banner".to_owned()],
+                    &[],
+                )
+                .is_empty()
+        );
         assert!(engine.blocked_count() >= 2);
     }
 
@@ -1927,12 +1966,28 @@ mod tests {
         let news = e.cosmetic_css("www.news.org");
         assert!(news.contains(".site-banner"));
         assert!(!news.contains(".global-ad"));
-        assert!(news.contains(".not-on-exempt"));
+        assert!(!news.contains(".not-on-exempt"));
+
+        let news_generic = e.generic_cosmetic_css_for_classes_ids(
+            "https://www.news.org/",
+            &["global-ad".to_owned(), "not-on-exempt".to_owned()],
+            &[],
+        );
+        assert!(!news_generic.contains(".global-ad"));
+        assert!(news_generic.contains(".not-on-exempt"));
 
         let exempt = e.cosmetic_css("exempt.org");
-        assert!(exempt.contains(".global-ad"));
+        assert!(!exempt.contains(".global-ad"));
         assert!(!exempt.contains(".site-banner"));
         assert!(!exempt.contains(".not-on-exempt"));
+
+        let exempt_generic = e.generic_cosmetic_css_for_classes_ids(
+            "https://exempt.org/",
+            &["global-ad".to_owned(), "not-on-exempt".to_owned()],
+            &[],
+        );
+        assert!(exempt_generic.contains(".global-ad"));
+        assert!(!exempt_generic.contains(".not-on-exempt"));
 
         assert!(!e.should_block("https://doubleclick.net/ad.js", "whitelisted.org"));
     }
@@ -2019,13 +2074,24 @@ mod tests {
             "##^script:has-text(popunder)\n\
              ##.fake:has-text(Sponsored)\n\
              ##.sticky-ad-banner\n\
-             ##div.ad-slot\n",
+             ##div.ad-slot\n\
+             reader.example##.reader-only-ad\n",
         );
         let css = e.cosmetic_css("reader.example");
         assert!(css.contains(":is("), "should emit forgiving :is() rules");
-        assert!(css.contains(".sticky-ad-banner"), "valid generic selector should be kept");
+        assert!(css.contains(".reader-only-ad"), "domain-specific selector should be kept");
+        assert!(css.contains("div.ad-slot"), "misc generic selector should be kept");
+        assert!(!css.contains(".sticky-ad-banner"), "generic class selector must not be emitted unconditionally");
         assert!(!css.contains("^script"), "HTML filter must not enter CSS");
         assert!(!css.contains(":has-text("), "procedural filter must not enter CSS");
+
+        let generic = e.generic_cosmetic_css_for_classes_ids(
+            "https://reader.example/",
+            &["sticky-ad-banner".to_owned()],
+            &[],
+        );
+        assert!(generic.contains(":is("));
+        assert!(generic.contains(".sticky-ad-banner"));
     }
 
     #[test]
@@ -2048,5 +2114,240 @@ mod tests {
         assert!(e.should_block("https://ad19999.example.test/x.js", "news.org"));
         assert!(!e.should_block("https://clean.example.org/x.js", "news.org"));
         assert!(t0.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn domain_specific_only_at_document_start() {
+        let e = list_engine(
+            "##.generic-banner-ad\n\
+             ###generic-ad-box\n\
+             ##.generic-wrap > .ad\n\
+             ~exempt.example##.not-on-exempt\n\
+             shop.example##.shop-promo\n\
+             shop.example##+js(abort-on-property-read, ads)\n\
+             shop.example##div.card:has-text(Sponsored):remove()\n",
+        );
+        let (css, js) = e.cosmetic_and_scriptlets_for_url("https://www.shop.example/item");
+        assert!(css.contains(".shop-promo"), "domain-specific rule should be emitted: {css}");
+        assert!(!css.contains(".generic-banner-ad"));
+        assert!(!css.contains("#generic-ad-box"));
+        assert!(!css.contains(".generic-wrap"));
+        assert!(!css.contains(".not-on-exempt"));
+        assert!(!css.contains(".OUTBRAIN"), "DEFAULT_COSMETIC_SELECTORS class rule must be on-demand only");
+        assert!(js.contains("abort-on-property-read") || js.contains("ads"));
+        assert!(js.contains("Sponsored"));
+
+        let (other_css, other_js) = e.cosmetic_and_scriptlets_for_url("https://other.example/");
+        assert!(!other_css.contains(".shop-promo"));
+        assert!(!other_css.contains(".generic-banner-ad"));
+        assert!(!other_css.contains("#generic-ad-box"));
+        assert!(!other_css.contains(".OUTBRAIN"));
+        assert!(other_js.is_empty());
+    }
+
+    #[test]
+    fn on_demand_generic_cosmetics_matches_and_respects_exceptions() {
+        let rules = "##.generic-ad\n\
+                     ###sponsored-slot\n\
+                     ##.wrapper > .promo-tile\n\
+                     ~exempt.example##.negated-generic\n\
+                     unhide.example#@#.generic-ad\n\
+                     @@||genhide.example^$generichide\n";
+        let e = AdblockEngine::with_lists(true, &[], &["allowlisted.example".to_owned()], &[rules.to_owned()]);
+
+        assert!(e.should_run_generic_cosmetics("https://news.example/article"));
+        assert!(e.should_run_generic_cosmetics("  HTTPS://news.example/article  "));
+        assert!(!e.should_run_generic_cosmetics("https://genhide.example/page"));
+        assert!(!e.should_run_generic_cosmetics("https://allowlisted.example/page"));
+        assert!(!e.should_run_generic_cosmetics("chrome://settings"));
+        assert!(!e.should_run_generic_cosmetics("about:blank"));
+
+        assert!(e.generic_cosmetic_css_for_classes_ids("https://news.example/", &[], &[]).is_empty());
+        assert!(
+            e.generic_cosmetic_css_for_classes_ids(
+                "https://allowlisted.example/",
+                &["generic-ad".to_owned(), "OUTBRAIN".to_owned()],
+                &["sponsored-slot".to_owned()],
+            )
+            .is_empty()
+        );
+        assert!(
+            e.generic_cosmetic_css_for_classes_ids(
+                "https://genhide.example/",
+                &["generic-ad".to_owned(), "OUTBRAIN".to_owned()],
+                &["sponsored-slot".to_owned()],
+            )
+            .is_empty()
+        );
+
+        let matched = e.generic_cosmetic_css_for_classes_ids(
+            "https://news.example/",
+            &[
+                "generic-ad".to_owned(),
+                "wrapper".to_owned(),
+                "negated-generic".to_owned(),
+                "OUTBRAIN".to_owned(),
+                "unrelated-class".to_owned(),
+            ],
+            &["sponsored-slot".to_owned(), "unrelated-id".to_owned()],
+        );
+        assert!(matched.contains(".generic-ad"));
+        assert!(matched.contains(".wrapper > .promo-tile"));
+        assert!(matched.contains(".negated-generic"));
+        assert!(matched.contains(".OUTBRAIN"));
+        assert!(matched.contains("#sponsored-slot"));
+        assert!(!matched.contains("unrelated-class"));
+        assert!(!matched.contains("unrelated-id"));
+
+        let unhide_css = e.generic_cosmetic_css_for_classes_ids(
+            "https://unhide.example/",
+            &["generic-ad".to_owned()],
+            &["sponsored-slot".to_owned()],
+        );
+        assert!(!unhide_css.contains(".generic-ad"));
+        assert!(unhide_css.contains("#sponsored-slot"));
+
+        let exempt_css = e.generic_cosmetic_css_for_classes_ids(
+            "https://exempt.example/",
+            &["negated-generic".to_owned(), "generic-ad".to_owned()],
+            &[],
+        );
+        assert!(!exempt_css.contains(".negated-generic"));
+        assert!(exempt_css.contains(".generic-ad"));
+
+        let mut no_cosmetic = list_engine(rules);
+        no_cosmetic.set_options(true, false);
+        assert!(!no_cosmetic.should_run_generic_cosmetics("https://news.example/"));
+        assert!(
+            no_cosmetic
+                .generic_cosmetic_css_for_classes_ids(
+                    "https://news.example/",
+                    &["generic-ad".to_owned()],
+                    &[],
+                )
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn fast_network_decision_matches_detailed() {
+        let rules = "||tracker.example^\n\
+                     @@||ok.tracker.example^\n\
+                     ||ads.example/ad.js$script,redirect=noopjs\n\
+                     ||site.example^$removeparam=utm_source\n\
+                     ||pop.example^$popup\n";
+        let e = AdblockEngine::with_lists_debug(
+            true,
+            &[],
+            &["allow.example".to_owned()],
+            &[rules.to_owned()],
+            true,
+        );
+        let cases = [
+            ("https://tracker.example/pixel.js", "news.org", RequestKind::Script),
+            ("https://ok.tracker.example/ok.js", "news.org", RequestKind::Script),
+            ("https://ads.example/ad.js", "news.org", RequestKind::Script),
+            ("https://site.example/post?utm_source=x&id=42", "news.org", RequestKind::Xhr),
+            ("https://pop.example/deal", "news.org", RequestKind::Popup),
+            ("https://tracker.example/pixel.js", "allow.example", RequestKind::Script),
+            ("http://localhost:3000/tracker.js", "news.org", RequestKind::Script),
+            ("http://127.0.0.1:8080/tracker.js", "news.org", RequestKind::Script),
+            ("chrome-extension://abc/app.js", "news.org", RequestKind::Script),
+            ("about:blank", "news.org", RequestKind::Document),
+            ("https://clean.example/app.js", "news.org", RequestKind::Script),
+        ];
+        for (url, host, kind) in cases {
+            let before_fast = e.blocked_count();
+            let fast = e.check_network_decision(url, host, kind);
+            let fast_delta = e.blocked_count() - before_fast;
+
+            let before_det = e.blocked_count();
+            let detailed = e.check_network_decision_detailed(url, host, kind);
+            let det_delta = e.blocked_count() - before_det;
+
+            assert_eq!(fast, detailed.decision, "mismatch for {url} on {host}");
+            assert_eq!(fast_delta, det_delta, "blocked_count mismatch for {url} on {host}");
+        }
+
+        let disabled = AdblockEngine::new(false, &["tracker.example".to_owned()], &[]);
+        assert_eq!(
+            disabled.check_network_decision("https://tracker.example/x.js", "news.org", RequestKind::Script),
+            NetworkDecision::Allow
+        );
+    }
+
+    #[test]
+    fn perf_measure_real_filter_lists_amazon_payload() {
+        let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(local_app_data)
+            .join("arc-gpui")
+            .join("filter-lists");
+        if !dir.is_dir() {
+            return;
+        }
+        let mut lists = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("txt")
+                    && let Ok(text) = std::fs::read_to_string(&path)
+                {
+                    lists.push(text);
+                }
+            }
+        }
+        if lists.is_empty() {
+            return;
+        }
+
+        let t_build = std::time::Instant::now();
+        let engine = AdblockEngine::with_lists(true, &[], &[], &lists);
+        let build_elapsed = t_build.elapsed();
+
+        let t_doc_start = std::time::Instant::now();
+        let (css, js) = engine.cosmetic_and_scriptlets_for_url("https://www.amazon.com/");
+        let doc_start_elapsed = t_doc_start.elapsed();
+        println!(
+            "perf_measure_real_filter_lists_amazon_payload: build={build_elapsed:?}, doc_start={doc_start_elapsed:?}, amazon_css_bytes={}, amazon_js_bytes={}",
+            css.len(),
+            js.len()
+        );
+        assert!(
+            css.len() <= 10_240,
+            "amazon.com document_start CSS exceeded 10KB: {} bytes",
+            css.len()
+        );
+
+        let sample_classes: Vec<String> = (0..100)
+            .map(|i| match i {
+                0 => "OUTBRAIN".to_owned(),
+                1 => "adsbygoogle".to_owned(),
+                2 => "ad-banner".to_owned(),
+                3 => "sponsored-card".to_owned(),
+                _ => format!("a-section-item-{i}"),
+            })
+            .collect();
+        let sample_ids: Vec<String> = (0..100)
+            .map(|i| match i {
+                0 => "ad-slot".to_owned(),
+                1 => "taboola-below-article".to_owned(),
+                2 => "google_ads_iframe_1".to_owned(),
+                _ => format!("nav-item-{i}"),
+            })
+            .collect();
+
+        let t_lookup = std::time::Instant::now();
+        let generic_css = engine.generic_cosmetic_css_for_classes_ids(
+            "https://www.example.org/",
+            &sample_classes,
+            &sample_ids,
+        );
+        let lookup_elapsed = t_lookup.elapsed();
+        println!(
+            "perf_measure_real_filter_lists_amazon_payload: generic_lookup_200={lookup_elapsed:?}, generic_css_bytes={}",
+            generic_css.len()
+        );
     }
 }

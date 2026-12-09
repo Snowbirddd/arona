@@ -33,6 +33,7 @@ const HOVER_ZOOM_JS: &str = r#"
   let previewImg = null;
   let metaEl = null;
   let activeEl = null;
+  let lastRawTarget = null;
   let timer = null;
   let lastX = 0;
   let lastY = 0;
@@ -222,6 +223,7 @@ const HOVER_ZOOM_JS: &str = r#"
   };
 
   const hide = () => {
+    if (!shown && !timer && !activeEl) return;
     clearTimeout(timer);
     timer = null;
     loadSeq += 1;
@@ -270,40 +272,24 @@ const HOVER_ZOOM_JS: &str = r#"
     if (rawTarget.closest('#' + HOST_ID + ', #__arc_zap_overlay, #__arc_cws_install_btn')) return null;
     const img = rawTarget.closest('img');
     if (img) {
-      const r = img.getBoundingClientRect();
-      const anchor = img.closest('a[href]');
-      const hasHrefImg = !!(anchor && isDirectImgUrl(anchor.href));
-      if (!hasHrefImg && (r.width < 28 || r.height < 28)) return null;
-      return { el: img, rect: r };
+      return { el: img };
     }
     const anchor = rawTarget.closest('a[href]');
     if (anchor && isDirectImgUrl(anchor.href)) {
-      return { el: anchor, rect: anchor.getBoundingClientRect() };
+      return { el: anchor };
     }
     return null;
   };
 
-  window.addEventListener('mousemove', (e) => {
-    lastX = e.clientX;
-    lastY = e.clientY;
-    if (e.buttons !== 0) { if (shown || timer) hide(); return; }
-    if (shown && previewImg && previewImg.naturalWidth) {
-      placeCard(previewImg.naturalWidth, previewImg.naturalHeight);
-    }
-    const cand = findCandidate(e.target);
-    if (!cand) {
-      if (activeEl || timer) hide();
-      return;
-    }
-    if (cand.el === activeEl) return;
-    hide();
+  const startDwell = (cand, delayMs) => {
     const collected = collectUrls(cand.el);
     if (!collected.urls.length) return;
+    hide();
     activeEl = cand.el;
     curUrls = collected.urls;
     curFallbackIdx = 0;
     curFromHref = collected.fromHref;
-    curRect = cand.rect;
+    curRect = null;
     curAlt = (cand.el.getAttribute && (cand.el.getAttribute('alt') || cand.el.getAttribute('title') || ''))
       .replace(/\s+/g, ' ')
       .trim()
@@ -311,11 +297,42 @@ const HOVER_ZOOM_JS: &str = r#"
     const seq = ++loadSeq;
     timer = setTimeout(() => {
       timer = null;
-      if (seq === loadSeq && activeEl && activeEl.isConnected) {
-        loadNextUrl(seq);
+      if (seq !== loadSeq || !activeEl || !activeEl.isConnected) return;
+      if (!curFromHref) {
+        curRect = activeEl.getBoundingClientRect();
+        if (curRect.width < 28 || curRect.height < 28) {
+          hide();
+          return;
+        }
       }
-    }, DWELL_MS);
-  }, { capture: true, passive: true });
+      loadNextUrl(seq);
+    }, delayMs);
+  };
+
+  const onMove = (e) => {
+    lastX = e.clientX;
+    lastY = e.clientY;
+    if (e.buttons !== 0) { if (shown || timer) hide(); return; }
+    if (shown && previewImg && previewImg.naturalWidth) {
+      placeCard(previewImg.naturalWidth, previewImg.naturalHeight);
+    }
+    const target = e.target;
+    if (target === lastRawTarget) return;
+    lastRawTarget = target;
+    if (!(target instanceof Element) || (target.tagName !== 'IMG' && !target.closest('a[href]'))) {
+      if (activeEl || timer) hide();
+      return;
+    }
+    const cand = findCandidate(target);
+    if (!cand) {
+      if (activeEl || timer) hide();
+      return;
+    }
+    if (cand.el === activeEl) return;
+    startDwell(cand, DWELL_MS);
+  };
+
+  window.addEventListener('mousemove', onMove, { capture: true, passive: true });
 
   window.addEventListener('touchstart', (e) => {
     if (!e.touches || e.touches.length !== 1) { hide(); return; }
@@ -324,25 +341,7 @@ const HOVER_ZOOM_JS: &str = r#"
     lastY = t.clientY;
     const cand = findCandidate(e.target);
     if (!cand) return;
-    const collected = collectUrls(cand.el);
-    if (!collected.urls.length) return;
-    hide();
-    activeEl = cand.el;
-    curUrls = collected.urls;
-    curFallbackIdx = 0;
-    curFromHref = collected.fromHref;
-    curRect = cand.rect;
-    curAlt = (cand.el.getAttribute && (cand.el.getAttribute('alt') || cand.el.getAttribute('title') || ''))
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 64);
-    const seq = ++loadSeq;
-    timer = setTimeout(() => {
-      timer = null;
-      if (seq === loadSeq && activeEl && activeEl.isConnected) {
-        loadNextUrl(seq);
-      }
-    }, 360);
+    startDwell(cand, 360);
   }, { capture: true, passive: true });
   window.addEventListener('touchmove', (e) => {
     if (!e.touches || !e.touches.length) return;
@@ -430,7 +429,12 @@ if (window === window.top) {
     if (ac === 'one-time-code' || ac.startsWith('cc-') || ac === 'postal-code') return true;
     const type = (el.type || 'text').toLowerCase();
     if (type === 'search') return true;
+    const inputMode = (el.inputMode || (el.getAttribute && el.getAttribute('inputmode')) || '').toLowerCase();
+    if (inputMode === 'search') return true;
+    const role = (el.getAttribute && el.getAttribute('role') || '').toLowerCase();
+    if (role === 'searchbox') return true;
     const hints = labelTextForInput(el);
+    if (/searchbox|twotabsearch|keywords/.test(hints)) return true;
     return /\b(search|query|otp|2fa|totp|mfa|verification|captcha|coupon|promo|zip|postal|card|cvv|cvc)\b/.test(hints);
   };
 
@@ -449,16 +453,13 @@ if (window === window.top) {
     attachDocListeners(root.nodeType === 9 ? root : root.ownerDocument);
     let nodes = [];
     try {
-      nodes = root.querySelectorAll('input, iframe, frame, *');
+      // Never descend into (srcdoc/about:blank) iframes: only this document's own fields.
+      nodes = root.querySelectorAll('input');
     } catch (_) {
       return;
     }
     for (const node of nodes) {
-      const tag = node.tagName;
-      // Never descend into (srcdoc/about:blank) iframes: only this document's own fields.
-      if (tag === 'INPUT') {
-        out.push(node);
-      }
+      out.push(node);
       if (node.shadowRoot) {
         collectInputs(node.shadowRoot, out);
       }
@@ -478,23 +479,24 @@ if (window === window.top) {
     if (['hidden', 'submit', 'button', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color', 'date', 'time', 'number'].includes(type)) {
       return null;
     }
-    if (!isElementVisible(el)) return null;
     if (isNonLoginField(el)) return null;
 
     const ac = (el.getAttribute && el.getAttribute('autocomplete') || '').toLowerCase().trim();
     if (type === 'password' || ac === 'current-password' || ac === 'new-password') {
-      return 'password';
+      return isElementVisible(el) ? 'password' : null;
     }
     if (type === 'email' || ac === 'username' || ac === 'email') {
-      return 'username';
+      return isElementVisible(el) ? 'username' : null;
     }
     if (type === 'text' || type === 'tel' || type === '') {
       const hints = labelTextForInput(el);
       if (/\b(user|username|userid|login|email|e-mail|account|handle|identifier|phone|mobile)\b/.test(hints)) {
-        return 'username';
+        return isElementVisible(el) ? 'username' : null;
       }
-      const list = inputsHint || allPageInputs();
-      const scope = el.form ? list.filter((i) => i.form === el.form) : list;
+      if (inputsHint && inputsHint.length === 0) return null;
+      if (!isElementVisible(el)) return null;
+      const list = inputsHint || (el.form ? Array.from(el.form.elements || []).filter((n) => n.tagName === 'INPUT') : allPageInputs());
+      const scope = el.form && inputsHint ? list.filter((i) => i.form === el.form) : list;
       const idx = scope.indexOf(el);
       if (idx >= 0) {
         const nextPw = scope.slice(idx + 1, idx + 4).find((i) => (i.type || '').toLowerCase() === 'password' && isElementVisible(i));
@@ -557,11 +559,16 @@ if (window === window.top) {
   const isNewPassword = (el) => /new-password/.test(((el && el.getAttribute && el.getAttribute('autocomplete')) || '').toLowerCase());
   // Menu kind for a focused input: 'card' | 'address' | 'username' | 'password' | null.
   const fillKindFor = (el) => {
-    if (!el || el.tagName !== 'INPUT' || el.disabled || el.readOnly || !isElementVisible(el)) return null;
+    if (!el || el.tagName !== 'INPUT' || el.disabled || el.readOnly) return null;
+    const type = (el.type || 'text').toLowerCase();
+    if (['hidden', 'submit', 'button', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color', 'date', 'time', 'number', 'search'].includes(type)) {
+      return null;
+    }
     const f = formFieldKind(el);
     const g = fieldGroup(f);
-    if (g === 'card') return 'card';
+    if (g === 'card') return isElementVisible(el) ? 'card' : null;
     if (g === 'address') {
+      if (!isElementVisible(el)) return null;
       // email/tel/name alone are ambiguous with login forms: require a real address field nearby.
       if (!['email', 'tel', 'name'].includes(f)) return 'address';
       if (fillScope(el).some((i) => ['street', 'city', 'postal', 'region', 'country'].includes(formFieldKind(i)))) return 'address';
@@ -898,9 +905,13 @@ if (window === window.top) {
 
   function onDocInput(e) {
     const el = e.target;
-    const kind = classifyInput(el);
-    if (kind === 'username' && el.value) {
-      lastTypedUsername = el.value.trim();
+    if (!el || el.tagName !== 'INPUT') return;
+    if (el.value) {
+      if (el === afActiveInput && afActiveKind === 'username') {
+        lastTypedUsername = el.value.trim();
+      } else if (classifyInput(el, []) === 'username') {
+        lastTypedUsername = el.value.trim();
+      }
     }
     if (afMenuVisible && el === afActiveInput) {
       renderMenu();
@@ -944,7 +955,9 @@ if (window === window.top) {
   }
 
   function checkLoginSubmission(formEl) {
-    const inputs = allPageInputs();
+    const inputs = formEl
+      ? Array.from(formEl.elements || []).filter((n) => n.tagName === 'INPUT')
+      : allPageInputs();
     const scope = formEl ? inputs.filter((i) => i.form === formEl) : inputs;
     const passEl = scope.find((i) => (i.type || '').toLowerCase() === 'password' && i.value && isElementVisible(i));
     if (!passEl) return;
@@ -978,6 +991,7 @@ if (window === window.top) {
   window.addEventListener('scroll', () => { if (afMenuVisible) renderMenu(); }, true);
   window.addEventListener('resize', () => { if (afMenuVisible) renderMenu(); }, true);
   document.addEventListener('focusout', () => {
+    if (!afMenuVisible) return;
     setTimeout(() => {
       if (!afMenuVisible) return;
       const doc = afActiveInput && afActiveInput.ownerDocument ? afActiveInput.ownerDocument : document;
@@ -1282,19 +1296,29 @@ window.__arcZapMode = (enabled, nonce) => {{
 
 // 4. Local Mini Media Player probe
 let lastMedia = null;
+let mediaPollTimer = null;
+const isIgnoredMediaPreview = (m) => {{
+  return !!(m && m.muted && m.closest && m.closest('ytd-thumbnail, ytd-moving-thumbnail-renderer, #mouseover-overlay, ytd-video-preview'));
+}};
+const stopMediaPoll = () => {{
+  if (mediaPollTimer !== null) {{
+    clearInterval(mediaPollTimer);
+    mediaPollTimer = null;
+  }}
+}};
+const startMediaPoll = () => {{
+  if (mediaPollTimer === null) {{
+    mediaPollTimer = setInterval(() => reportMedia(), 1500);
+  }}
+}};
 const mediaTitle = () => {{
   const msTitle = navigator.mediaSession && navigator.mediaSession.metadata && navigator.mediaSession.metadata.title;
   if (msTitle && String(msTitle).trim()) return String(msTitle).trim();
   const raw = (document.title || '').replace(/^\(\d+\)\s+/, '').replace(/\s+-\s+YouTube$/i, '').trim();
   return raw || {host_json};
 }};
-const reportMedia = () => {{
-  const els = Array.from(document.querySelectorAll('video, audio')).filter((m) => {{
-    if (m.muted && m.closest && m.closest('ytd-thumbnail, ytd-moving-thumbnail-renderer, #mouseover-overlay, ytd-video-preview')) {{
-      return false;
-    }}
-    return true;
-  }});
+const reportMedia = (ev) => {{
+  const els = Array.from(document.querySelectorAll('video, audio')).filter((m) => !isIgnoredMediaPreview(m));
   const playing = els.length > 0
     ? els.some((m) => !m.paused && !m.ended && m.readyState >= 2)
     : !!(navigator.mediaSession && navigator.mediaSession.playbackState === 'playing');
@@ -1304,18 +1328,28 @@ const reportMedia = () => {{
     lastMedia = state;
     post({{ type: 'media', playing, title }});
   }}
+  const target = ev && ev.target;
+  const isMediaEl = !!(target && (target.tagName === 'VIDEO' || target.tagName === 'AUDIO') && !isIgnoredMediaPreview(target));
+  const evType = ev && ev.type;
+  if ((evType === 'play' || evType === 'playing') && isMediaEl) {{
+    startMediaPoll();
+  }} else if (evType === 'pause' || evType === 'ended' || evType === 'emptied' || evType === 'abort') {{
+    if (!playing && !els.some((m) => !m.paused && !m.ended)) stopMediaPoll();
+  }} else if (!ev && !playing && !els.some((m) => !m.paused && !m.ended)) {{
+    stopMediaPoll();
+  }}
 }};
 for (const ev of ['play', 'playing', 'pause', 'ended', 'emptied', 'abort', 'canplay', 'loadeddata', 'yt-navigate-finish', 'yt-page-data-updated', 'popstate']) {{
   window.addEventListener(ev, reportMedia, true);
 }}
 window.addEventListener('pagehide', () => {{
+  stopMediaPoll();
   if (lastMedia && lastMedia.startsWith('true|')) {{
     lastMedia = 'false|';
     post({{ type: 'media', playing: false, title: mediaTitle() }});
   }}
 }}, true);
 reportMedia();
-setInterval(reportMedia, 1500);
 
 {autofill_bridge}
 
@@ -2475,5 +2509,16 @@ mod tests {
         assert!(js.contains("data:image\\/(?:png|jpe?g|gif|webp|avif);"));
         assert!(js.contains("/^https?:\\/\\//i.test(abs)"));
         assert!(!js.contains("data:image/svg+xml"));
+    }
+
+    #[test]
+    fn media_probe_polls_only_while_playing() {
+        let init = compile_init_script("example.com", None, "", &[]);
+        assert!(!init.contains("setInterval(reportMedia, 1500);"));
+        assert!(init.contains("startMediaPoll()"));
+        assert!(init.contains("stopMediaPoll()"));
+        assert!(init.contains("clearInterval(mediaPollTimer)"));
+        assert!(init.contains("evType === 'play' || evType === 'playing'"));
+        assert!(init.contains("evType === 'pause' || evType === 'ended'"));
     }
 }
