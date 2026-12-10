@@ -14,7 +14,7 @@ use gpui::{
 
 use crate::state::BrowserController;
 use crate::theme_util::{
-    CTRL_SECURE_SVG, CTRL_SETTINGS_SVG, ctrl_svg, hairline, hex_rgba, orbit_floating_glass,
+    Icon, ctrl_svg, hairline, hex_rgba, orbit_floating_glass,
     subtle_white,
 };
 
@@ -205,9 +205,9 @@ impl SiteInfoWindow {
     fn render_security_header(&self, theme: &SpaceTheme) -> AnyElement {
         let sec = classify_security(&self.url);
         let (badge_icon, badge_label, badge_color) = match sec {
-            SecurityState::Secure => (Some(CTRL_SECURE_SVG), "Connection is secure", EMERALD),
-            SecurityState::Internal => (Some(CTRL_SETTINGS_SVG), "Arona internal page", theme.accent),
-            SecurityState::Insecure => (None, "⚠ Connection is not secure", AMBER),
+            SecurityState::Secure => (Icon::Lock, "Connection is secure", EMERALD),
+            SecurityState::Internal => (Icon::Settings, "Arona internal page", theme.accent),
+            SecurityState::Insecure => (Icon::Alert, "Connection is not secure", AMBER),
         };
         let host_label = display_host(&self.url);
         let full_url = if self.url.trim().is_empty() {
@@ -238,9 +238,7 @@ impl SiteInfoWindow {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(hex_rgba(badge_color, 1.0))
-                            .when_some(badge_icon, |d, icon| {
-                                d.child(ctrl_svg(icon, 14.0, hex_rgba(badge_color, 1.0)))
-                            })
+                            .child(ctrl_svg(badge_icon, 14.0, hex_rgba(badge_color, 1.0)))
                             .child(badge_label),
                     ),
             )
@@ -321,7 +319,7 @@ impl SiteInfoWindow {
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(hex_rgba(theme.text_primary, 0.95))
-                                    .child("🛡 Ad & Tracker Shield"),
+                                    .child("Ad & Tracker Shield"),
                             )
                             .child(
                                 div()
@@ -386,7 +384,7 @@ impl SiteInfoWindow {
                                 });
                                 this.close(false, window, cx);
                             }))
-                            .child("🎯 Element Picker"),
+                            .child("Element Picker"),
                     )
                     .child(
                         div()
@@ -411,7 +409,7 @@ impl SiteInfoWindow {
                                 });
                                 this.close(false, window, cx);
                             }))
-                            .child("📋 Open Logger"),
+                            .child("Open Logger"),
                     ),
             )
             .into_any_element()
@@ -457,8 +455,6 @@ impl SiteInfoWindow {
                             .bg(hex_rgba(LINEAR_CTRL_BG, 0.96))
                             .border_1()
                             .border_color(subtle_white(0.08))
-                            .text_xs()
-                            .text_color(hex_rgba(theme.text_primary, 0.92))
                             .cursor_pointer()
                             .hover(|s| s.bg(subtle_white(0.12)))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -466,7 +462,7 @@ impl SiteInfoWindow {
                                     .update(cx, |ctrl, cx| ctrl.adjust_zoom(Some(-0.1), cx));
                                 cx.notify();
                             }))
-                            .child("−"),
+                            .child(ctrl_svg(Icon::Minus, 12., hex_rgba(theme.text_primary, 0.92))),
                     )
                     .child(
                         div()
@@ -508,8 +504,6 @@ impl SiteInfoWindow {
                             .bg(hex_rgba(LINEAR_CTRL_BG, 0.96))
                             .border_1()
                             .border_color(subtle_white(0.08))
-                            .text_xs()
-                            .text_color(hex_rgba(theme.text_primary, 0.92))
                             .cursor_pointer()
                             .hover(|s| s.bg(subtle_white(0.12)))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -517,7 +511,7 @@ impl SiteInfoWindow {
                                     .update(cx, |ctrl, cx| ctrl.adjust_zoom(Some(0.1), cx));
                                 cx.notify();
                             }))
-                            .child("+"),
+                            .child(ctrl_svg(Icon::Plus, 12., hex_rgba(theme.text_primary, 0.92))),
                     ),
             )
             .into_any_element()
@@ -661,7 +655,7 @@ impl SiteInfoWindow {
                 hex_rgba(EMERALD, 0.14),
                 hex_rgba(EMERALD, 0.36),
                 hex_rgba(EMERALD, 1.0),
-                "Cleared ✓",
+                "Cleared",
             )
         } else {
             (

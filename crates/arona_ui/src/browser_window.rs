@@ -30,7 +30,7 @@ use windows::Win32::{
 
 use crate::color_picker::{ColorTarget, format_hex_color, parse_hex_color, rgb_to_hsv};
 use crate::content_frame::{
-    BEZEL_PAD, TOP_CHROME_HEIGHT, left_bezel_pad, render_content_body, render_top_bar,
+    HIDE_FRAME, TOP_CHROME_HEIGHT, bezel_pad, left_bezel_pad, render_content_body, render_top_bar,
     sync_webview_bounds,
 };
 use crate::downloads_page::DownloadsInputs;
@@ -38,10 +38,10 @@ use crate::drawer::{DrawerInputs, render_drawer};
 use crate::easels_page::EaselsInputs;
 use crate::history_page::HistoryInputs;
 use crate::settings_page::SettingsInputs;
-use crate::sidebar::{DraggedTab, render_sidebar};
+use crate::sidebar::{DraggedTab, Reveal, render_sidebar};
 use crate::state::{BrowserController, hwnd_from_window};
 use crate::text_field::{TextField, TextFieldEvent};
-use crate::theme_util::{hex_rgba, orbit_glass, orbit_space_backdrop, to_gpui_rgba};
+use crate::theme_util::{hex_rgba, orbit_glass, to_gpui_rgba};
 
 const DRAWER_WIDTH: f32 = 340.0;
 const FIND_BAR_HEIGHT: f32 = 42.0;
@@ -96,7 +96,9 @@ pub struct BrowserWindow {
     pub downloads_flyout_hovered: bool,
     pub downloads_flyout_pinned: bool,
     pub top_bar_hover_reveal: bool,
+    /// `sidebar_reveal.is_shown()`, mirrored for readers that only need the flag.
     pub sidebar_hover_reveal: bool,
+    sidebar_reveal: Reveal,
     auto_hide_monitor_active: bool,
     pub dragging_tab_id: Option<TabId>,
     pub drag_over_space_id: Option<SpaceId>,
@@ -520,6 +522,7 @@ impl BrowserWindow {
             downloads_flyout_pinned: false,
             top_bar_hover_reveal: false,
             sidebar_hover_reveal: false,
+            sidebar_reveal: Reveal::Hidden,
             auto_hide_monitor_active: false,
             dragging_tab_id: None,
             drag_over_space_id: None,
@@ -633,13 +636,15 @@ impl BrowserWindow {
             } else {
                 0.0
             };
+            HIDE_FRAME.store(ctrl.data.hide_frame, std::sync::atomic::Ordering::Relaxed);
             let tb = if self.fullscreen || (ctrl.data.hide_top_bar && !self.top_bar_hover_reveal) {
                 0.0
             } else {
                 TOP_CHROME_HEIGHT
             };
             let toast_on = ctrl.toast.is_some();
-            let zoom_on = ctrl.zoom_badge_visible && !internal_open && active_is_web;
+            let zoomed = ctrl.data.active_tab().is_some_and(|t| (t.zoom - 1.0).abs() > 0.004);
+            let zoom_on = (ctrl.zoom_badge_visible || zoomed) && !internal_open && active_is_web;
             let drag_split = if self.dragging_tab_id.is_some() && !internal_open {
                 140.0
             } else {
@@ -665,8 +670,8 @@ impl BrowserWindow {
             )
         };
 
-        if !sidebar_collapsed && self.sidebar_hover_reveal {
-            self.sidebar_hover_reveal = false;
+        if !sidebar_collapsed {
+            self.step_sidebar_reveal(None, 0.0, false);
         }
         let sidebar_effectively_open = !sidebar_collapsed || self.sidebar_hover_reveal;
         let sidebar_target = if sidebar_effectively_open && !self.fullscreen {
@@ -760,11 +765,26 @@ impl BrowserWindow {
         });
     }
 
+    /// Advances the collapsed-sidebar hover-reveal (closed when not `collapsed`); true when it
+    /// opened or closed.
+    fn step_sidebar_reveal(&mut self, pos: Option<(f32, f32)>, width: f32, collapsed: bool) -> bool {
+        self.sidebar_reveal = match collapsed {
+            true => self.sidebar_reveal.step(pos, std::time::Instant::now(), width),
+            false => Reveal::Hidden,
+        };
+        let shown = self.sidebar_reveal.is_shown();
+        std::mem::replace(&mut self.sidebar_hover_reveal, shown) != shown
+    }
+
+    /// Polled while the top bar auto-hides or the sidebar is collapsed: the CEF child HWND
+    /// swallows GPUI mouse moves, so both reveal zones also follow the Win32 cursor.
     fn sync_auto_hide_top_bar_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let (hide_top_bar, popups) = {
+        let (hide_top_bar, collapsed, sidebar_width, popups) = {
             let ctrl = self.controller.read(cx);
             (
                 ctrl.data.hide_top_bar,
+                ctrl.data.sidebar_collapsed,
+                ctrl.data.sidebar_width,
                 [
                     ctrl.site_info_window.map(Into::into),
                     ctrl.context_menu_window,
@@ -776,33 +796,32 @@ impl BrowserWindow {
         // Only windows that still exist hold the bar in place: a stale handle must not freeze it.
         let open: Vec<gpui::AnyWindowHandle> = cx.windows();
         let popup_open = popups.into_iter().flatten().any(|h| open.contains(&h));
-        if !hide_top_bar || self.window_minimized {
-            if self.top_bar_hover_reveal {
-                self.top_bar_hover_reveal = false;
-                self.update_spring_targets(cx);
-                self.ensure_motion_loop(window, cx);
-                cx.notify();
-            }
-            return false;
+        let keep = !self.window_minimized && (hide_top_bar || collapsed);
+        // An open popup (e.g. a row's context menu) holds both in place.
+        let probe = if keep && !popup_open { cursor_in_client_win32(window) } else { None };
+        let mut changed = false;
+        if !keep || probe.is_some() {
+            let (pos, lbutton) = probe.unwrap_or((None, false));
+            let top = self.top_bar_hover_reveal;
+            let zone = if top { TOP_CHROME_HEIGHT + 16.0 } else { 14.0 };
+            let next_top = hide_top_bar && keep && pos.is_some_and(|(_, y)| (top || !lbutton) && y <= zone);
+            changed |= std::mem::replace(&mut self.top_bar_hover_reveal, next_top) != next_top;
+            let pos = pos.filter(|_| self.sidebar_hover_reveal || !lbutton);
+            changed |= self.step_sidebar_reveal(pos, sidebar_width, collapsed && keep);
         }
-        if popup_open {
-            return true;
-        }
-        if let Some(next_reveal) = probe_top_bar_hover_win32(window, self.top_bar_hover_reveal)
-            && next_reveal != self.top_bar_hover_reveal
-        {
-            self.top_bar_hover_reveal = next_reveal;
+        if changed {
             self.update_spring_targets(cx);
             self.ensure_motion_loop(window, cx);
             cx.notify();
         }
-        true
+        keep
     }
 
     fn ensure_auto_hide_top_bar_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let data = &self.controller.read(cx).data;
         if self.auto_hide_monitor_active
             || self.window_minimized
-            || !self.controller.read(cx).data.hide_top_bar
+            || !(data.hide_top_bar || data.sidebar_collapsed)
         {
             return;
         }
@@ -856,10 +875,11 @@ fn keystroke_chord(keystroke: &Keystroke) -> Option<String> {
     Some(arona_core::shortcuts::chord(m.control, m.alt, m.shift, &key))
 }
 
-/// Evaluates using Win32 physical cursor coordinates whether the pointer is inside the auto-hide
-/// top bar reveal band, so hovering near the top edge over a child CEF HWND still registers.
+/// The cursor in window-logical px from Win32, so it is also seen over the child CEF HWND, plus
+/// whether the left button is down. Position `None`: outside the client area, or over another
+/// window while this one is not in the foreground. `None` when it cannot be read.
 #[cfg(windows)]
-fn probe_top_bar_hover_win32(window: &Window, currently_revealed: bool) -> Option<bool> {
+fn cursor_in_client_win32(window: &Window) -> Option<(Option<(f32, f32)>, bool)> {
     let Some(arona_engine::ParentWindowHandle::Win32(raw_hwnd)) = hwnd_from_window(window) else {
         return None;
     };
@@ -882,33 +902,17 @@ fn probe_top_bar_hover_win32(window: &Window, currently_revealed: bool) -> Optio
             return None;
         }
         let under_root = GetAncestor(WindowFromPoint(screen_pt), GA_ROOT);
-        let fg = GetForegroundWindow();
-        if under_root != hwnd && fg != hwnd {
-            return Some(false);
-        }
+        let ours = under_root == hwnd || GetForegroundWindow() == hwnd;
         let lbutton_down = (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0;
-        if !currently_revealed && lbutton_down {
-            return Some(false);
-        }
-        if client_pt.x < 0
-            || client_pt.x >= client_rect.right
-            || client_pt.y < 0
-            || client_pt.y >= client_rect.bottom
-        {
-            return Some(false);
-        }
-        let logical_y = client_pt.y as f32 / scale;
-        let reveal_zone = if currently_revealed {
-            TOP_CHROME_HEIGHT + 16.0
-        } else {
-            14.0
-        };
-        Some(logical_y <= reveal_zone)
+        let inside = (0..client_rect.right).contains(&client_pt.x)
+            && (0..client_rect.bottom).contains(&client_pt.y);
+        let pos = (ours && inside).then(|| (client_pt.x as f32 / scale, client_pt.y as f32 / scale));
+        Some((pos, lbutton_down))
     }
 }
 
 #[cfg(not(windows))]
-fn probe_top_bar_hover_win32(_window: &Window, _currently_revealed: bool) -> Option<bool> {
+fn cursor_in_client_win32(_window: &Window) -> Option<(Option<(f32, f32)>, bool)> {
     None
 }
 
@@ -972,8 +976,11 @@ impl Render for BrowserWindow {
         let dr_w = self.drawer_width_spring.value();
         let find_h = self.find_bar_height_spring.value();
         let top_bar_h = self.top_bar_height_spring.value();
-        let frame_bg = self.frame_bg_spring.value();
-        let sidebar_bg = self.sidebar_bg_spring.value();
+        // One chrome colour for the whole window: the sidebar tint is blended in here,
+        // so the sidebar and the top bar beside it can't differ.
+        let (frame, side) = (self.frame_bg_spring.value(), self.sidebar_bg_spring.value());
+        let k = if side.r < 0.01 && side.g < 0.01 && side.b < 0.01 { 1.0 } else { 0.55 };
+        let frame_bg = frame.lerp(side, k);
         let accent = self.accent_spring.value();
         let toast_alpha = self.toast_spring.value();
 
@@ -1035,12 +1042,11 @@ impl Render for BrowserWindow {
             self,
             sb_w,
             toast_alpha,
-            sidebar_bg,
             accent,
             window.is_maximized(),
             cx,
         );
-        let top_bar_el = render_top_bar(self, top_bar_h, frame_bg, accent, window, cx);
+        let top_bar_el = render_top_bar(self, top_bar_h, accent, window, cx);
         let content_el = render_content_body(self, find_h, frame_bg, accent, window, cx);
         let drawer_el = render_drawer(self, dr_w, window, cx);
         let inline_peek_el =
@@ -1119,7 +1125,7 @@ impl Render for BrowserWindow {
                         - effective_sb
                         - effective_dr
                         - left_bezel_pad(effective_sb)
-                        - BEZEL_PAD)
+                        - bezel_pad())
                         .max(200.0);
                     let cur_x = f32::from(ev.position.x);
                     let dx_ratio = (cur_x - this.split_drag_start_x) / content_w;
@@ -1166,19 +1172,9 @@ impl Render for BrowserWindow {
                         hover_changed = true;
                     }
 
-                    if sidebar_collapsed {
-                        let x = f32::from(ev.position.x);
-                        if !this.sidebar_hover_reveal && x <= 12.0 {
-                            this.sidebar_hover_reveal = true;
-                            hover_changed = true;
-                        } else if this.sidebar_hover_reveal && x > sidebar_width + 24.0 {
-                            this.sidebar_hover_reveal = false;
-                            hover_changed = true;
-                        }
-                    } else if this.sidebar_hover_reveal {
-                        this.sidebar_hover_reveal = false;
-                        hover_changed = true;
-                    }
+                    let pos = (f32::from(ev.position.x), f32::from(ev.position.y));
+                    let pos = Some(pos).filter(|_| this.sidebar_hover_reveal || ev.pressed_button.is_none());
+                    hover_changed |= this.step_sidebar_reveal(pos, sidebar_width, sidebar_collapsed);
 
                     if hover_changed {
                         this.update_spring_targets(cx);
@@ -1207,7 +1203,6 @@ impl Render for BrowserWindow {
             .size_full()
             .bg(to_gpui_rgba(frame_bg))
             .text_color(hex_rgba(theme.text_primary, 1.0))
-            .child(orbit_space_backdrop(frame_bg, accent))
             .child(div().w(px(0.)).h(px(0.)).track_focus(&self.focus_handle))
             .child(sidebar_el)
             .child(

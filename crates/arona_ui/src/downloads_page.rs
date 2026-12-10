@@ -15,7 +15,8 @@ use crate::browser_window::BrowserWindow;
 use crate::state::BrowserController;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme_util::{
-    LINEAR_CTRL, LINEAR_RAIL, format_bytes, hex_rgba, icon_btn, obsidian_or, subtle_white,
+    Icon, LINEAR_CTRL, LINEAR_RAIL, ctrl_svg, format_bytes, hex_rgba, icon_btn, obsidian_or,
+    subtle_white,
 };
 
 pub(crate) use crate::theme_util::{LINEAR_CANVAS, LINEAR_CARD};
@@ -33,12 +34,12 @@ pub enum DownloadsFilter {
 impl DownloadsFilter {
     pub const ALL: &'static [Self] = &[Self::All, Self::Active, Self::Completed, Self::Failed];
 
-    pub const fn icon(self) -> &'static str {
+    pub const fn icon(self) -> Icon {
         match self {
-            Self::All => "⇣",
-            Self::Active => "◌",
-            Self::Completed => "✓",
-            Self::Failed => "✕",
+            Self::All => Icon::Download,
+            Self::Active => Icon::Spinner,
+            Self::Completed => Icon::Check,
+            Self::Failed => Icon::Close,
         }
     }
 
@@ -114,20 +115,20 @@ fn format_timestamp(dt: DateTime<Utc>) -> String {
     crate::theme_util::format_relative_timestamp(dt)
 }
 
-fn file_badge_glyph(filename: &str) -> &'static str {
+fn file_badge_icon(filename: &str) -> Icon {
     let ext = Path::new(filename)
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
-        "zip" | "7z" | "rar" | "tar" | "gz" | "xz" | "crx" => "📦",
-        "exe" | "msi" | "msix" | "bat" | "ps1" => "⚙",
-        "pdf" | "doc" | "docx" | "txt" | "md" | "csv" | "json" => "📄",
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "ico" => "🖼",
-        "mp4" | "mkv" | "webm" | "mov" | "avi" => "🎬",
-        "mp3" | "wav" | "flac" | "ogg" | "m4a" => "🎵",
-        _ => "⇣",
+        "zip" | "7z" | "rar" | "tar" | "gz" | "xz" | "crx" => Icon::Package,
+        "exe" | "msi" | "msix" | "bat" | "ps1" => Icon::AppWindow,
+        "pdf" | "doc" | "docx" | "txt" | "md" | "csv" | "json" => Icon::File,
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "ico" => Icon::Image,
+        "mp4" | "mkv" | "webm" | "mov" | "avi" => Icon::Film,
+        "mp3" | "wav" | "flac" | "ogg" | "m4a" => Icon::Music,
+        _ => Icon::Download,
     }
 }
 
@@ -245,7 +246,11 @@ pub fn render_downloads_page(
                                 .items_center()
                                 .justify_center()
                                 .opacity(if active { 0.95 } else { 0.65 })
-                                .child(f.icon()),
+                                .child(ctrl_svg(
+                                    f.icon(),
+                                    12.,
+                                    hex_rgba(if active { 0xF5F6FA } else { 0x8A8F9E }, 1.0),
+                                )),
                         )
                         .child(f.label()),
                 )
@@ -482,8 +487,11 @@ pub fn render_downloads_page(
                                             .bg(hex_rgba(LINEAR_CTRL, 1.0))
                                             .border_1()
                                             .border_color(subtle_white(0.08))
-                                            .text_sm()
-                                            .child(file_badge_glyph(&dl.filename)),
+                                            .child(ctrl_svg(
+                                                file_badge_icon(&dl.filename),
+                                                16.,
+                                                hex_rgba(0xF5F6FA, 0.9),
+                                            )),
                                     )
                                     .child(
                                         div()
@@ -616,10 +624,9 @@ pub fn render_downloads_page(
                                         d.child(
                                             icon_btn(
                                                 SharedString::from(format!("dl-copy-{i}")),
-                                                "⎘",
+                                                ctrl_svg(Icon::Link, 12., hex_rgba(0x9BA1B0, 0.9)),
                                                 subtle_white(0.08),
                                             )
-                                            .text_color(hex_rgba(0x9BA1B0, 0.9))
                                             .on_click(cx.listener(
                                                 move |this, _: &ClickEvent, _, cx| {
                                                     let u = copy_u.clone();
@@ -633,10 +640,9 @@ pub fn render_downloads_page(
                                     .child(
                                         icon_btn(
                                             SharedString::from(format!("dl-rm-{i}")),
-                                            "×",
+                                            ctrl_svg(Icon::Close, 12., hex_rgba(0x9BA1B0, 0.85)),
                                             subtle_white(0.08),
                                         )
-                                        .text_color(hex_rgba(0x9BA1B0, 0.85))
                                         .on_click(cx.listener(
                                             move |this, _: &ClickEvent, _, cx| {
                                                 this.controller.update(cx, |c, cx| {

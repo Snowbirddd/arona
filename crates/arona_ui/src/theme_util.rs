@@ -13,7 +13,7 @@ use gpui::{
     ElementId, FontWeight, Image, InteractiveElement, IntoElement, ObjectFit, ParentElement,
     Pixels, Render, Rgba, SharedString, Stateful, Styled, Task, TextRun, WeakEntity, Window,
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, img,
-    linear_color_stop, linear_gradient, point, prelude::*, px, rems, rgba, size,
+    point, prelude::*, px, rems, rgba, size,
 };
 
 use crate::color_picker::ColorTarget;
@@ -72,50 +72,6 @@ pub fn orbit_menu_surface<E: Styled>(el: E, base_rgb: u32) -> E {
         .shadow(vec![orbit_edge_highlight()])
 }
 
-/// Darkens a `ColorRgba` toward black by `amount` (`0.0..=1.0`), preserving alpha.
-pub fn darken_color(c: ColorRgba, amount: f32) -> ColorRgba {
-    let f = (1.0 - amount.clamp(0.0, 1.0)).clamp(0.0, 1.0);
-    ColorRgba::new(c.r * f, c.g * f, c.b * f, c.a)
-}
-
-/// Renders Orbit's 150-degree Space backdrop gradient and soft radial ambient glow.
-/// Keeps pure `#000000` Obsidian Black untouched so AMOLED black themes stay crisp.
-pub fn orbit_space_backdrop(frame_bg: ColorRgba, accent: ColorRgba) -> Div {
-    let is_pure_black = frame_bg.r < 0.01 && frame_bg.g < 0.01 && frame_bg.b < 0.01;
-    if is_pure_black {
-        return div()
-            .absolute()
-            .inset_0()
-            .bg(to_gpui_rgba(frame_bg));
-    }
-
-    let top = frame_bg.lerp(accent, 0.14);
-    let bottom = darken_color(frame_bg, 0.22);
-    let glow_color = to_gpui_rgba(accent.with_alpha(0.16));
-
-    div()
-        .absolute()
-        .inset_0()
-        .overflow_hidden()
-        .bg(linear_gradient(
-            150.0,
-            linear_color_stop(to_gpui_rgba(top), 0.0),
-            linear_color_stop(to_gpui_rgba(bottom), 1.0),
-        ))
-        .child(
-            div()
-                .absolute()
-                .top(px(-90.))
-                .left(px(-90.))
-                .w(px(260.))
-                .h(px(260.))
-                .rounded_full()
-                .shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), glow_color.into()).blur_radius(px(140.)),
-                ]),
-        )
-}
-
 /// Converts `arona_motion::ColorRgba` (`0.0..=1.0`) to `Rgba`.
 pub fn to_gpui_rgba(c: ColorRgba) -> Rgba {
     Rgba {
@@ -137,21 +93,6 @@ pub fn lighten_rgb(rgb: u32, delta: u8) -> u32 {
     let g = ((rgb >> 8) as u8).saturating_add(delta) as u32;
     let b = (rgb as u8).saturating_add(delta) as u32;
     (r << 16) | (g << 8) | b
-}
-
-/// Returns a scheme/loading indicator glyph matching the URL protocol.
-pub fn url_security_icon(url: &str, is_loading: bool) -> &'static str {
-    if is_loading {
-        return "◌";
-    }
-    let lower = url.trim().to_ascii_lowercase();
-    if lower.starts_with("https://") {
-        "🔒"
-    } else if lower.starts_with("http://") {
-        "⚠"
-    } else {
-        "•"
-    }
 }
 
 /// Outer transparent margin around the tooltip pill (room for its shadow).
@@ -386,135 +327,111 @@ pub fn text_tooltip_gated(
     }
 }
 
-macro_rules! svg_icon {
-    ($d:literal) => {
-        concat!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d=""##,
-            $d,
-            r##""/></svg>"##
-        )
-        .as_bytes()
+/// Declares [`Icon`]: each entry is the inner markup of a 24x24, `stroke-width="1.5"`, round-cap
+/// SVG, tinted via `.text_color(...)`. Fill (`fill="#000"`) only where the meaning needs it.
+macro_rules! icons {
+    ($($name:ident: $body:literal,)*) => {
+        /// The single UI icon registry; render with [`ctrl_svg`] / [`svg_icon_btn`].
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Icon { $($name),* }
+        impl Icon {
+            pub const fn svg(self) -> &'static [u8] {
+                match self {
+                    $(Self::$name => concat!(
+                        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">"##,
+                        $body,
+                        "</svg>"
+                    ).as_bytes(),)*
+                }
+            }
+        }
     };
 }
 
-/// Unified 24x24 `stroke-width="1.5"` browser control icons (tinted via `.text_color(...)`).
-#[allow(dead_code)]
-pub const CTRL_BACK_SVG: &[u8] = svg_icon!("M20 12H4 M10 6l-6 6 6 6");
-#[allow(dead_code)]
-pub const CTRL_FORWARD_SVG: &[u8] = svg_icon!("M4 12h16 M14 6l6 6-6 6");
-#[allow(dead_code)]
-pub const CTRL_RELOAD_SVG: &[u8] = svg_icon!("M20 12a8 8 0 1 1-2.34-5.66 M20 4v4.5h-4.5");
-#[allow(dead_code)]
-pub const CTRL_STOP_SVG: &[u8] =
-    svg_icon!("M8 6h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2z");
-#[allow(dead_code)]
-pub const CTRL_HOME_SVG: &[u8] = svg_icon!("M4 11l8-7 8 7 M6 9.5V20h12V9.5 M10 20v-5h4v5");
-#[allow(dead_code)]
-pub const CTRL_NEW_TAB_SVG: &[u8] = svg_icon!("M12 5v14 M5 12h14");
-#[allow(dead_code)]
-pub const CTRL_CLOSE_TAB_SVG: &[u8] = svg_icon!("M7 7l10 10 M17 7 7 17");
-#[allow(dead_code)]
-pub const CTRL_BOOKMARK_SVG: &[u8] = svg_icon!("M7 4h10v16l-5-4-5 4z");
-#[allow(dead_code)]
-pub const CTRL_SEARCH_SVG: &[u8] =
-    svg_icon!("M5 11a6 6 0 1 0 12 0a6 6 0 1 0 -12 0 M20 20l-4.5-4.5");
-#[allow(dead_code)]
-pub const CTRL_SECURE_SVG: &[u8] = svg_icon!(
-    "M7 11h10a2 2 0 0 1 2 2v5a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-5a2 2 0 0 1 2 -2z M8 11V8a4 4 0 0 1 8 0v3"
-);
-#[allow(dead_code)]
-pub const CTRL_SHARE_SVG: &[u8] = svg_icon!("M12 3v12 M7 8l5-5 5 5 M5 13v7h14v-7");
-#[allow(dead_code)]
-pub const CTRL_DOWNLOADS_SVG: &[u8] = svg_icon!("M12 4v11 M7 10l5 5 5-5 M5 20h14");
-#[allow(dead_code)]
-pub const CTRL_HISTORY_SVG: &[u8] =
-    svg_icon!("M4 12a8 8 0 1 0 2.34-5.66 M4 4v4.5h4.5 M12 8v4l3 2");
-#[allow(dead_code)]
-pub const CTRL_SETTINGS_SVG: &[u8] = svg_icon!(
-    "M4 7h10 M18 7h2 M4 17h2 M10 17h10 M14 7a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M6 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"
-);
-#[allow(dead_code)]
-pub const CTRL_EXTENSIONS_SVG: &[u8] = svg_icon!(
-    "M5.5 4h4a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1 -1.5 1.5h-4a1.5 1.5 0 0 1 -1.5 -1.5v-4a1.5 1.5 0 0 1 1.5 -1.5z M14.5 4h4a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1 -1.5 1.5h-4a1.5 1.5 0 0 1 -1.5 -1.5v-4a1.5 1.5 0 0 1 1.5 -1.5z M5.5 13h4a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1 -1.5 1.5h-4a1.5 1.5 0 0 1 -1.5 -1.5v-4a1.5 1.5 0 0 1 1.5 -1.5z M13 16.5a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0"
-);
-#[allow(dead_code)]
-pub const CTRL_MORE_SVG: &[u8] = svg_icon!(
-    "M11 5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M11 19a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"
-);
-#[allow(dead_code)]
-pub const CTRL_ZOOM_IN_SVG: &[u8] =
-    svg_icon!("M5 11a6 6 0 1 0 12 0a6 6 0 1 0 -12 0 M20 20l-4.5-4.5 M8.5 11h5 M11 8.5v5");
-#[allow(dead_code)]
-pub const CTRL_ZOOM_OUT_SVG: &[u8] =
-    svg_icon!("M5 11a6 6 0 1 0 12 0a6 6 0 1 0 -12 0 M20 20l-4.5-4.5 M8.5 11h5");
-#[allow(dead_code)]
-pub const CTRL_FULL_SCREEN_SVG: &[u8] = svg_icon!("M4 9V4h5 M15 4h5v5 M20 15v5h-5 M9 20H4v-5");
-#[allow(dead_code)]
-pub const CTRL_READER_SVG: &[u8] = svg_icon!("M5 6h14 M5 10h14 M5 14h14 M5 18h9");
-#[allow(dead_code)]
-pub const CTRL_SIDEBAR_SVG: &[u8] = svg_icon!(
-    "M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2z M10 5v14"
-);
-#[allow(dead_code)]
-pub const CTRL_TAB_OVERVIEW_SVG: &[u8] = svg_icon!(
-    "M10 4h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2z M16 20H6a2 2 0 0 1-2-2V8"
-);
-#[allow(dead_code)]
-pub const CTRL_COPY_LINK_SVG: &[u8] = svg_icon!(
-    "M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1 M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"
-);
-#[allow(dead_code)]
-pub const CTRL_PRIVATE_SVG: &[u8] = svg_icon!(
-    "M4 16a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M14 16a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M10 16h4 M3 11h18 M6 11l2-6h8l2 6"
-);
-#[allow(dead_code)]
-pub const CTRL_MINIMIZE_SVG: &[u8] = svg_icon!("M6 12h12");
-#[allow(dead_code)]
-pub const CTRL_MAXIMIZE_SVG: &[u8] = svg_icon!(
-    "M7.5 6h9a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1 -1.5 1.5h-9a1.5 1.5 0 0 1 -1.5 -1.5v-9a1.5 1.5 0 0 1 1.5 -1.5z"
-);
-#[allow(dead_code)]
-pub const CTRL_RESTORE_SVG: &[u8] = svg_icon!(
-    "M6.5 9h7a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1 -1.5 1.5h-7a1.5 1.5 0 0 1 -1.5 -1.5v-7a1.5 1.5 0 0 1 1.5 -1.5z M9 9V6.5A1.5 1.5 0 0 1 10.5 5h7A1.5 1.5 0 0 1 19 6.5v7a1.5 1.5 0 0 1-1.5 1.5H15"
-);
-#[allow(dead_code)]
-pub const CTRL_CLOSE_WINDOW_SVG: &[u8] = svg_icon!("M6 6l12 12 M18 6 6 18");
-#[allow(dead_code)]
-pub const CTRL_NEW_WINDOW_SVG: &[u8] = svg_icon!(
-    "M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2z M4 9h16"
-);
-#[allow(dead_code)]
-pub const CTRL_SPLIT_VIEW_SVG: &[u8] = svg_icon!(
-    "M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2z M12 5v14"
-);
-#[allow(dead_code)]
-pub const CTRL_PIP_SVG: &[u8] = svg_icon!(
-    "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2z M13 12h4a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1z"
-);
-#[allow(dead_code)]
-pub const CTRL_PRINT_SVG: &[u8] = svg_icon!(
-    "M7 9V4h10v5 M6 9h12a2 2 0 0 1 2 2v4a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-4a2 2 0 0 1 2 -2z M7 14h10v6H7z"
-);
+// Media/volume/rotate shapes adapted from Lucide (ISC licence, lucide.dev).
+icons! {
+    Back: r#"<path d="M20 12H4 M10 6l-6 6 6 6"/>"#,
+    Forward: r#"<path d="M4 12h16 M14 6l6 6-6 6"/>"#,
+    Reload: r#"<path d="M20 12a8 8 0 1 1-2.34-5.66 M20 4v4.5h-4.5"/>"#,
+    Plus: r#"<path d="M12 5v14 M5 12h14"/>"#,
+    Minus: r#"<path d="M6 12h12"/>"#,
+    Close: r#"<path d="M7 7l10 10 M17 7 7 17"/>"#,
+    CloseWindow: r#"<path d="M6 6l12 12 M18 6 6 18"/>"#,
+    Check: r#"<path d="M5 12l5 5L20 7"/>"#,
+    ChevronUp: r#"<path d="M6 15l6-6 6 6"/>"#,
+    ChevronDown: r#"<path d="M6 9l6 6 6-6"/>"#,
+    ChevronRight: r#"<path d="M9 6l6 6-6 6"/>"#,
+    External: r#"<path d="M14 4h6v6 M20 4l-9 9 M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>"#,
+    Swap: r#"<path d="M4 8h16 M16 4l4 4-4 4 M20 16H4 M8 12l-4 4 4 4"/>"#,
+    Bookmark: r#"<path d="M7 4h10v16l-5-4-5 4z"/>"#,
+    Star: r#"<path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/>"#,
+    Pin: r#"<path d="M12 16v5M9 3h6l-1 6 3 3H7l3-3z"/>"#,
+    Search: r#"<path d="M5 11a6 6 0 1 0 12 0a6 6 0 1 0 -12 0 M20 20l-4.5-4.5"/>"#,
+    Lock: r#"<path d="M7 11h10a2 2 0 0 1 2 2v5a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-5a2 2 0 0 1 2 -2z M8 11V8a4 4 0 0 1 8 0v3"/>"#,
+    Key: r#"<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8 M16 7l2 2 M14 9l2 2"/>"#,
+    Shield: r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>"#,
+    ShieldOff: r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z M2 2l20 20"/>"#,
+    Ban: r#"<circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/>"#,
+    Alert: r#"<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/>"#,
+    Eye: r#"<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>"#,
+    Download: r#"<path d="M12 4v11 M7 10l5 5 5-5 M5 20h14"/>"#,
+    Settings: r#"<path d="M4 7h10 M18 7h2 M4 17h2 M10 17h10 M14 7a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M6 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/>"#,
+    Extensions: r#"<path d="M5.5 4h4a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1 -1.5 1.5h-4a1.5 1.5 0 0 1 -1.5 -1.5v-4a1.5 1.5 0 0 1 1.5 -1.5z M14.5 4h4a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1 -1.5 1.5h-4a1.5 1.5 0 0 1 -1.5 -1.5v-4a1.5 1.5 0 0 1 1.5 -1.5z M5.5 13h4a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1 -1.5 1.5h-4a1.5 1.5 0 0 1 -1.5 -1.5v-4a1.5 1.5 0 0 1 1.5 -1.5z M13 16.5a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0"/>"#,
+    More: r#"<path d="M11 5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M11 19a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/>"#,
+    FullScreen: r#"<path d="M4 9V4h5 M15 4h5v5 M20 15v5h-5 M9 20H4v-5"/>"#,
+    Reader: r#"<path d="M5 6h14 M5 10h14 M5 14h14 M5 18h9"/>"#,
+    Sidebar: r#"<path d="M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2z M10 5v14"/>"#,
+    Copy: r#"<path d="M10 4h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2z M16 20H6a2 2 0 0 1-2-2V8"/>"#,
+    Link: r#"<path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1 M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/>"#,
+    Clipboard: r#"<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>"#,
+    Scissors: r#"<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4L8.1 15.9 M14.5 14.5L20 20 M8.1 8.1L12 12"/>"#,
+    Pencil: r#"<path d="M4 20l1-5L16 4l4 4L9 19z M14 6l4 4"/>"#,
+    Code: r#"<path d="M8 7l-5 5 5 5 M16 7l5 5-5 5"/>"#,
+    Camera: r#"<path d="M4 8a2 2 0 0 1 2-2h2l1.5-2h5L16 6h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.5" r="3.5"/>"#,
+    Maximize: r#"<path d="M7.5 6h9a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1 -1.5 1.5h-9a1.5 1.5 0 0 1 -1.5 -1.5v-9a1.5 1.5 0 0 1 1.5 -1.5z"/>"#,
+    Restore: r#"<path d="M6.5 9h7a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1 -1.5 1.5h-7a1.5 1.5 0 0 1 -1.5 -1.5v-7a1.5 1.5 0 0 1 1.5 -1.5z M9 9V6.5A1.5 1.5 0 0 1 10.5 5h7A1.5 1.5 0 0 1 19 6.5v7a1.5 1.5 0 0 1-1.5 1.5H15"/>"#,
+    AppWindow: r#"<path d="M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2z M4 9h16"/>"#,
+    Split: r#"<path d="M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2z M12 5v14"/>"#,
+    Pip: r#"<path d="M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2z M13 12h4a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1z"/>"#,
+    Contrast: r##"<circle cx="12" cy="12" r="8"/><path fill="#000" d="M12 4a8 8 0 0 1 0 16z"/>"##,
+    Moon: r#"<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>"#,
+    Cloud: r#"<path d="M7 19a5 5 0 0 1-.5-9.98A7 7 0 0 1 20 11a4 4 0 0 1-1 8z"/>"#,
+    User: r#"<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>"#,
+    Keyboard: r#"<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01 M10 10h.01 M14 10h.01 M18 10h.01 M7 14h10"/>"#,
+    Rss: r#"<path d="M5 11a8 8 0 0 1 8 8 M5 5a14 14 0 0 1 14 14"/><circle cx="6" cy="18" r="1"/>"#,
+    Folder: r#"<path d="M3 6.5A2 2 0 0 1 5 4.5h4.4l2 2.5h7.6a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"#,
+    File: r#"<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>"#,
+    Package: r#"<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z M4 7.5l8 4.5 8-4.5 M12 12v9"/>"#,
+    Image: r#"<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5L5 20"/>"#,
+    Film: r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16 M17 4v16 M3 9h4 M3 15h4 M17 9h4 M17 15h4"/>"#,
+    Music: r#"<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>"#,
+    Server: r#"<rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5h.01M8 16.5h.01"/>"#,
+    Globe: r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>"#,
+    Library: r#"<path d="M5 4h4v16H5zM13 4l4 1-3 15-4-1z"/>"#,
+    Easels: r#"<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M12 4v16M3 12h9"/>"#,
+    Spinner: r#"<path stroke-width="3" d="M12 3a9 9 0 1 1-6.36 2.64"/>"#,
+    VolumeOn: r#"<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z M16 9a5 5 0 0 1 0 6 M19.364 18.364a9 9 0 0 0 0-12.728"/>"#,
+    VolumeOff: r#"<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z M22 9l-6 6 M16 9l6 6"/>"#,
+    Play: r##"<path fill="#000" d="M6 3l14 9-14 9z"/>"##,
+    Pause: r##"<rect fill="#000" x="14" y="4" width="4" height="16" rx="1"/><rect fill="#000" x="6" y="4" width="4" height="16" rx="1"/>"##,
+    SkipBack: r##"<path fill="#000" d="M19 20L9 12l10-8z"/><path d="M5 19V5"/>"##,
+    SkipForward: r##"<path fill="#000" d="M5 4l10 8-10 8z"/><path d="M19 5v14"/>"##,
+    RotateCcw: r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8 M3 3v5h5"/>"#,
+    RotateCw: r#"<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8 M21 3v5h-5"/>"#,
+}
 
-/// Monochrome inline SVG icons matching `LOCK_SVG` and `CHEVRON_SVG` (tinted via `.text_color(...)`).
-pub const FOLDER_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12"><path fill="none" stroke="#000" stroke-width="1.25" stroke-linejoin="round" d="M1.5 3.25A1 1 0 0 1 2.5 2.25h2.2l1 1.25h3.8a1 1 0 0 1 1 1v4.25a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1z"/></svg>"##;
-// Lucide icons (ISC licence, lucide.dev), 24px grid; tinted via `text_color`.
-pub const VOLUME_ON_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></svg>"##;
-pub const VOLUME_OFF_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/></svg>"##;
-pub const PLAY_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#000" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg>"##;
-pub const PAUSE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#000" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></svg>"##;
-pub const SKIP_BACK_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#000" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/></svg>"##;
-pub const SKIP_FORWARD_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#000" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/></svg>"##;
-pub const ROTATE_CCW_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>"##;
-pub const ROTATE_CW_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>"##;
-pub const MAXIMIZE_SVG: &[u8] = CTRL_FULL_SCREEN_SVG;
-pub const CLOSE_X_SVG: &[u8] = CTRL_CLOSE_TAB_SVG;
-pub const PUZZLE_SVG: &[u8] = CTRL_EXTENSIONS_SVG;
+/// True when `text` looks like an SVG document (sniffing an image payload, not authoring one).
+pub fn looks_like_svg(text: &str) -> bool {
+    text.contains("<svg") || text.contains("<?xml")
+}
 
-/// Renders a monochrome browser control SVG icon tinted with `color`.
-pub fn ctrl_svg(data: &'static [u8], size: f32, color: impl Into<gpui::Hsla>) -> gpui::Svg {
+/// Space icon picker presets: user content stored in `Space::icon`, not UI chrome (lint-allowlisted).
+pub const SPACE_ICON_CHOICES: [&str; 8] = ["✦", "⌘", "⚡", "🌿", "🔥", "★", "◈", "🎧"];
+
+/// Renders a monochrome [`Icon`] tinted with `color` (an svg never inherits its parent's color).
+pub fn ctrl_svg(icon: Icon, size: f32, color: impl Into<gpui::Hsla>) -> gpui::Svg {
     gpui::svg()
-        .data(data)
+        .data(icon.svg())
         .size(px(size))
         .flex_none()
         .text_color(color)
@@ -523,7 +440,7 @@ pub fn ctrl_svg(data: &'static [u8], size: f32, color: impl Into<gpui::Hsla>) ->
 /// Returns a subtle pill/icon button container embedding a control SVG, ready for `.on_click(...)`.
 pub fn svg_icon_btn(
     id: impl Into<ElementId>,
-    data: &'static [u8],
+    icon: Icon,
     size: f32,
     color: impl Into<gpui::Hsla>,
     hover_bg: Rgba,
@@ -539,7 +456,7 @@ pub fn svg_icon_btn(
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .active(|s| s.bg(rgba(ORBIT_GLASS_ACTIVE)))
-        .child(ctrl_svg(data, size, color))
+        .child(ctrl_svg(icon, size, color))
 }
 
 /// Preserves pure `#000000` Obsidian Black on internal pages; otherwise returns `fallback`.
@@ -547,8 +464,8 @@ pub const fn obsidian_or(theme_bg: u32, fallback: u32) -> u32 {
     if theme_bg == 0x000000 { 0x000000 } else { fallback }
 }
 
-/// Returns a subtle pill/icon button container ready for `.on_click(...)`.
-pub fn icon_btn(id: impl Into<ElementId>, label: &str, hover_bg: Rgba) -> Stateful<Div> {
+/// Returns a subtle pill button around a text label or [`ctrl_svg`] icon, ready for `.on_click(...)`.
+pub fn icon_btn(id: impl Into<ElementId>, label: impl IntoElement, hover_bg: Rgba) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -561,7 +478,7 @@ pub fn icon_btn(id: impl Into<ElementId>, label: &str, hover_bg: Rgba) -> Statef
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .active(|s| s.bg(rgba(ORBIT_GLASS_ACTIVE)))
-        .child(label.to_owned())
+        .child(label)
 }
 
 /// Standard translucent divider line.
@@ -797,5 +714,41 @@ mod tests {
         assert_eq!(clamped.g, 1.0);
         assert_eq!(clamped.b, 0.25);
         assert_eq!(clamped.a, 1.0);
+    }
+
+    /// Icons come only from [`Icon`]: no raw arrow/symbol/emoji glyphs and no `<svg` outside this file.
+    #[test]
+    fn no_raw_glyphs_or_svg_outside_icon_registry() {
+        let banned = |c: char| {
+            matches!(c, '\u{2190}'..='\u{2BFF}' | '\u{1F000}'..='\u{1FAFF}' | '\u{FE0F}' | '\u{00D7}')
+        };
+        // User-chosen Space icons (persisted user content, not UI chrome): (file, line needle).
+        let allow = [("theme_util.rs", "pub const SPACE_ICON_CHOICES"), ("events.rs", "create_space(format!(\"Space {n}\")")];
+        let mut hits = vec![0; allow.len()];
+        let mut bad = Vec::new();
+        let mut stack = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                for (n, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+                    let glyph = line.chars().any(banned);
+                    let svg = line.contains("<svg") && name != "theme_util.rs";
+                    if !glyph && !svg {
+                        continue;
+                    }
+                    match allow.iter().position(|(f, needle)| *f == name && line.contains(needle)) {
+                        Some(i) if !svg => hits[i] += 1,
+                        _ => bad.push(format!("{}:{}: {}", path.display(), n + 1, line.trim())),
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "raw glyph / <svg outside Icon registry:\n{}", bad.join("\n"));
+        assert!(hits.iter().all(|&h| h == 1), "stale allowlist entry: {allow:?} hits {hits:?}");
     }
 }

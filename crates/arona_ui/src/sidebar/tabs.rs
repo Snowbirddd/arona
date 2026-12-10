@@ -1,0 +1,1089 @@
+//! The scrolling tab list: Space header, pinned folders and tabs, `Clear` divider, New Tab and
+//! Today rows, plus the tab context menus.
+
+use super::*;
+
+/// Right-click menu for a multi-row selection (`ids` in sidebar order, 2 or more).
+fn build_bulk_tab_context_menu(
+    ids: Vec<TabId>,
+    all_pinned: bool,
+    current_space_id: SpaceId,
+    all_spaces: &[(SpaceId, String)],
+) -> Vec<ContextMenuItem> {
+    let n = ids.len();
+    let mut items = vec![
+        ContextMenuItem::new(
+            Icon::Pin,
+            format!("{} {n} Tabs", if all_pinned { "Unpin" } else { "Pin" }),
+            ContextMenuAction::SetTabsPinned(ids.clone(), !all_pinned),
+        ),
+        ContextMenuItem::new(
+            Icon::Folder,
+            format!("New Folder with {n} Tabs"),
+            ContextMenuAction::NewFolderWithTabs(ids.clone()),
+        ),
+        ContextMenuItem::new(
+            Icon::Moon,
+            "Sleep Tabs",
+            ContextMenuAction::SleepTabs(ids.clone()),
+        ),
+    ];
+    for (sid, name) in all_spaces {
+        if *sid == current_space_id {
+            continue;
+        }
+        let item = ContextMenuItem::new(
+            Icon::Forward,
+            format!("Move to Space \"{name}\""),
+            ContextMenuAction::MoveTabsToSpace(ids.clone(), *sid),
+        );
+        items.push(if items.len() == 3 {
+            item.with_separator()
+        } else {
+            item
+        });
+    }
+    items.push(
+        ContextMenuItem::new(
+            Icon::Close,
+            format!("Close {n} Tabs"),
+            ContextMenuAction::CloseTabs(ids),
+        )
+        .with_separator()
+        .destructive(),
+    );
+    items
+}
+
+/// Split View, Peek, Copy URL, Reload and Mute: shared by the tab and favorite menus.
+fn open_items(tab: &Tab) -> [ContextMenuItem; 5] {
+    let tid = tab.id;
+    [
+        ContextMenuItem::new(
+            Icon::Split,
+            "Open in Split View",
+            ContextMenuAction::OpenInSplit(tid),
+        )
+        .with_separator(),
+        ContextMenuItem::new(
+            Icon::Eye,
+            "Open in Peek",
+            ContextMenuAction::OpenInPeek(tab.url.clone()),
+        ),
+        ContextMenuItem::new(
+            Icon::Link,
+            "Copy URL",
+            ContextMenuAction::CopyUrl(tab.url.clone()),
+        )
+        .with_separator(),
+        ContextMenuItem::new(Icon::Reload, "Reload", ContextMenuAction::ReloadTab(tid)),
+        ContextMenuItem::new(
+            if tab.is_muted {
+                Icon::VolumeOn
+            } else {
+                Icon::VolumeOff
+            },
+            if tab.is_muted { "Unmute" } else { "Mute" },
+            ContextMenuAction::ToggleMuteTab(tid),
+        ),
+    ]
+}
+
+fn build_tab_context_menu(
+    tab: &Tab,
+    is_pinned: bool,
+    is_fav: bool,
+    (can_sleep, never_hibernate): (bool, bool),
+    folders: &[(FolderId, String)],
+    current_space_id: SpaceId,
+    all_spaces: &[(SpaceId, String)],
+) -> Vec<ContextMenuItem> {
+    let tid = tab.id;
+    let mut items = Vec::new();
+    if !is_pinned {
+        items.push(ContextMenuItem::new(
+            Icon::Pin,
+            "Pin Tab",
+            ContextMenuAction::PinTab(tid, None),
+        ));
+        items.extend(folders.iter().map(|(fid, fname)| {
+            ContextMenuItem::new(
+                Icon::Folder,
+                format!("Pin to \"{fname}\""),
+                ContextMenuAction::PinTab(tid, Some(*fid)),
+            )
+        }));
+    } else {
+        if tab.has_drifted_from_pin() {
+            items.push(ContextMenuItem::new(
+                Icon::RotateCcw,
+                "Reset to Pinned URL",
+                ContextMenuAction::ResetPinnedOrigin(tid),
+            ));
+        }
+        items.push(ContextMenuItem::new(
+            Icon::Pin,
+            "Unpin to Today",
+            ContextMenuAction::UnpinTab(tid),
+        ));
+    }
+    items.push(
+        if is_fav {
+            ContextMenuItem::new(
+                Icon::Star,
+                "Remove from Favorites",
+                ContextMenuAction::DemoteFavorite(tid),
+            )
+        } else {
+            ContextMenuItem::new(
+                Icon::Star,
+                "Add to Favorites",
+                ContextMenuAction::AddFavorite(tid),
+            )
+        }
+        .with_separator(),
+    );
+    items.extend([
+        ContextMenuItem::new(
+            Icon::Folder,
+            "New Folder with This Tab",
+            ContextMenuAction::NewFolderWithTabs(vec![tid]),
+        ),
+        ContextMenuItem::new(Icon::Pencil, "Rename", ContextMenuAction::RenameTab(tid))
+            .with_separator(),
+        ContextMenuItem::new(
+            Icon::Copy,
+            "Duplicate Tab",
+            ContextMenuAction::DuplicateTab(tid),
+        ),
+    ]);
+    items.extend(open_items(tab));
+    if can_sleep {
+        items.push(ContextMenuItem::new(
+            Icon::Moon,
+            "Hibernate Tab",
+            ContextMenuAction::SleepTabs(vec![tid]),
+        ));
+    }
+    if !arona_core::url_util::is_internal_page_url(&tab.url) {
+        items.push(ContextMenuItem::new(
+            Icon::Moon,
+            if never_hibernate {
+                "Allow Hibernating This Site"
+            } else {
+                "Never Hibernate This Site"
+            },
+            ContextMenuAction::ToggleNeverHibernate(tab.url.clone()),
+        ));
+    }
+    if tab.is_playing_audio || tab.media_title.is_some() {
+        items.push(ContextMenuItem::new(
+            Icon::Pip,
+            "Picture-in-Picture",
+            ContextMenuAction::TogglePictureInPicture(tid),
+        ));
+    }
+    items.extend(crate::context_menu::build_tab_move_to_space_items(
+        tid,
+        current_space_id,
+        all_spaces,
+    ));
+    items.push(
+        if is_pinned {
+            ContextMenuItem::new(
+                Icon::Close,
+                "Close & Unpin",
+                ContextMenuAction::CloseAndUnpinTab(tid),
+            )
+        } else {
+            ContextMenuItem::new(Icon::Close, "Close Tab", ContextMenuAction::CloseTab(tid))
+        }
+        .with_separator()
+        .destructive(),
+    );
+    items.push(
+        ContextMenuItem::new(
+            Icon::Close,
+            "Close Other Tabs",
+            ContextMenuAction::CloseOtherTabs(tid),
+        )
+        .destructive(),
+    );
+    if !is_pinned {
+        items.push(
+            ContextMenuItem::new(
+                Icon::ChevronUp,
+                "Close Tabs Above",
+                ContextMenuAction::CloseTabsAbove(tid),
+            )
+            .destructive(),
+        );
+    }
+    items.push(
+        ContextMenuItem::new(
+            Icon::ChevronDown,
+            "Close Tabs Below",
+            ContextMenuAction::CloseTabsBelow(tid),
+        )
+        .destructive(),
+    );
+    items.push(
+        ContextMenuItem::new(
+            Icon::RotateCcw,
+            "Reopen Closed Tab",
+            ContextMenuAction::ReopenClosedTab,
+        )
+        .with_separator(),
+    );
+    items
+}
+
+pub(super) fn build_favorite_context_menu(tab: &Tab) -> Vec<ContextMenuItem> {
+    let tid = tab.id;
+    let mut items = vec![
+        ContextMenuItem::new(
+            Icon::Star,
+            "Unpin from Favorites",
+            ContextMenuAction::DemoteFavorite(tid),
+        ),
+        ContextMenuItem::new(
+            Icon::Pin,
+            "Move to Pinned",
+            ContextMenuAction::MoveFavoriteToPinned(tid),
+        ),
+    ];
+    items.extend(open_items(tab));
+    items.push(
+        ContextMenuItem::new(
+            Icon::Close,
+            "Close & Unpin",
+            ContextMenuAction::CloseAndUnpinTab(tid),
+        )
+        .with_separator()
+        .destructive(),
+    );
+    items
+}
+
+/// Space header, pinned rows, `Clear` divider, New Tab row and Today rows in one scroller.
+pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow>) -> AnyElement {
+    let (pal, data) = (s.pal, &s.ctrl.data);
+    let active_space_id = data.active_space_id;
+    let active_tab_id = data.active_tab_id();
+    let pinned: &[SidebarNode] = s.space.map_or(&[], |sp| &sp.pinned);
+    let today: Vec<TabId> = s
+        .space
+        .map_or(&[][..], |sp| &sp.today)
+        .iter()
+        .copied()
+        .filter(|id| data.tabs.contains_key(id))
+        .collect();
+
+    // Bring the active row into view when the active tab changes (never on plain re-renders,
+    // so manual scrolling is left alone). Child order of `sb-scroll-tabs`: pinned header,
+    // top-level pinned rows, divider, New Tab row, Today rows.
+    if win.last_scrolled_tab != active_tab_id {
+        win.last_scrolled_tab = active_tab_id;
+        if let Some(active) = active_tab_id {
+            let mut rendered_pinned = 0;
+            let mut target = None;
+            for node in pinned {
+                let mut ids = Vec::new();
+                collect_pinned_ids(std::slice::from_ref(node), false, &mut ids);
+                let rendered = match node {
+                    SidebarNode::Tab { tab_id } => data.tabs.contains_key(tab_id),
+                    SidebarNode::Folder { .. } => true,
+                };
+                if rendered && ids.contains(&active) {
+                    target = Some(1 + rendered_pinned);
+                }
+                rendered_pinned += usize::from(rendered);
+            }
+            let target = target.or_else(|| {
+                today
+                    .iter()
+                    .position(|&t| t == active)
+                    .map(|i| 1 + rendered_pinned + 2 + i)
+            });
+            if let Some(ix) = target {
+                win.tabs_scroll.scroll_to_item(ix);
+            }
+        }
+    }
+
+    // Space header (name or rename field, Remove Space, New Folder).
+    let can_delete_space = data.spaces.len() > 1;
+    let space_name = s
+        .space
+        .map_or_else(|| "Space".to_owned(), |sp| sp.name.clone());
+    let space_rename = SidebarRename::Space(active_space_id);
+    let show_space_header = can_delete_space || s.ctrl.sidebar_rename == Some(space_rename);
+    let pinned_header = div()
+        .id("sb-pinned-hdr")
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .h(px(28.))
+        .pl(px(8.))
+        .rounded(px(8.))
+        .on_hover(hover_flag(cx, |w| &mut w.hovered_pinned_hdr))
+        .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface_hover))
+        .on_drop(on_tab_drop(cx, |c, id, cx| {
+            c.move_tab_to_pinned(id, None, None, cx)
+        }))
+        .on_mouse_down(MouseButton::Right, {
+            let space_name = space_name.clone();
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                let pos = ev.position;
+                let items =
+                    build_space_context_menu(active_space_id, &space_name, can_delete_space);
+                this.controller
+                    .update(cx, |c, cx| c.open_context_menu(pos, items, cx));
+            })
+        })
+        .child(label_or_rename(
+            s,
+            win,
+            space_rename,
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(pal.label)
+                .child(SharedString::from(space_name.to_uppercase())),
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(2.))
+                .when(can_delete_space && win.hovered_pinned_hdr, |d| {
+                    d.child(
+                        square_btn("sb-remove-space", 28.0, pal)
+                            .tooltip(pal.tip("Remove Space"))
+                            .child(icon(Icon::Close, 14.0, pal.icon))
+                            .on_click(on_ctrl(cx, move |c, cx| {
+                                c.delete_space(active_space_id, cx)
+                            })),
+                    )
+                })
+                .child(
+                    square_btn("sb-new-folder", 28.0, pal)
+                        .tooltip(pal.tip("New Folder"))
+                        .child(icon(Icon::Plus, 16.0, pal.icon))
+                        .on_click(on_ctrl(cx, |c, cx| {
+                            let Some(space) = c.data.active_space() else {
+                                return;
+                            };
+                            let (sid, count) = (space.id, space.pinned.len() + 1);
+                            c.data.create_folder(sid, format!("Folder {count}"), None);
+                            c.save_now();
+                            cx.notify();
+                        })),
+                ),
+        );
+
+    // Hairline divider with inline `Clear`, then the `New Tab` row.
+    let divider_clear_row = div()
+        .id("sb-today-divider")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .px(px(4.))
+        .py(px(4.))
+        .rounded(px(6.))
+        .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface_hover))
+        .on_drop(on_tab_drop(cx, |c, id, cx| {
+            c.move_tab_to_today(id, None, cx)
+        }))
+        .child(div().flex_1().h(px(1.)).bg(pal.chip))
+        .when(!today.is_empty(), |d| {
+            d.child(
+                div()
+                    .id("sb-clear-today")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .px(px(6.))
+                    .h(px(20.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(11.))
+                    .text_color(pal.label)
+                    .hover(move |s| s.bg(pal.row_hover).text_color(pal.text))
+                    .tooltip(pal.tip("Clear All Unpinned Today Tabs"))
+                    .on_click(on_ctrl(cx, move |c, cx| c.clear_today_tabs(cx)))
+                    .child("Clear"),
+            )
+        });
+
+    let new_tab_hint = arona_core::shortcuts::binding_for("command_bar", &data.shortcut_overrides);
+    let new_tab_row = div()
+        .id("sb-new-tab")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(10.))
+        .w_full()
+        .h(px(ROW_H))
+        .px(px(8.))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .hover(move |s| s.bg(pal.row_hover))
+        .text_color(pal.icon)
+        .tooltip(pal.tip("New Tab (Ctrl+T)"))
+        .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface_hover))
+        .on_drop(on_tab_drop(cx, |c, id, cx| {
+            c.move_tab_to_today(id, None, cx)
+        }))
+        .on_click(on_ctrl(cx, move |c, cx| c.open_new_tab_page(cx)))
+        .child(icon(Icon::Plus, 16.0, pal.icon))
+        .child(div().flex_1().min_w_0().truncate().child("New Tab"))
+        .when(!s.compact && !new_tab_hint.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.))
+                    .text_color(pal.label)
+                    .child(SharedString::from(new_tab_hint.replace('+', " "))),
+            )
+        });
+
+    let tabs_scroll = div()
+        .id("sb-scroll-tabs")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .overflow_y_scroll()
+        .track_scroll(&win.tabs_scroll)
+        .gap(px(ROW_GAP))
+        .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+            if ev.click_count() == 2 {
+                this.controller.update(cx, |c, cx| {
+                    c.open_command_bar(String::new(), CommandBarMode::NewTab, cx);
+                });
+            }
+        }))
+        .when(show_space_header, |d| d.child(pinned_header))
+        .children(pinned_nodes(pinned, s, win, cx))
+        .child(divider_clear_row)
+        .child(new_tab_row)
+        .children(
+            today
+                .iter()
+                .filter_map(|&tid| tab_row(s, win, tid, false, cx)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_h(px(12.))
+                .window_control_area(WindowControlArea::Drag),
+        );
+
+    if win.space_switch_seq == 0 {
+        return tabs_scroll.into_any_element();
+    }
+    let dir = f32::from(win.space_switch_dir);
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_hidden()
+        .child(tabs_scroll.relative().with_animation(
+            SharedString::from(format!("sb-space-fade-{}", win.space_switch_seq)),
+            Animation::new(Duration::from_millis(280)).with_easing(ease_out_cubic),
+            move |el, delta| {
+                let t = delta.clamp(0.0, 1.0);
+                el.opacity(0.25 + 0.75 * t).left(px((1.0 - t) * 56.0 * dir))
+            },
+        ))
+        .into_any_element()
+}
+
+/// Recursively renders pinned `SidebarNode` trees: folder rows with a rotating chevron and an
+/// accordion spring for their children (indented behind a 1px guide line), plus tab rows.
+fn pinned_nodes(
+    nodes: &[SidebarNode],
+    s: &Sb,
+    win: &BrowserWindow,
+    cx: &Context<BrowserWindow>,
+) -> Vec<AnyElement> {
+    let (pal, data) = (s.pal, &s.ctrl.data);
+    let sid = data.active_space_id;
+    let hide_folder_counts = data.hide_folder_counts;
+    nodes
+        .iter()
+        .filter_map(|node| {
+            let (folder_id, name, folder_icon, collapsed, children) = match node {
+                SidebarNode::Tab { tab_id } => return tab_row(s, win, *tab_id, true, cx),
+                SidebarNode::Folder {
+                    id,
+                    name,
+                    icon,
+                    collapsed,
+                    children,
+                } => (id, name, icon, collapsed, children),
+            };
+            let (folder_id, collapsed) = (*folder_id, *collapsed);
+            let child_count = children.len();
+            let folder_drop_bg = hex_rgba(s.theme.accent, 0.18);
+            let is_live_folder = data.live_folders.iter().any(|lf| lf.folder_id == folder_id);
+            let open_h = calculate_nodes_height(children, &data.tabs);
+            let child_elements = pinned_nodes(children, s, win, cx);
+
+            let pin_btn = square_btn(
+                SharedString::from(format!("folder-pin-active-{}", folder_id.0)),
+                24.0,
+                pal,
+            )
+            .tooltip(pal.tip("Pin Active Tab Into Folder"))
+            .child(icon(Icon::Pin, 14.0, pal.icon))
+            .on_click(on_ctrl(cx, move |c, cx| {
+                c.data
+                    .active_tab_id()
+                    .map(|id| c.pin_tab(id, Some(folder_id), cx))
+            }));
+            let folder_header = div()
+                .id(SharedString::from(format!("pin-folder-{}", folder_id.0)))
+                .relative()
+                .overflow_hidden()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(10.))
+                .px(px(8.))
+                .h(px(ROW_H))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .text_color(if collapsed { pal.icon } else { pal.text })
+                .when(!collapsed, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .hover(move |s| s.bg(pal.row_hover))
+                .on_hover(hover_id(cx, folder_id, |w| &mut w.hovered_folder))
+                .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(folder_drop_bg))
+                .on_drop(on_tab_drop(cx, move |c, id, cx| {
+                    c.move_tab_to_pinned(id, Some(folder_id), None, cx)
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let pos = ev.position;
+                        let mut items = vec![
+                            ContextMenuItem::new(
+                                Icon::Pin,
+                                "Pin Active Tab Here",
+                                ContextMenuAction::PinActiveTabToFolder(folder_id),
+                            ),
+                            ContextMenuItem::new(
+                                if collapsed {
+                                    Icon::ChevronRight
+                                } else {
+                                    Icon::ChevronDown
+                                },
+                                if collapsed {
+                                    "Expand Folder"
+                                } else {
+                                    "Collapse Folder"
+                                },
+                                ContextMenuAction::ToggleFolder(sid, folder_id),
+                            ),
+                            ContextMenuItem::new(
+                                Icon::Pencil,
+                                "Rename",
+                                ContextMenuAction::RenameFolder(sid, folder_id),
+                            ),
+                            ContextMenuItem::new(
+                                Icon::Folder,
+                                "New Subfolder",
+                                ContextMenuAction::NewSubfolder(sid, folder_id),
+                            ),
+                        ];
+                        if is_live_folder {
+                            items.push(
+                                ContextMenuItem::new(
+                                    Icon::Reload,
+                                    "Refresh Live Folder",
+                                    ContextMenuAction::RefreshLiveFolder(folder_id),
+                                )
+                                .with_separator(),
+                            );
+                            items.push(ContextMenuItem::new(
+                                Icon::Close,
+                                "Detach Live Feed",
+                                ContextMenuAction::RemoveLiveFolderFeed(folder_id),
+                            ));
+                        } else {
+                            items.push(
+                                ContextMenuItem::new(
+                                    Icon::Rss,
+                                    "Make Live Folder...",
+                                    ContextMenuAction::OpenLiveFoldersSettings,
+                                )
+                                .with_separator(),
+                            );
+                        }
+                        items.push(
+                            ContextMenuItem::new(
+                                Icon::Eye,
+                                if hide_folder_counts {
+                                    "Show Folder Item Counts"
+                                } else {
+                                    "Hide Folder Item Counts"
+                                },
+                                ContextMenuAction::ToggleFolderCounts,
+                            )
+                            .with_separator(),
+                        );
+                        items.push(
+                            ContextMenuItem::new(
+                                Icon::Close,
+                                "Delete Folder (Keep Tabs)",
+                                ContextMenuAction::DeleteFolder(sid, folder_id),
+                            )
+                            .with_separator()
+                            .destructive(),
+                        );
+                        this.controller
+                            .update(cx, |c, cx| c.open_context_menu(pos, items, cx));
+                    }),
+                )
+                .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.controller.update(cx, |c, cx| {
+                        c.data.toggle_folder(sid, folder_id);
+                        if ev.click_count() >= 2 {
+                            // The second toggle undid the first click's; rename instead.
+                            c.start_sidebar_rename(SidebarRename::Folder(sid, folder_id), cx);
+                            return;
+                        }
+                        c.save_now();
+                        cx.notify();
+                    });
+                }))
+                .child(icon(Icon::ChevronRight, 14.0, pal.icon).with_spring(
+                    SharedString::from(format!("folder-chev-{}", folder_id.0)),
+                    SpringAnimation::new(SpringConfig::new(300.0, 35.0, 1.0)).to(!collapsed),
+                    |el, phase| {
+                        let t = phase.0.clamp(0.0, 1.0);
+                        el.with_transformation(Transformation::rotate(radians(
+                            t * std::f32::consts::FRAC_PI_2,
+                        )))
+                    },
+                ))
+                // A custom folder emoji replaces the folder glyph.
+                .map(|d| {
+                    if !folder_icon.is_empty() && folder_icon != arona_core::DEFAULT_FOLDER_ICON {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .justify_center()
+                                .w(px(16.))
+                                .child(SharedString::from(folder_icon.clone())),
+                        )
+                    } else {
+                        d.child(icon(
+                            Icon::Folder,
+                            16.0,
+                            if collapsed { pal.icon } else { pal.accent },
+                        ))
+                    }
+                })
+                .child(label_or_rename(
+                    s,
+                    win,
+                    SidebarRename::Folder(sid, folder_id),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(SharedString::from(name.clone())),
+                ))
+                .when(is_live_folder, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded_full()
+                            .bg(hex_rgba(0x10b981, 0.18))
+                            .border_1()
+                            .border_color(hex_rgba(0x34d399, 0.45))
+                            .text_size(px(9.))
+                            .line_height(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hex_rgba(0x34d399, 0.98))
+                            .child("LIVE"),
+                    )
+                })
+                .when(child_count > 0 && !hide_folder_counts, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.label)
+                            .child(child_count.to_string()),
+                    )
+                })
+                .child(hover_actions(
+                    div()
+                        .id(SharedString::from(format!(
+                            "folder-act-wrap-{}",
+                            folder_id.0
+                        )))
+                        .pl(px(14.))
+                        .pr(px(4.)),
+                    SharedString::from(format!("folder-act-{}", folder_id.0)),
+                    s,
+                    0.42,
+                    8.0,
+                    win.hovered_folder == Some(folder_id),
+                    vec![pin_btn.into_any_element()],
+                ));
+
+            // Children sit behind a 1px guide line (margin-left 15, padding-left 8).
+            let children_box = div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(px(ROW_GAP))
+                .ml(px(15.))
+                .pl(px(8.))
+                .border_l_1()
+                .border_color(pal.guide)
+                .with_spring(
+                    SharedString::from(format!("folder-children-{}", folder_id.0)),
+                    SpringAnimation::new(SpringConfig::new(300.0, 35.0, 1.0)).to(!collapsed),
+                    move |el, phase| {
+                        let t = phase.0.clamp(0.0, 1.0);
+                        if (collapsed && t <= 0.005) || open_h <= 0.0 {
+                            el.h(px(0.)).opacity(0.0).overflow_hidden().invisible()
+                        } else {
+                            el.pt(px(ROW_GAP))
+                                .h(px(open_h * t))
+                                .opacity(t)
+                                .overflow_hidden()
+                                .when(t < 0.02, |d| d.invisible())
+                                .children(child_elements)
+                        }
+                    },
+                );
+
+            Some(
+                div()
+                    .id(SharedString::from(format!(
+                        "pin-folder-wrap-{}",
+                        folder_id.0
+                    )))
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .child(folder_header)
+                    .child(children_box)
+                    .into_any_element(),
+            )
+        })
+        .collect()
+}
+
+/// One pinned or Today tab row; `None` when the tab no longer exists.
+fn tab_row(
+    s: &Sb,
+    win: &BrowserWindow,
+    tid: TabId,
+    is_pinned: bool,
+    cx: &Context<BrowserWindow>,
+) -> Option<AnyElement> {
+    let (tab, favicon, is_loaded) = s.entry(tid)?;
+    let pal = s.pal;
+    let id_prefix = format!("{}-tab-{}", if is_pinned { "pin" } else { "today" }, tid.0);
+    let title = tab.display_title();
+    let is_visible = s.visible_ids.contains(&tid);
+    let is_focused = s.ctrl.data.active_tab_id() == Some(tid);
+    let is_selected = win.selected_tabs.contains(&tid);
+    let row_tip = {
+        let weak = cx.weak_entity();
+        let (bg, border, fg) = pal.tip_rgb;
+        text_tooltip_gated(
+            tab_tooltip_text(title, &tab.url),
+            move |cx| {
+                weak.upgrade()
+                    .is_none_or(|w| w.read(cx).row_actions_hovered != Some(tid))
+            },
+            bg,
+            border,
+            fg,
+        )
+    };
+    // Tracks the cursor over the row's own buttons so the row tooltip doesn't cover theirs.
+    let track_actions_hover = move |this: &mut BrowserWindow,
+                                    hovered: &bool,
+                                    _: &mut Window,
+                                    _: &mut Context<BrowserWindow>| {
+        if *hovered {
+            this.row_actions_hovered = Some(tid);
+        } else if this.row_actions_hovered == Some(tid) {
+            this.row_actions_hovered = None;
+        }
+    };
+
+    // Sleeping = no live view; internal arona:// pages never have one, so they don't count.
+    let is_sleeping =
+        !is_loaded && (is_pinned || !arona_core::url_util::is_internal_page_url(&tab.url));
+    let text_alpha = if is_visible {
+        1.0
+    } else if is_sleeping {
+        0.6
+    } else {
+        0.9
+    };
+
+    // Active row: raised surface + 1px accent border. Split partners on screen get the surface
+    // only; a multi-selection is an accent tint (bordered only when it is also the active row).
+    let accent_tint = hex_rgba(s.theme.accent, 0.16);
+    let (row_bg, row_border, row_hover) = if is_selected {
+        (
+            Some(accent_tint),
+            if is_focused {
+                pal.accent
+            } else {
+                transparent_black().into()
+            },
+            accent_tint,
+        )
+    } else if is_focused {
+        (Some(pal.active), pal.accent, pal.active_hover)
+    } else if is_visible {
+        (
+            Some(pal.active),
+            transparent_black().into(),
+            pal.active_hover,
+        )
+    } else {
+        (None, transparent_black().into(), pal.row_hover)
+    };
+
+    let row = div()
+        .id(SharedString::from(id_prefix.clone()))
+        .relative()
+        .overflow_hidden()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(10.))
+        .px(px(8.))
+        .h(px(ROW_H))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(row_border)
+        .when_some(row_bg, |d, bg| d.bg(bg))
+        .cursor_pointer()
+        .hover(move |s| s.bg(row_hover))
+        .tooltip(row_tip)
+        .on_hover(hover_id(cx, tid, |w| &mut w.hovered_tab));
+    let row_el = tab_drag(row, tid, title.to_owned(), s, cx)
+        .drag_over::<DraggedTab>(move |style, _, _, _| {
+            style
+                .border_t_2()
+                .border_color(pal.accent)
+                .bg(pal.row_hover)
+        })
+        .on_drop(on_tab_drop(cx, move |c, id, cx| {
+            if is_pinned {
+                c.move_tab_to_pinned(id, None, Some(tid), cx);
+            } else {
+                c.move_tab_to_today(id, Some(tid), cx);
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Middle,
+            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.controller
+                    .update(cx, |c, cx| c.close_tab_without_switching(tid, cx));
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                let pos = ev.position;
+                let c = this.controller.read(cx);
+                let (Some(space), Some(tab)) = (c.data.active_space(), c.data.tabs.get(&tid))
+                else {
+                    return;
+                };
+                let spaces: Vec<(SpaceId, String)> = c
+                    .data
+                    .spaces
+                    .iter()
+                    .map(|sp| (sp.id, sp.name.clone()))
+                    .collect();
+                // Selected rows in sidebar order (pinned, then Today); bulk menu only for 2 or more.
+                let mut order = Vec::new();
+                if this.selected_tabs.contains(&tid) {
+                    collect_pinned_ids(&space.pinned, false, &mut order);
+                    order.extend(space.today.iter().copied());
+                    order.retain(|id| this.selected_tabs.contains(id));
+                }
+                let items = if order.len() >= 2 {
+                    let all_pinned = order.iter().all(|&id| space.contains_pinned_tab(id));
+                    build_bulk_tab_context_menu(order, all_pinned, space.id, &spaces)
+                } else {
+                    let mut folders = Vec::new();
+                    collect_folders(&space.pinned, &mut folders);
+                    let is_fav = c.data.favorites.iter().any(|f| f.tab_id == tid);
+                    let sleep = (
+                        c.can_sleep_tab(tid),
+                        c.data.is_hibernation_excluded(&tab.url),
+                    );
+                    build_tab_context_menu(
+                        tab, is_pinned, is_fav, sleep, &folders, space.id, &spaces,
+                    )
+                };
+                this.controller
+                    .update(cx, |c, cx| c.open_context_menu(pos, items, cx));
+            }),
+        )
+        .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            let mods = ev.modifiers();
+            if mods.control {
+                if !this.selected_tabs.remove(&tid) {
+                    this.selected_tabs.insert(tid);
+                }
+                this.select_anchor = Some(tid);
+                cx.notify();
+                return;
+            }
+            if mods.shift {
+                let ctrl = this.controller.read(cx);
+                let mut list = Vec::new();
+                if let Some(s) = ctrl.data.active_space() {
+                    if is_pinned {
+                        collect_pinned_ids(&s.pinned, true, &mut list);
+                    } else {
+                        list = s.today.clone();
+                    }
+                }
+                let anchor = this.select_anchor.or(ctrl.data.active_tab_id());
+                this.selected_tabs = select_range(&list, anchor, tid).into_iter().collect();
+                cx.notify();
+                return;
+            }
+            if !this.selected_tabs.is_empty() {
+                this.selected_tabs.clear();
+                cx.notify();
+            }
+            this.select_anchor = Some(tid);
+            this.controller.update(cx, |c, cx| {
+                if ev.click_count() >= 2 {
+                    c.start_sidebar_rename(SidebarRename::Tab(tid), cx);
+                } else {
+                    c.activate_tab(tid, cx);
+                }
+            });
+        }))
+        .child(
+            div()
+                .flex_none()
+                .when(is_sleeping, |d| d.opacity(0.4))
+                .child(render_site_icon(
+                    SharedString::from(format!("{id_prefix}-spin")),
+                    favicon,
+                    &tab.url,
+                    title,
+                    tab.is_loading,
+                    16.0,
+                    &s.theme,
+                )),
+        )
+        .child(label_or_rename(
+            s,
+            win,
+            SidebarRename::Tab(tid),
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(hex_rgba(s.theme.text_primary, text_alpha))
+                .when(is_focused, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .child(SharedString::from(title.to_owned())),
+        ))
+        .when(tab.is_playing_audio || tab.is_muted, |d| {
+            let muted = tab.is_muted;
+            d.child(
+                square_btn(SharedString::from(format!("{id_prefix}-mute")), 24.0, pal)
+                    .on_hover(cx.listener(track_actions_hover))
+                    .tooltip(pal.tip(if muted { "Unmute Tab" } else { "Mute Tab" }))
+                    .child(icon(
+                        if muted {
+                            Icon::VolumeOff
+                        } else {
+                            Icon::VolumeOn
+                        },
+                        14.0,
+                        if muted { pal.dim } else { pal.accent },
+                    ))
+                    .on_click(on_ctrl(cx, move |c, cx| c.toggle_mute_tab(tid, cx))),
+            )
+        })
+        .child({
+            let split_btn = square_btn(SharedString::from(format!("{id_prefix}-split")), 24.0, pal)
+                .tooltip(pal.tip("Open in Split View"))
+                .child(icon(Icon::Split, 14.0, pal.icon))
+                .on_click(on_ctrl(cx, move |c, cx| {
+                    c.toggle_split_with_tab(Some(tid), cx)
+                }));
+            let close_btn = square_btn(SharedString::from(format!("{id_prefix}-close")), 24.0, pal)
+                .tooltip(pal.tip(if is_pinned {
+                    "Close Tab (Keep Pinned)"
+                } else {
+                    "Close Tab"
+                }))
+                .child(icon(Icon::Close, 14.0, pal.icon))
+                .on_click(on_ctrl(cx, move |c, cx| c.close_tab(tid, cx)));
+            hover_actions(
+                div()
+                    .id(SharedString::from(format!("{id_prefix}-actions-wrap")))
+                    .on_hover(cx.listener(track_actions_hover))
+                    .gap(px(2.))
+                    .pl(px(18.))
+                    .pr(px(3.)),
+                SharedString::from(format!("{id_prefix}-actions")),
+                s,
+                0.36,
+                10.0,
+                win.hovered_tab == Some(tid),
+                vec![split_btn.into_any_element(), close_btn.into_any_element()],
+            )
+        });
+
+    if win.seen_tab_ids.contains(&tid) {
+        return Some(row_el.into_any_element());
+    }
+    Some(
+        div()
+            .w_full()
+            .flex_none()
+            .overflow_hidden()
+            .child(row_el)
+            .with_animation(
+                SharedString::from(format!("{id_prefix}-enter")),
+                Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                |el, delta| {
+                    let d = delta.clamp(0.0, 1.0);
+                    el.h(px(ROW_H * (0.65 + 0.35 * d))).opacity(0.25 + 0.75 * d)
+                },
+            )
+            .into_any_element(),
+    )
+}

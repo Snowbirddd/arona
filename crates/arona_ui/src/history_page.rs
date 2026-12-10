@@ -13,7 +13,7 @@ use crate::browser_window::BrowserWindow;
 use crate::downloads_page::{LINEAR_CANVAS, LINEAR_CARD, pill_btn};
 use crate::state::BrowserController;
 use crate::text_field::{TextField, TextFieldEvent};
-use crate::theme_util::{hex_rgba, icon_btn, obsidian_or, subtle_white};
+use crate::theme_util::{Icon, ctrl_svg, hex_rgba, icon_btn, obsidian_or, subtle_white};
 
 // ponytail: renders at most this many matches; switch to `uniform_list` if people need to scroll 5000 rows.
 const MAX_ROWS: usize = 500;
@@ -165,8 +165,11 @@ pub fn render_history_page(
                         .child(SharedString::from(display_host(&entry.url))),
                 )
                 .child(
-                    icon_btn(SharedString::from(format!("hist-del-{i}")), "×", subtle_white(0.08))
-                        .text_color(hex_rgba(0x9BA1B0, 0.85))
+                    icon_btn(
+                        SharedString::from(format!("hist-del-{i}")),
+                        ctrl_svg(Icon::Close, 12., hex_rgba(0x9BA1B0, 0.85)),
+                        subtle_white(0.08),
+                    )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             let url = del_url.clone();

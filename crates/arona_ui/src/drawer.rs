@@ -19,7 +19,7 @@ use crate::color_picker::{format_hex_color, render_color_picker, rgb_to_hsv};
 use crate::state::{BrowserController, DrawerTab};
 use crate::text_field::TextField;
 use crate::theme_util::{
-    CTRL_CLOSE_TAB_SVG, CTRL_CLOSE_WINDOW_SVG, CTRL_SETTINGS_SVG, card_surface, ctrl_svg,
+    Icon, SPACE_ICON_CHOICES, card_surface, ctrl_svg,
     hairline, hex_rgba, icon_btn, subtle_white, svg_icon_btn, text_tooltip,
     theme_color_for_target,
 };
@@ -185,7 +185,7 @@ pub fn render_drawer(
     let tab_lib = make_tab_btn("dr-tab-lib", "Library", "History & Downloads", DrawerTab::Library, cx);
     let tab_settings = svg_icon_btn(
         "dr-open-settings",
-        CTRL_SETTINGS_SVG,
+        Icon::Settings,
         14.0,
         hex_rgba(theme.text_muted, 1.0),
         hover_bg,
@@ -242,7 +242,7 @@ pub fn render_drawer(
                         .child(
                             svg_icon_btn(
                                 "dr-close",
-                                CTRL_CLOSE_WINDOW_SVG,
+                                Icon::CloseWindow,
                                 14.0,
                                 hex_rgba(theme.text_muted, 1.0),
                                 hover_bg,
@@ -599,7 +599,7 @@ fn render_boost_panel(
                             })),
                         )
                         .child(
-                            icon_btn(SharedString::from(format!("us-del-{i}")), "×", hover_bg)
+                            icon_btn(SharedString::from(format!("us-del-{i}")), ctrl_svg(Icon::Close, 12., hex_rgba(theme.text_primary, 0.85)), hover_bg)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.controller.update(cx, |c, cx| {
                                         c.data.userscripts.retain(|x| x.id != uid);
@@ -698,7 +698,7 @@ fn render_boost_panel(
                         .child(if zap_active {
                             "Zap Active — Click Page Elements (Esc to Exit)"
                         } else {
-                            "⚡ Zap Page Elements"
+                            "Zap Page Elements"
                         })
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.controller.update(cx, |c, cx| c.toggle_zap_mode(cx));
@@ -819,7 +819,7 @@ fn render_adblock_panel(
                 .text_xs()
                 .child(div().truncate().child(SharedString::from(rule.clone())))
                 .child(
-                    icon_btn(SharedString::from(format!("ab-del-{i}")), "×", hover_bg).on_click(
+                    icon_btn(SharedString::from(format!("ab-del-{i}")), ctrl_svg(Icon::Close, 12., hex_rgba(theme.text_primary, 0.85)), hover_bg).on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.controller.update(cx, |c, cx| {
                                 if i < c.data.adblock_rules.len() {
@@ -1030,8 +1030,7 @@ fn render_space_panel(
         })
         .collect();
 
-    let icon_choices = ["✦", "⌘", "⚡", "🌿", "🔥", "★", "◈", "🎧"];
-    let icon_btns: Vec<_> = icon_choices
+    let icon_btns: Vec<_> = SPACE_ICON_CHOICES
         .iter()
         .enumerate()
         .map(|(i, &glyph)| {
@@ -1167,7 +1166,7 @@ fn render_space_panel(
                         .text_color(hex_rgba(0xfca5a5, 1.0))
                         .hover(|s| s.bg(hex_rgba(0xef4444, 0.26)))
                         .gap(px(6.))
-                        .child(ctrl_svg(CTRL_CLOSE_TAB_SVG, 12.0, hex_rgba(0xfca5a5, 1.0)))
+                        .child(ctrl_svg(Icon::Close, 12.0, hex_rgba(0xfca5a5, 1.0)))
                         .child("Remove Space")
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.controller.update(cx, |c, cx| c.delete_space(sid, cx));

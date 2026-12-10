@@ -1,0 +1,864 @@
+//! Left sidebar: navigation controls, URL pill, Favorites grid, Pinned Folders,
+//! Today list + Clear sweep, Mini Media Player, Space & Profile dock, and resize handle.
+
+mod footer;
+mod header;
+mod media;
+mod tabs;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use arona_core::url_util::display_host;
+use arona_core::{BrowserAction, DownloadStatus, FolderId, SidebarNode, SpaceId, Tab, TabId};
+use arona_motion::{ColorRgba, ease_out_cubic};
+use gpui::{
+    Animation, AnimationExt, AnyElement, AnyView, App, ClickEvent, Context, Div, ElementId,
+    FontWeight, Image, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Render,
+    Rgba, SharedString, SpringAnimation, SpringConfig, Stateful, StatefulInteractiveElement,
+    Styled, Transformation, Window, WindowControlArea, div, ease_out_quint, linear_color_stop,
+    linear_gradient, prelude::*, px, radians, relative, svg, transparent_black,
+};
+
+use crate::browser_window::BrowserWindow;
+use crate::command_bar::CommandBarMode;
+use crate::context_menu::{ContextMenuAction, ContextMenuItem, build_space_context_menu};
+use crate::state::{BrowserController, DrawerTab, SettingsSection, SidebarRename};
+use crate::theme_util::{
+    Icon, ctrl_svg as icon, format_bytes as format_dl_bytes, hex_rgba, icon_btn, orbit_glass,
+    render_site_glyph, subtle_white, text_tooltip, text_tooltip_gated, to_gpui_rgba,
+};
+
+/// Height of a pinned/Today/folder row, and the vertical gap between rows.
+const ROW_H: f32 = 32.0;
+const ROW_GAP: f32 = 2.0;
+/// Space between the sidebar's blocks (design: 12px padding and 12px gap).
+const BLOCK_GAP: f32 = 12.0;
+
+/// Dark ink on accent-coloured surfaces (play button, profile avatar).
+const ON_ACCENT: u32 = 0x101114;
+
+/// Sidebar colours. The design's neutral greys (#1B1D22, #252932, #2A2D35 ... over #101114)
+/// are expressed as alphas of the theme's primary text colour, so they track the Space theme
+/// (custom sidebar colours, pure black) instead of being hard-coded.
+#[derive(Clone, Copy)]
+struct Palette {
+    text: Rgba,
+    icon: Rgba,
+    dim: Rgba,
+    label: Rgba,
+    badge_text: Rgba,
+    surface: Rgba,
+    surface_hover: Rgba,
+    row_hover: Rgba,
+    active: Rgba,
+    active_hover: Rgba,
+    chip: Rgba,
+    guide: Rgba,
+    accent: Rgba,
+    on_accent: Rgba,
+    /// Tooltip colours (`sidebar_bg`, `border`, `text_primary`).
+    tip_rgb: (u32, u32, u32),
+}
+
+impl Palette {
+    fn new(theme: &arona_core::SpaceTheme, accent: Rgba) -> Self {
+        let t = |a: f32| hex_rgba(theme.text_primary, a);
+        Self {
+            text: t(1.0),
+            icon: t(0.75),
+            dim: t(0.42),
+            label: t(0.63),
+            badge_text: t(0.84),
+            surface: t(0.05),
+            surface_hover: t(0.08),
+            row_hover: t(0.05),
+            active: t(0.095),
+            active_hover: t(0.12),
+            chip: t(0.118),
+            guide: t(0.136),
+            accent,
+            on_accent: hex_rgba(ON_ACCENT, 1.0),
+            tip_rgb: (theme.sidebar_bg, theme.border, theme.text_primary),
+        }
+    }
+
+    fn tip(self, text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+        let (bg, border, fg) = self.tip_rgb;
+        text_tooltip(text, bg, border, fg)
+    }
+}
+
+/// Per-frame inputs of the section renderers. Borrows the controller instead of cloning it.
+struct Sb<'a> {
+    ctrl: &'a BrowserController,
+    space: Option<&'a arona_core::Space>,
+    theme: arona_core::SpaceTheme,
+    pal: Palette,
+    /// Narrow sidebar: smaller buttons, and secondary labels/badges are dropped.
+    compact: bool,
+    visible_ids: Vec<TabId>,
+}
+
+impl<'a> Sb<'a> {
+    /// A tab with its favicon and whether it has a live view.
+    fn entry(&self, id: TabId) -> Option<(&'a Tab, Option<Arc<Image>>, bool)> {
+        let tab = self.ctrl.data.tabs.get(&id)?;
+        Some((
+            tab,
+            self.ctrl.favicon_for_url(&tab.url),
+            self.ctrl.engine.has_view(id),
+        ))
+    }
+
+    /// The active profile's favorites, in order.
+    fn favorite_ids(&self) -> impl Iterator<Item = TabId> + 'a {
+        let data = &self.ctrl.data;
+        let profile = data.active_profile().id;
+        data.favorites
+            .iter()
+            .filter(move |f| f.profile_id == profile)
+            .map(|f| f.tab_id)
+    }
+}
+
+/// Square, transparent icon button (design: 32x32, radius 8).
+fn square_btn(id: impl Into<ElementId>, size: f32, pal: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .hover(move |s| s.bg(pal.row_hover))
+        .active(move |s| s.bg(pal.chip))
+}
+
+/// What the mini media player shows; kept after playback stops so the card can animate out.
+#[derive(Clone)]
+pub(crate) struct MediaSnapshot {
+    tab_id: TabId,
+    title: String,
+    url: String,
+    favicon: Option<Arc<Image>>,
+    muted: bool,
+    playing: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct DraggedTab {
+    pub(crate) tab_id: TabId,
+    pub(crate) title: String,
+}
+
+struct DragTabPreview {
+    title: String,
+    bg_rgb: u32,
+    text_rgb: u32,
+}
+
+impl Render for DragTabPreview {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(10.))
+            .py(px(6.))
+            .rounded_lg()
+            .border_1()
+            .text_xs()
+            .bg(hex_rgba(self.bg_rgb, 0.85))
+            .border_color(subtle_white(0.16))
+            .text_color(hex_rgba(self.text_rgb, 0.94))
+            .max_w(px(180.))
+            .truncate()
+            .child(SharedString::from(self.title.clone()))
+            .with_animation(
+                "drag-tab-preview-fade",
+                Animation::new(Duration::from_millis(90)).with_easing(ease_out_quint()),
+                |el, delta| el.opacity(0.6 + 0.4 * delta.clamp(0.0, 1.0)),
+            )
+    }
+}
+
+/// Makes `el` draggable as tab `tab_id`, with a floating title preview.
+fn tab_drag(
+    el: Stateful<Div>,
+    tab_id: TabId,
+    title: String,
+    s: &Sb,
+    cx: &Context<BrowserWindow>,
+) -> Stateful<Div> {
+    let (bg_rgb, text_rgb) = (s.theme.surface_bg, s.theme.text_primary);
+    let weak = cx.weak_entity();
+    el.on_drag(
+        DraggedTab { tab_id, title },
+        move |dragged, _offset, window, cx| {
+            let weak = weak.clone();
+            window.defer(cx, move |_, cx| {
+                let _ = weak.update(cx, |win, cx| {
+                    win.dragging_tab_id = Some(tab_id);
+                    cx.notify();
+                });
+            });
+            cx.new(|_| DragTabPreview {
+                title: dragged.title.clone(),
+                bg_rgb,
+                text_rgb,
+            })
+        },
+    )
+}
+
+/// Drop listener: runs `f` with the dropped tab, then ends the drag.
+fn on_tab_drop<R>(
+    cx: &Context<BrowserWindow>,
+    f: impl Fn(&mut BrowserController, TabId, &mut Context<BrowserController>) -> R + 'static,
+) -> impl Fn(&DraggedTab, &mut Window, &mut App) + 'static {
+    cx.listener(move |this, dragged: &DraggedTab, _, cx| {
+        this.controller.update(cx, |c, cx| f(c, dragged.tab_id, cx));
+        this.clear_tab_drag(cx);
+    })
+}
+
+/// Click listener that runs `f` on the controller; the click goes no further.
+fn on_ctrl<R>(
+    cx: &Context<BrowserWindow>,
+    f: impl Fn(&mut BrowserController, &mut Context<BrowserController>) -> R + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    cx.listener(move |this, _: &ClickEvent, _, cx| {
+        cx.stop_propagation();
+        this.controller.update(cx, |c, cx| f(c, cx));
+    })
+}
+
+/// `on_hover` listener mirroring the hover state into a `BrowserWindow` flag.
+fn hover_flag(
+    cx: &Context<BrowserWindow>,
+    flag: fn(&mut BrowserWindow) -> &mut bool,
+) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    cx.listener(move |this, hovered: &bool, _, cx| {
+        let f = flag(this);
+        if *f != *hovered {
+            *f = *hovered;
+            cx.notify();
+        }
+    })
+}
+
+/// `on_hover` listener tracking which row (`id`) is hovered in a `BrowserWindow` slot.
+fn hover_id<T: PartialEq + Copy + 'static>(
+    cx: &Context<BrowserWindow>,
+    id: T,
+    slot: fn(&mut BrowserWindow) -> &mut Option<T>,
+) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    cx.listener(move |this, hovered: &bool, _, cx| {
+        let slot = slot(this);
+        if *hovered && *slot != Some(id) {
+            *slot = Some(id);
+        } else if !*hovered && *slot == Some(id) {
+            *slot = None;
+        } else {
+            return;
+        }
+        cx.notify();
+    })
+}
+
+/// Spring host that grows to `total` px (8px of it top padding) while `show`, and collapses
+/// to nothing otherwise (calling `on_hidden` once it has).
+fn reveal_host(
+    host: Stateful<Div>,
+    id: &'static str,
+    spring: SpringConfig,
+    show: bool,
+    total: f32,
+    child: Option<AnyElement>,
+    on_hidden: impl FnOnce() + 'static,
+) -> impl IntoElement {
+    host.with_spring(
+        id,
+        SpringAnimation::new(spring).to(show),
+        move |el, phase| {
+            let t = phase.0.clamp(0.0, 1.0);
+            if !show && t <= 0.01 {
+                on_hidden();
+                el.h(px(0.))
+                    .pt(px(0.))
+                    .opacity(0.0)
+                    .overflow_hidden()
+                    .invisible()
+            } else {
+                el.h(px(total * t))
+                    .pt(px(8.0 * t))
+                    .opacity(t)
+                    .overflow_hidden()
+                    .when(t < 0.02, |d| d.invisible())
+                    .children(child)
+            }
+        },
+    )
+}
+
+/// Row action buttons that slide in from the right over a fade of the sidebar colour while
+/// `shown`. `base` carries the caller's id, padding and gap.
+fn hover_actions(
+    base: Stateful<Div>,
+    anim_id: SharedString,
+    s: &Sb,
+    fade_stop: f32,
+    slide: f32,
+    shown: bool,
+    buttons: Vec<AnyElement>,
+) -> impl IntoElement {
+    let side = ColorRgba::from_hex(s.theme.sidebar_bg);
+    let fade = ColorRgba::from_hex(s.theme.frame_bg).lerp(side, 0.55); // the window chrome colour
+    base.absolute()
+        .top_0()
+        .bottom_0()
+        .flex()
+        .items_center()
+        .rounded_r(px(8.))
+        .bg(linear_gradient(
+            90.0,
+            linear_color_stop(crate::theme_util::to_gpui_rgba(fade.with_alpha(0.0)), 0.0),
+            linear_color_stop(crate::theme_util::to_gpui_rgba(fade.with_alpha(0.94)), fade_stop),
+        ))
+        .with_spring(
+            anim_id,
+            SpringAnimation::new(SpringConfig::new(360.0, 38.0, 1.0)).to(shown),
+            move |el, phase| {
+                let alpha = phase.0.clamp(0.0, 1.0);
+                if !shown && alpha < 0.02 {
+                    el.right(px(-slide)).opacity(0.0).invisible()
+                } else {
+                    el.right(px(-(1.0 - alpha) * slide))
+                        .opacity(alpha)
+                        .children(buttons)
+                }
+            },
+        )
+}
+
+/// `label`, or the inline rename field (clicks inside it don't reach the row) while `target`
+/// is being renamed.
+fn label_or_rename(s: &Sb, win: &BrowserWindow, target: SidebarRename, label: Div) -> AnyElement {
+    if s.ctrl.sidebar_rename != Some(target) {
+        return label.into_any_element();
+    }
+    div()
+        .flex_1()
+        .min_w_0()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(win.rename_input.clone())
+        .into_any_element()
+}
+
+/// Hover text for a tab row / favorite tile: full title, then the URL (long URLs cut to ~90 chars).
+fn tab_tooltip_text(title: &str, url: &str) -> String {
+    fn cut(s: &str, max: usize) -> String {
+        if s.chars().count() > max {
+            let mut out: String = s.chars().take(max).collect();
+            out.push('…');
+            out
+        } else {
+            s.to_owned()
+        }
+    }
+    let url = url.trim();
+    if url.is_empty() || url == title {
+        cut(title, 120)
+    } else {
+        format!("{}\n{}", cut(title, 120), cut(url, 90))
+    }
+}
+
+/// Pinned tab ids in sidebar order; with `visible_only`, children of collapsed folders are skipped.
+fn collect_pinned_ids(nodes: &[SidebarNode], visible_only: bool, out: &mut Vec<TabId>) {
+    for node in nodes {
+        match node {
+            SidebarNode::Tab { tab_id } => out.push(*tab_id),
+            SidebarNode::Folder {
+                collapsed,
+                children,
+                ..
+            } => {
+                if !(visible_only && *collapsed) {
+                    collect_pinned_ids(children, visible_only, out);
+                }
+            }
+        }
+    }
+}
+
+/// Shift+click range: every row from `anchor` to `target` (inclusive, in `list` order).
+/// Falls back to just `target` when the anchor is not in the same list.
+fn select_range(list: &[TabId], anchor: Option<TabId>, target: TabId) -> Vec<TabId> {
+    let pos = |id: TabId| list.iter().position(|&x| x == id);
+    match (anchor.and_then(pos), pos(target)) {
+        (Some(a), Some(t)) => list[a.min(t)..=a.max(t)].to_vec(),
+        _ => vec![target],
+    }
+}
+
+fn render_site_icon(
+    anim_id: SharedString,
+    favicon: Option<Arc<Image>>,
+    url: &str,
+    title: &str,
+    is_loading: bool,
+    size_px: f32,
+    theme: &arona_core::SpaceTheme,
+) -> AnyElement {
+    if !is_loading {
+        return render_site_glyph(favicon, url, title, size_px);
+    }
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .size(px(size_px))
+        .rounded(px((size_px * 0.25).max(3.0)))
+        .bg(hex_rgba(theme.accent, 0.18))
+        .child(
+            svg()
+                .data(Icon::Spinner.svg())
+                .size(px((size_px - 4.0).max(8.0)))
+                .text_color(hex_rgba(theme.accent, 1.0))
+                .with_animation(
+                    anim_id,
+                    Animation::new(Duration::from_millis(850)).repeat_synced(),
+                    |el, delta| {
+                        el.with_transformation(Transformation::rotate(radians(
+                            delta * std::f32::consts::TAU,
+                        )))
+                    },
+                ),
+        )
+        .into_any_element()
+}
+
+/// Recursively collects `(FolderId, name)` pairs from a pinned `SidebarNode` tree.
+fn collect_folders(nodes: &[SidebarNode], out: &mut Vec<(FolderId, String)>) {
+    for node in nodes {
+        if let SidebarNode::Folder {
+            id, name, children, ..
+        } = node
+        {
+            out.push((*id, name.clone()));
+            collect_folders(children, out);
+        }
+    }
+}
+
+/// Computes the total pixel height occupied by a slice of pinned `SidebarNode`s: every
+/// rendered row (tab or folder header) is `ROW_H` plus the `ROW_GAP` that precedes it, and an
+/// open folder adds its descendants. Pinned ids missing from `tabs` render no row.
+fn calculate_nodes_height(nodes: &[SidebarNode], tabs: &HashMap<TabId, Tab>) -> f32 {
+    nodes
+        .iter()
+        .map(|node| match node {
+            SidebarNode::Tab { tab_id } if !tabs.contains_key(tab_id) => 0.0,
+            SidebarNode::Tab { .. } => ROW_H + ROW_GAP,
+            SidebarNode::Folder {
+                collapsed: true, ..
+            } => ROW_H + ROW_GAP,
+            SidebarNode::Folder { children, .. } => {
+                ROW_H + ROW_GAP + calculate_nodes_height(children, tabs)
+            }
+        })
+        .sum()
+}
+
+/// Hover-reveal of the collapsed sidebar: an edge dwell (so brushing the edge does nothing),
+/// then a grace period with an intent cone (so overshooting, or heading back toward the panel,
+/// never closes it).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Reveal {
+    #[default]
+    Hidden,
+    /// Pointer in the edge strip since `since`.
+    Arming { since: Instant },
+    /// Open. `left_at`: when the pointer left the panel and stopped heading back to it.
+    Shown {
+        left_at: Option<Instant>,
+        last: (f32, f32),
+    },
+}
+
+impl Reveal {
+    /// Edge strip that arms the reveal, and the edge itself, which reveals at once.
+    const EDGE: f32 = 8.0;
+    const SLAM: f32 = 1.0;
+    const DWELL: Duration = Duration::from_millis(90);
+    const GRACE: Duration = Duration::from_millis(300);
+    /// Slack right of the panel that still counts as inside, and the distance that hides at once.
+    const MARGIN: f32 = 24.0;
+    const FAR: f32 = 160.0;
+
+    pub(crate) fn is_shown(self) -> bool {
+        matches!(self, Self::Shown { .. })
+    }
+
+    /// Next state for the pointer at `pos` (window-logical px; `None`: not over this window, or
+    /// a button held while not shown) at `now`, with the panel `width` px wide.
+    pub(crate) fn step(self, pos: Option<(f32, f32)>, now: Instant, width: f32) -> Self {
+        let x = pos.map_or(f32::NAN, |p| p.0);
+        let slam = (0.0..=Self::SLAM).contains(&x);
+        match self {
+            Self::Hidden | Self::Arming { .. } if !(0.0..=Self::EDGE).contains(&x) => Self::Hidden,
+            Self::Hidden if !slam => Self::Arming { since: now },
+            Self::Arming { since } if !slam && now.duration_since(since) < Self::DWELL => self,
+            Self::Hidden | Self::Arming { .. } => Self::Shown {
+                left_at: None,
+                last: pos.unwrap_or_default(),
+            },
+            Self::Shown { left_at, last } => {
+                // Inside, or moving back toward the panel within a ~60 degree cone.
+                let toward = pos.is_some_and(|(x, y)| {
+                    let (dx, dy) = (x - last.0, y - last.1);
+                    x <= width + Self::MARGIN || (dx < 0.0 && dy.abs() <= -dx * 1.8)
+                });
+                let left_at = left_at.unwrap_or(now);
+                if toward {
+                    Self::Shown {
+                        left_at: None,
+                        last: pos.unwrap_or(last),
+                    }
+                } else if x > width + Self::FAR || now.duration_since(left_at) >= Self::GRACE {
+                    Self::Hidden
+                } else {
+                    Self::Shown {
+                        left_at: Some(left_at),
+                        last: pos.unwrap_or(last),
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn render_sidebar(
+    win: &mut BrowserWindow,
+    sidebar_width: f32,
+    toast_alpha: f32,
+    accent: ColorRgba,
+    is_maximized: bool,
+    cx: &mut Context<BrowserWindow>,
+) -> AnyElement {
+    if sidebar_width <= 2.0 {
+        win.hovered_tab = None;
+        win.hovered_folder = None;
+        win.hovered_pinned_hdr = false;
+        win.media_trigger_hovered = false;
+        win.media_panel_hovered = false;
+        win.downloads_trigger_hovered = false;
+        win.downloads_flyout_hovered = false;
+        win.downloads_flyout_pinned = false;
+        return div()
+            .w(px(0.))
+            .h_full()
+            .overflow_hidden()
+            .into_any_element();
+    }
+
+    let controller = win.controller.clone();
+    let ctrl = controller.read(cx);
+    let data = &ctrl.data;
+    let space = data.active_space();
+    let theme = space.map_or_else(
+        || arona_core::SpaceTheme::presets()[0].clone(),
+        |s| s.theme.clone(),
+    );
+    let accent_gpui = to_gpui_rgba(accent);
+    let s = Sb {
+        ctrl,
+        space,
+        pal: Palette::new(&theme, accent_gpui),
+        theme,
+        compact: data.sidebar_width < 220.0,
+        visible_ids: data.visible_tab_ids(),
+    };
+
+    let active_space_id = data.active_space_id;
+    let mut shown: Vec<TabId> = s.favorite_ids().collect();
+    if let Some(sp) = space {
+        sp.collect_pinned_tab_ids(&mut shown);
+        shown.extend(&sp.today);
+    }
+    let current_tab_ids: HashSet<TabId> = shown
+        .into_iter()
+        .filter(|id| data.tabs.contains_key(id))
+        .collect();
+    if win.last_space_id != Some(active_space_id) {
+        if let Some(prev_id) = win.last_space_id {
+            win.space_switch_seq = win.space_switch_seq.wrapping_add(1);
+            let idx = |id| data.spaces.iter().position(|sp| sp.id == id);
+            win.space_switch_dir = match (idx(prev_id), idx(active_space_id)) {
+                (Some(p), Some(c)) if c < p => -1,
+                _ => 1,
+            };
+            win.hovered_tab = None;
+            win.hovered_folder = None;
+            win.hovered_pinned_hdr = false;
+        }
+        win.last_space_id = Some(active_space_id);
+        win.seen_tab_ids = current_tab_ids.clone();
+        win.selected_tabs.clear();
+        win.select_anchor = None;
+    } else {
+        win.seen_tab_ids.retain(|id| current_tab_ids.contains(id));
+        win.selected_tabs.retain(|id| {
+            current_tab_ids.contains(id) && !data.favorites.iter().any(|f| f.tab_id == *id)
+        });
+    }
+    if win
+        .hovered_tab
+        .is_some_and(|id| !current_tab_ids.contains(&id))
+    {
+        win.hovered_tab = None;
+    }
+    if let Some(fid) = win.hovered_folder {
+        let mut folders = Vec::new();
+        collect_folders(space.map_or(&[][..], |sp| &sp.pinned), &mut folders);
+        if !folders.iter().any(|(id, _)| *id == fid) {
+            win.hovered_folder = None;
+        }
+    }
+
+    // Status toast, docked above the footer.
+    let toast_a = toast_alpha.clamp(0.0, 1.0);
+    let status_toast = ctrl
+        .toast
+        .as_ref()
+        .filter(|_| toast_a > 0.02)
+        .map(|(msg, _)| {
+            div()
+                .flex_none()
+                .h(px(36.0 * toast_a))
+                .pt(px(8.0 * toast_a))
+                .overflow_hidden()
+                .opacity(toast_a)
+                .child(
+                    orbit_glass(
+                        div()
+                            .w_full()
+                            .h(px(28.))
+                            .px(px(10.))
+                            .rounded(px(9.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.)),
+                    )
+                    .bg(hex_rgba(s.theme.surface_bg, 0.94))
+                    .border_color(hex_rgba(s.theme.accent, 0.55))
+                    .child(
+                        div()
+                            .w(px(5.))
+                            .h(px(5.))
+                            .rounded_full()
+                            .flex_none()
+                            .bg(accent_gpui),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(hex_rgba(s.theme.text_primary, 0.96))
+                            .truncate()
+                            .child(SharedString::from(msg.clone())),
+                    ),
+                )
+        });
+
+    let target_sidebar_width = data.sidebar_width;
+    let content_w = target_sidebar_width.max(160.0);
+    let content_alpha =
+        ((sidebar_width - 28.0) / (target_sidebar_width * 0.45).max(40.0)).clamp(0.0, 1.0);
+    let [downloads_flyout, footer] = footer::render(&s, win, cx);
+
+    // Combine Sidebar + Resize Handle
+    div()
+        .relative()
+        .flex()
+        .w(px(sidebar_width))
+        .h_full()
+        .overflow_hidden()
+        .child(
+            div()
+                .w(px(content_w))
+                .flex_none()
+                .h_full()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .px(px(BLOCK_GAP))
+                .pb(px(BLOCK_GAP))
+                .text_size(px(13.))
+                .text_color(s.pal.text)
+                .opacity(content_alpha)
+                .when(content_alpha < 0.02, |d| d.invisible())
+                .children(header::render(&s, is_maximized, cx))
+                .child(tabs::render(&s, win, cx))
+                .children(status_toast)
+                .child(downloads_flyout)
+                .child(media::render(&s, win, cx))
+                .child(footer),
+        )
+        .child(
+            div()
+                .id("sb-resize-grip")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .w(px(8.))
+                .cursor_col_resize()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                        this.dragging_sidebar = true;
+                        this.drag_start_x = f32::from(ev.position.x);
+                        this.drag_start_width = this.sidebar_width_spring.value();
+                    }),
+                ),
+        )
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shift_range_spans_anchor_to_target_in_either_direction() {
+        let ids: Vec<TabId> = (0..5).map(|_| TabId::new()).collect();
+        assert_eq!(
+            select_range(&ids, Some(ids[1]), ids[3]),
+            ids[1..=3].to_vec()
+        );
+        assert_eq!(
+            select_range(&ids, Some(ids[3]), ids[1]),
+            ids[1..=3].to_vec()
+        );
+        assert_eq!(select_range(&ids, Some(ids[2]), ids[2]), vec![ids[2]]);
+        // Anchor missing or in another list: only the clicked row.
+        assert_eq!(select_range(&ids, None, ids[4]), vec![ids[4]]);
+        assert_eq!(select_range(&ids, Some(TabId::new()), ids[0]), vec![ids[0]]);
+    }
+
+    #[test]
+    fn tooltip_text_cuts_long_urls() {
+        let url = format!("https://example.com/{}", "a".repeat(200));
+        let text = tab_tooltip_text("Title", &url);
+        let (title, cut) = text.split_once('\n').unwrap();
+        assert_eq!(title, "Title");
+        assert_eq!(cut.chars().count(), 91);
+        assert!(cut.ends_with('…'));
+        assert_eq!(tab_tooltip_text("Title", ""), "Title");
+    }
+
+    #[test]
+    fn address_badges_only_state_facts() {
+        use header::address_kind;
+        assert_eq!(
+            address_kind("http://10.0.0.20:8989/"),
+            (Icon::Server, Some("Local"))
+        );
+        assert_eq!(
+            address_kind("https://192.168.1.1"),
+            (Icon::Server, Some("Local"))
+        );
+        assert_eq!(
+            address_kind("http://[::1]:3000"),
+            (Icon::Server, Some("Local"))
+        );
+        assert_eq!(
+            address_kind("http://nas.local"),
+            (Icon::Server, Some("Local"))
+        );
+        assert_eq!(
+            address_kind("http://localhost:5173"),
+            (Icon::Server, Some("Local"))
+        );
+        assert_eq!(
+            address_kind("http://example.com"),
+            (Icon::Alert, Some("Not secure"))
+        );
+        assert_eq!(address_kind("https://example.com"), (Icon::Lock, None));
+        assert_eq!(address_kind("https://8.8.8.8"), (Icon::Lock, None));
+        assert_eq!(address_kind("arona://newtab"), (Icon::Search, None));
+        assert_eq!(address_kind("arona://settings"), (Icon::Globe, None));
+    }
+
+    #[test]
+    fn edge_reveal_needs_dwell_and_survives_overshoot() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let w = 240.0;
+        let run = |steps: &[(Option<(f32, f32)>, u64)]| {
+            steps
+                .iter()
+                .fold(Reveal::Hidden, |r, &(p, t)| r.step(p, ms(t), w))
+        };
+        // A brush shorter than the dwell, or a click-drag across the edge, does nothing.
+        assert_eq!(
+            run(&[(Some((4.0, 300.0)), 0), (Some((40.0, 300.0)), 50)]),
+            Reveal::Hidden
+        );
+        assert_eq!(run(&[(None, 0), (None, 200)]), Reveal::Hidden);
+        // Resting in the strip past the dwell reveals; slamming into the edge reveals at once.
+        assert!(run(&[(Some((4.0, 300.0)), 0), (Some((5.0, 302.0)), 100)]).is_shown());
+        assert!(!run(&[(Some((4.0, 300.0)), 0), (Some((5.0, 302.0)), 60)]).is_shown());
+        assert!(run(&[(Some((0.0, 300.0)), 0)]).is_shown());
+        let open = run(&[(Some((0.0, 300.0)), 0), (Some((120.0, 300.0)), 10)]);
+        // Inside the panel (and its margin) it stays open however long.
+        assert!(open.step(Some((250.0, 500.0)), ms(5000), w).is_shown());
+        // Overshoot: open during the grace period, and heading back (diagonally) keeps it open.
+        let out = open.step(Some((300.0, 300.0)), ms(20), w);
+        assert!(out.step(Some((310.0, 305.0)), ms(200), w).is_shown());
+        let back = out.step(Some((290.0, 315.0)), ms(900), w);
+        assert!(back.step(Some((280.0, 330.0)), ms(1300), w).is_shown());
+        // Moving away past the grace period, far away, or out of the window hides it.
+        assert_eq!(out.step(Some((330.0, 300.0)), ms(400), w), Reveal::Hidden);
+        assert_eq!(
+            open.step(Some((w + 200.0, 300.0)), ms(20), w),
+            Reveal::Hidden
+        );
+        assert_eq!(
+            open.step(None, ms(20), w).step(None, ms(400), w),
+            Reveal::Hidden
+        );
+    }
+
+    #[test]
+    fn folder_height_counts_rows_and_open_children() {
+        let tab = arona_core::Tab::new(
+            arona_core::ProfileId::new(),
+            "https://a.com".into(),
+            "A".into(),
+        );
+        let tid = tab.id;
+        let map = HashMap::from([(tid, tab)]);
+        let leaf = SidebarNode::Tab { tab_id: tid };
+        let folder = |collapsed| SidebarNode::Folder {
+            id: FolderId::new(),
+            name: "F".into(),
+            icon: String::new(),
+            collapsed,
+            children: vec![leaf.clone(), leaf.clone()],
+        };
+        let row = ROW_H + ROW_GAP;
+        assert_eq!(calculate_nodes_height(&[folder(true)], &map), row);
+        assert_eq!(calculate_nodes_height(&[folder(false)], &map), 3.0 * row);
+        // Tabs missing from the map are not rendered.
+        let gone = SidebarNode::Tab {
+            tab_id: TabId::new(),
+        };
+        assert_eq!(calculate_nodes_height(&[gone], &map), 0.0);
+    }
+}

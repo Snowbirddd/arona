@@ -504,7 +504,7 @@ pub(super) fn render_profiles_section(
                     let fid = *fid;
                     pill_btn(
                         SharedString::from(format!("set-lf-fld-{i}")),
-                        &format!("📁 {fname}"),
+                        fname,
                         selected_live_folder == Some(fid),
                         theme,
                     )
@@ -558,7 +558,7 @@ pub(super) fn render_profiles_section(
                                             .truncate()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(hex_rgba(theme.text_primary, 0.96))
-                                            .child(SharedString::from(format!("📁 {folder_label}"))),
+                                            .child(SharedString::from(folder_label)),
                                     )
                                     .child(
                                         div()
@@ -795,8 +795,7 @@ pub(super) fn render_extensions_section(
                         .bg(hex_rgba(theme.surface_bg, 0.95))
                         .border_1()
                         .border_color(hex_rgba(theme.border, 0.6))
-                        .text_xs()
-                        .child("🧩")
+                        .child(ctrl_svg(Icon::Extensions, 16., hex_rgba(theme.text_primary, 0.85)))
                         .into_any_element(),
                 };
 

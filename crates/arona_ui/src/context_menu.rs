@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use crate::state::BrowserController;
-use crate::theme_util::{hairline, hex_rgba, orbit_menu_surface, subtle_white};
+use crate::theme_util::{Icon, ctrl_svg, hairline, hex_rgba, orbit_menu_surface, subtle_white};
 
 /// Actions triggered by right-clicking tabs, favorites, folders, or top bar icons.
 #[derive(Debug, Clone)]
@@ -47,6 +47,7 @@ pub enum ContextMenuAction {
     ReopenClosedTab,
     NewFolderWithTabs(Vec<TabId>),
     SleepTabs(Vec<TabId>),
+    ToggleNeverHibernate(String),
     CloseTabs(Vec<TabId>),
     SetTabsPinned(Vec<TabId>, bool),
     MoveTabsToSpace(Vec<TabId>, SpaceId),
@@ -82,7 +83,7 @@ pub enum ContextMenuAction {
 /// One clickable row inside a [`ContextMenuWindow`].
 #[derive(Debug, Clone)]
 pub struct ContextMenuItem {
-    pub icon: &'static str,
+    pub icon: Icon,
     pub label: String,
     pub destructive: bool,
     pub separator_before: bool,
@@ -90,7 +91,7 @@ pub struct ContextMenuItem {
 }
 
 impl ContextMenuItem {
-    pub fn new(icon: &'static str, label: impl Into<String>, action: ContextMenuAction) -> Self {
+    pub fn new(icon: Icon, label: impl Into<String>, action: ContextMenuAction) -> Self {
         Self {
             icon,
             label: label.into(),
@@ -117,7 +118,7 @@ pub fn build_top_bar_item_menu(item: Option<TopBarItem>) -> Vec<ContextMenuItem>
     if let Some(it) = item {
         items.push(
             ContextMenuItem::new(
-                "✕",
+                Icon::Close,
                 format!("Remove \"{}\" from Top Bar", it.label()),
                 ContextMenuAction::RemoveTopBarItem(it),
             )
@@ -125,18 +126,18 @@ pub fn build_top_bar_item_menu(item: Option<TopBarItem>) -> Vec<ContextMenuItem>
         );
     }
     items.push(
-        ContextMenuItem::new("▬", "Hide Top Titlebar", ContextMenuAction::ToggleTopBar)
+        ContextMenuItem::new(Icon::Minus, "Hide Top Titlebar", ContextMenuAction::ToggleTopBar)
             .with_separator(),
     );
     items.push(ContextMenuItem::new(
-        "⚙",
+        Icon::Settings,
         "Customize Top Bar / Settings...",
         ContextMenuAction::OpenTopBarSettings,
     ));
     items
 }
 
-/// Builds the account picker popup shown when clicking top-bar `🔑` or pressing `Ctrl+Shift+L` with multiple matches.
+/// Builds the account picker popup shown when clicking the top-bar key button or pressing `Ctrl+Shift+L` with multiple matches.
 pub fn build_autofill_menu(tab_id: TabId, entries: &[(Uuid, String, String)]) -> Vec<ContextMenuItem> {
     let mut items: Vec<ContextMenuItem> = entries
         .iter()
@@ -147,7 +148,7 @@ pub fn build_autofill_menu(tab_id: TabId, entries: &[(Uuid, String, String)]) ->
                 username.trim()
             };
             ContextMenuItem::new(
-                "🔑",
+                Icon::Key,
                 format!("{user_label}  ·  {host}"),
                 ContextMenuAction::AutofillEntry(tab_id, *id),
             )
@@ -155,7 +156,7 @@ pub fn build_autofill_menu(tab_id: TabId, entries: &[(Uuid, String, String)]) ->
         .collect();
     items.push(
         ContextMenuItem::new(
-            "⚙",
+            Icon::Settings,
             "Manage Saved Passwords...",
             ContextMenuAction::OpenPasswordVault,
         )
@@ -172,17 +173,17 @@ pub fn build_space_context_menu(
 ) -> Vec<ContextMenuItem> {
     let mut items = vec![
         ContextMenuItem::new(
-            "◐",
+            Icon::Contrast,
             "Customize Space Theme & Icon",
             ContextMenuAction::OpenSpaceTheme(space_id),
         ),
-        ContextMenuItem::new("✎", "Rename Space", ContextMenuAction::RenameSpace(space_id)),
-        ContextMenuItem::new("+", "New Space", ContextMenuAction::NewSpace).with_separator(),
+        ContextMenuItem::new(Icon::Pencil, "Rename Space", ContextMenuAction::RenameSpace(space_id)),
+        ContextMenuItem::new(Icon::Plus, "New Space", ContextMenuAction::NewSpace).with_separator(),
     ];
     if can_delete {
         items.push(
             ContextMenuItem::new(
-                "✕",
+                Icon::Close,
                 format!("Remove Space \"{space_name}\""),
                 ContextMenuAction::DeleteSpace(space_id),
             )
@@ -210,11 +211,11 @@ pub fn build_extensions_menu(entries: &[(String, String, bool, bool)]) -> Vec<Co
             } else {
                 name.clone()
             };
-            ContextMenuItem::new("🧩", label, action)
+            ContextMenuItem::new(Icon::Extensions, label, action)
         })
         .collect();
     let mut manage = ContextMenuItem::new(
-        "⚙",
+        Icon::Settings,
         "Manage Extensions...",
         ContextMenuAction::OpenExtensionsSettings,
     );
@@ -237,7 +238,7 @@ pub fn build_tab_move_to_space_items(
             continue;
         }
         let mut item = ContextMenuItem::new(
-            "↪",
+            Icon::Forward,
             format!("Move to Space \"{name}\""),
             ContextMenuAction::MoveTabToSpace(tab_id, *space_id),
         );
@@ -270,27 +271,27 @@ pub fn build_page_context_menu(info: &arona_engine::PageContextMenuInfo) -> Vec<
         let mut started = false;
         let link_items = [
             (
-                "↗",
+                Icon::External,
                 "Open Link in New Tab",
                 ContextMenuAction::PageOpenUrl(info.tab_id, link_url.to_owned(), true),
             ),
             (
-                "+",
+                Icon::Plus,
                 "Open Link in Background Tab",
                 ContextMenuAction::PageOpenUrl(info.tab_id, link_url.to_owned(), false),
             ),
             (
-                "◫",
+                Icon::Split,
                 "Open Link in Split View",
                 ContextMenuAction::PageOpenUrlInSplit(link_url.to_owned()),
             ),
             (
-                "◎",
+                Icon::Eye,
                 "Open Link in Peek",
                 ContextMenuAction::OpenInPeek(link_url.to_owned()),
             ),
             (
-                "⎘",
+                Icon::Link,
                 "Copy Link Address",
                 ContextMenuAction::CopyUrl(link_url.to_owned()),
             ),
@@ -309,17 +310,17 @@ pub fn build_page_context_menu(info: &arona_engine::PageContextMenuInfo) -> Vec<
         let mut started = false;
         let image_items = [
             (
-                "↗",
+                Icon::External,
                 "Open Image in New Tab",
                 ContextMenuAction::PageOpenUrl(info.tab_id, image_url.to_owned(), true),
             ),
             (
-                "⇣",
+                Icon::Download,
                 "Save Image As...",
                 ContextMenuAction::PageSaveUrl(info.tab_id, image_url.to_owned()),
             ),
             (
-                "⎘",
+                Icon::Link,
                 "Copy Image Address",
                 ContextMenuAction::CopyUrl(image_url.to_owned()),
             ),
@@ -341,7 +342,7 @@ pub fn build_page_context_menu(info: &arona_engine::PageContextMenuInfo) -> Vec<
                 &mut items,
                 &mut started,
                 ContextMenuItem::new(
-                    "✓",
+                    Icon::Check,
                     word.clone(),
                     ContextMenuAction::CefMenuCommand(info.request_id, spell_cmd + i as i32),
                 ),
@@ -351,7 +352,7 @@ pub fn build_page_context_menu(info: &arona_engine::PageContextMenuInfo) -> Vec<
             &mut items,
             &mut started,
             ContextMenuItem::new(
-                "+",
+                Icon::Plus,
                 format!("Add \"{}\" to Dictionary", info.misspelled_word),
                 ContextMenuAction::CefMenuCommand(
                     info.request_id,
@@ -364,15 +365,15 @@ pub fn build_page_context_menu(info: &arona_engine::PageContextMenuInfo) -> Vec<
     if info.is_editable {
         let mut started = false;
         let edit_cmds = [
-            (info.can_undo, "↶", "Undo", arona_engine::page_menu_cmd::UNDO),
-            (info.can_redo, "↷", "Redo", arona_engine::page_menu_cmd::REDO),
-            (info.can_cut, "✂", "Cut", arona_engine::page_menu_cmd::CUT),
-            (info.can_copy, "⎘", "Copy", arona_engine::page_menu_cmd::COPY),
-            (info.can_paste, "📋", "Paste", arona_engine::page_menu_cmd::PASTE),
-            (info.can_delete, "✕", "Delete", arona_engine::page_menu_cmd::DELETE),
+            (info.can_undo, Icon::RotateCcw, "Undo", arona_engine::page_menu_cmd::UNDO),
+            (info.can_redo, Icon::RotateCw, "Redo", arona_engine::page_menu_cmd::REDO),
+            (info.can_cut, Icon::Scissors, "Cut", arona_engine::page_menu_cmd::CUT),
+            (info.can_copy, Icon::Copy, "Copy", arona_engine::page_menu_cmd::COPY),
+            (info.can_paste, Icon::Clipboard, "Paste", arona_engine::page_menu_cmd::PASTE),
+            (info.can_delete, Icon::Close, "Delete", arona_engine::page_menu_cmd::DELETE),
             (
                 info.can_select_all,
-                "▣",
+                Icon::Maximize,
                 "Select All",
                 arona_engine::page_menu_cmd::SELECT_ALL,
             ),
@@ -398,7 +399,7 @@ pub fn build_page_context_menu(info: &arona_engine::PageContextMenuInfo) -> Vec<
             &mut items,
             &mut started,
             ContextMenuItem::new(
-                "⎘",
+                Icon::Copy,
                 "Copy",
                 ContextMenuAction::CopyUrl(info.selection_text.clone()),
             ),
@@ -416,7 +417,7 @@ pub fn build_page_context_menu(info: &arona_engine::PageContextMenuInfo) -> Vec<
             &mut items,
             &mut started,
             ContextMenuItem::new(
-                "⌕",
+                Icon::Search,
                 format!("Search Web for \"{preview}\""),
                 ContextMenuAction::PageSearchSelection(info.selection_text.clone()),
             ),
@@ -428,26 +429,26 @@ pub fn build_page_context_menu(info: &arona_engine::PageContextMenuInfo) -> Vec<
         push_section_item(
             &mut items,
             &mut nav_started,
-            ContextMenuItem::new("←", "Back", ContextMenuAction::PageGoBack(info.tab_id)),
+            ContextMenuItem::new(Icon::Back, "Back", ContextMenuAction::PageGoBack(info.tab_id)),
         );
     }
     if info.can_go_forward {
         push_section_item(
             &mut items,
             &mut nav_started,
-            ContextMenuItem::new("→", "Forward", ContextMenuAction::PageGoForward(info.tab_id)),
+            ContextMenuItem::new(Icon::Forward, "Forward", ContextMenuAction::PageGoForward(info.tab_id)),
         );
     }
     push_section_item(
         &mut items,
         &mut nav_started,
-        ContextMenuItem::new("↻", "Reload", ContextMenuAction::ReloadTab(info.tab_id)),
+        ContextMenuItem::new(Icon::Reload, "Reload", ContextMenuAction::ReloadTab(info.tab_id)),
     );
 
     if !info.page_url.is_empty() {
         items.push(
             ContextMenuItem::new(
-                "⎘",
+                Icon::Link,
                 "Copy Page URL",
                 ContextMenuAction::CopyUrl(info.page_url.clone()),
             )
@@ -455,7 +456,7 @@ pub fn build_page_context_menu(info: &arona_engine::PageContextMenuInfo) -> Vec<
         );
     }
     let reader_item = ContextMenuItem::new(
-        "📖",
+        Icon::Reader,
         "Toggle Reader Mode",
         ContextMenuAction::PageToggleReaderMode,
     );
@@ -465,20 +466,20 @@ pub fn build_page_context_menu(info: &arona_engine::PageContextMenuInfo) -> Vec<
         reader_item
     });
     items.push(ContextMenuItem::new(
-        "📷",
+        Icon::Camera,
         "Capture Screenshot",
         ContextMenuAction::PageCaptureScreenshot,
     ));
     if info.page_url.starts_with("http://") || info.page_url.starts_with("https://") {
         items.push(ContextMenuItem::new(
-            "⇣",
+            Icon::Download,
             "Save Page As...",
             ContextMenuAction::PageSaveUrl(info.tab_id, info.page_url.clone()),
         ));
     }
     if info.page_url.starts_with("http://") || info.page_url.starts_with("https://") {
         items.push(ContextMenuItem::new(
-            "▤",
+            Icon::Code,
             "View Page Source",
             ContextMenuAction::PageOpenUrl(
                 info.tab_id,
@@ -488,7 +489,7 @@ pub fn build_page_context_menu(info: &arona_engine::PageContextMenuInfo) -> Vec<
         ));
     }
     items.push(ContextMenuItem::new(
-        "⚙",
+        Icon::Code,
         "Inspect Element",
         ContextMenuAction::PageInspectAt(info.tab_id, info.browser_x, info.browser_y),
     ));
@@ -653,8 +654,7 @@ impl Render for ContextMenuWindow {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_color(icon_col)
-                        .child(item.icon),
+                        .child(ctrl_svg(item.icon, 14., icon_col)),
                 )
                 .child(div().flex_1().truncate().child(SharedString::from(item.label.clone())))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {

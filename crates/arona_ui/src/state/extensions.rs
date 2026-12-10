@@ -370,7 +370,7 @@ impl BrowserController {
                 };
                 self.data.add_easel_card(easel_id, card);
                 self.save_now();
-                self.show_toast(format!("Captured {filename} → Downloads & Easels"), cx);
+                self.show_toast(format!("Captured {filename} to Downloads & Easels"), cx);
             }
             Err(err) => {
                 self.show_toast(format!("Screenshot failed: {err}"), cx);

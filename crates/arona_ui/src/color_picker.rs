@@ -149,7 +149,7 @@ const QUICK_NEUTRAL_CHIPS: &[(&str, u32)] = &[
     ("#ffffff", 0xffffff),
 ];
 
-/// Renders an interactive HSV color picker with target selector, 2D Saturation × Value grid,
+/// Renders an interactive HSV color picker with target selector, 2D Saturation x Value grid,
 /// 24-segment hue bar, live swatch + hex input, and quick neutral/pure-black chips.
 #[allow(clippy::too_many_arguments)]
 pub fn render_color_picker<V: 'static>(
@@ -211,7 +211,7 @@ pub fn render_color_picker<V: 'static>(
         );
     }
 
-    // 2. 2D Saturation × Value grid (11 rows × 12 columns = 132 flush cells).
+    // 2. 2D Saturation x Value grid (11 rows x 12 columns = 132 flush cells).
     let selected_col = (cur_s * (SV_COLS - 1) as f32).round() as usize;
     let selected_row = ((1.0 - cur_v) * (SV_ROWS - 1) as f32).round() as usize;
 

@@ -14,9 +14,7 @@ use gpui::{
 use crate::state::{BrowserController, hwnd_from_window};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme_util::{
-    CTRL_BACK_SVG, CTRL_CLOSE_WINDOW_SVG, CTRL_COPY_LINK_SVG, CTRL_EXTENSIONS_SVG,
-    CTRL_FORWARD_SVG, CTRL_FULL_SCREEN_SVG, CTRL_RELOAD_SVG, CTRL_SECURE_SVG, CTRL_SPLIT_VIEW_SVG,
-    ORBIT_GLASS, ORBIT_GLASS_ACTIVE, ORBIT_GLASS_HOVER, ORBIT_STROKE, ctrl_svg, hex_rgba,
+    Icon, ORBIT_GLASS, ORBIT_GLASS_ACTIVE, ORBIT_GLASS_HOVER, ORBIT_STROKE, ctrl_svg, hex_rgba,
     orbit_edge_highlight, subtle_white, svg_icon_btn, text_tooltip, to_gpui_rgba,
 };
 
@@ -29,24 +27,16 @@ pub const INLINE_PEEK_HEADER_HEIGHT: f32 = 32.0;
 pub const INLINE_PEEK_INSET: f32 = 2.0;
 
 fn peek_security_el(url: &str, is_loading: bool, color: gpui::Rgba) -> gpui::AnyElement {
-    if is_loading {
-        return div()
-            .flex_none()
-            .text_xs()
-            .text_color(color)
-            .child("◌")
-            .into_any_element();
-    }
     let lower = url.trim().to_ascii_lowercase();
-    if lower.starts_with("https://") {
-        ctrl_svg(CTRL_SECURE_SVG, 13.0, color).into_any_element()
-    } else if lower.starts_with("http://") {
-        div()
-            .flex_none()
-            .text_xs()
-            .text_color(color)
-            .child("⚠")
-            .into_any_element()
+    if is_loading || lower.starts_with("https://") || lower.starts_with("http://") {
+        let icon = if is_loading {
+            Icon::Spinner
+        } else if lower.starts_with("https://") {
+            Icon::Lock
+        } else {
+            Icon::Alert
+        };
+        ctrl_svg(icon, 13.0, color).into_any_element()
     } else {
         div()
             .flex_none()
@@ -263,7 +253,7 @@ impl Render for PeekWindow {
             if self.mode == PeekMode::ExtensionPopup {
                 pill = pill
                     .child(ctrl_svg(
-                        CTRL_EXTENSIONS_SVG,
+                        Icon::Extensions,
                         14.0,
                         hex_rgba(theme.text_primary, 0.9),
                     ))
@@ -314,7 +304,7 @@ impl Render for PeekWindow {
                     .child(
                         svg_icon_btn(
                             "peek-back",
-                            CTRL_BACK_SVG,
+                            Icon::Back,
                             14.0,
                             hex_rgba(
                                 theme.text_primary,
@@ -330,7 +320,7 @@ impl Render for PeekWindow {
                     .child(
                         svg_icon_btn(
                             "peek-fwd",
-                            CTRL_FORWARD_SVG,
+                            Icon::Forward,
                             14.0,
                             hex_rgba(
                                 theme.text_primary,
@@ -346,7 +336,7 @@ impl Render for PeekWindow {
                     .child(
                         svg_icon_btn(
                             "peek-reload",
-                            CTRL_RELOAD_SVG,
+                            Icon::Reload,
                             14.0,
                             hex_rgba(theme.text_primary, 0.9),
                             hover_bg,
@@ -357,6 +347,14 @@ impl Render for PeekWindow {
                         })),
                     )
                     .child(center_el)
+                    .child(
+                        svg_icon_btn("peek-copy", Icon::Link, 14.0, hex_rgba(theme.text_primary, 0.9), hover_bg)
+                            .tooltip(tip("Copy Link"))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()));
+                                this.controller.update(cx, |c, cx| c.show_toast("Copied Peek URL".to_owned(), cx));
+                            })),
+                    )
                     .child(
                         div()
                             .id("peek-expand")
@@ -383,7 +381,7 @@ impl Render for PeekWindow {
                     .child(
                         svg_icon_btn(
                             "peek-split",
-                            CTRL_SPLIT_VIEW_SVG,
+                            Icon::Split,
                             14.0,
                             hex_rgba(theme.text_primary, 0.9),
                             hover_bg,
@@ -398,7 +396,7 @@ impl Render for PeekWindow {
                     .child(
                         svg_icon_btn(
                             "peek-close",
-                            CTRL_CLOSE_WINDOW_SVG,
+                            Icon::CloseWindow,
                             14.0,
                             hex_rgba(theme.text_primary, 0.9),
                             hover_bg,
@@ -541,7 +539,7 @@ pub fn render_inline_peek_overlay(
     let copy_url = url.clone();
     let tip = |s: &'static str| text_tooltip(s, theme.surface_bg, theme.border, theme.text_primary);
 
-    let inline_icon_btn = |id: &'static str, icon: &'static [u8], color: gpui::Rgba, label: &'static str| {
+    let inline_icon_btn = |id: &'static str, icon: Icon, color: gpui::Rgba, label: &'static str| {
         div()
             .id(id)
             .flex()
@@ -610,7 +608,7 @@ pub fn render_inline_peek_overlay(
                         .child(
                             inline_icon_btn(
                                 "inline-peek-back",
-                                CTRL_BACK_SVG,
+                                Icon::Back,
                                 if can_back {
                                     hex_rgba(theme.text_primary, 0.90)
                                 } else {
@@ -628,7 +626,7 @@ pub fn render_inline_peek_overlay(
                         .child(
                             inline_icon_btn(
                                 "inline-peek-fwd",
-                                CTRL_FORWARD_SVG,
+                                Icon::Forward,
                                 if can_fwd {
                                     hex_rgba(theme.text_primary, 0.90)
                                 } else {
@@ -646,7 +644,7 @@ pub fn render_inline_peek_overlay(
                         .child(
                             inline_icon_btn(
                                 "inline-peek-reload",
-                                CTRL_RELOAD_SVG,
+                                Icon::Reload,
                                 hex_rgba(theme.text_primary, 0.84),
                                 "Reload",
                             )
@@ -710,7 +708,7 @@ pub fn render_inline_peek_overlay(
                                     )
                                 })
                                 .child(ctrl_svg(
-                                    CTRL_COPY_LINK_SVG,
+                                    Icon::Link,
                                     12.0,
                                     hex_rgba(theme.text_muted, 0.62),
                                 )),
@@ -724,7 +722,7 @@ pub fn render_inline_peek_overlay(
                         .child(
                             inline_icon_btn(
                                 "inline-peek-split",
-                                CTRL_SPLIT_VIEW_SVG,
+                                Icon::Split,
                                 hex_rgba(theme.text_primary, 0.84),
                                 "Open in Split View",
                             )
@@ -739,7 +737,7 @@ pub fn render_inline_peek_overlay(
                         .child(
                             inline_icon_btn(
                                 "inline-peek-expand",
-                                CTRL_FULL_SCREEN_SVG,
+                                Icon::FullScreen,
                                 hex_rgba(theme.text_primary, 0.94),
                                 "Expand to Tab",
                             )
@@ -755,7 +753,7 @@ pub fn render_inline_peek_overlay(
                         .child(
                             inline_icon_btn(
                                 "inline-peek-close",
-                                CTRL_CLOSE_WINDOW_SVG,
+                                Icon::CloseWindow,
                                 hex_rgba(theme.text_muted, 0.88),
                                 "Close Peek (Esc)",
                             )

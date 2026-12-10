@@ -60,6 +60,7 @@ use crate::context_menu::{
     menu_dimensions,
 };
 use crate::downloads_page::DownloadsFilter;
+use crate::theme_util::Icon;
 use crate::peek_window::{PeekMode, PeekWindow};
 
 /// Extracts the Win32 `HWND` wrapped as `ParentWindowHandle` from a GPUI `Window`.
@@ -202,22 +203,22 @@ impl SettingsSection {
         Self::Extensions,
     ];
 
-    pub const fn icon(self) -> &'static str {
+    pub const fn icon(self) -> Icon {
         match self {
-            Self::General => "⚙",
-            Self::Appearance => "◐",
-            Self::Profiles => "◈",
-            Self::Shortcuts => "⌨",
-            Self::Passwords => "⚿",
-            Self::HistoryPrivacy => "⛨",
-            Self::Adblock => "⊘",
-            Self::AdblockLogger => "≡",
-            Self::ControlPanelYouTube => "▶",
-            Self::ControlPanelX => "✕",
-            Self::ControlPanelReddit => "◉",
-            Self::Sync => "☁",
-            Self::Import => "⇣",
-            Self::Extensions => "⧉",
+            Self::General => Icon::Settings,
+            Self::Appearance => Icon::Contrast,
+            Self::Profiles => Icon::User,
+            Self::Shortcuts => Icon::Keyboard,
+            Self::Passwords => Icon::Key,
+            Self::HistoryPrivacy => Icon::Shield,
+            Self::Adblock => Icon::Ban,
+            Self::AdblockLogger => Icon::Reader,
+            Self::ControlPanelYouTube => Icon::Play,
+            Self::ControlPanelX => Icon::Close,
+            Self::ControlPanelReddit => Icon::Globe,
+            Self::Sync => Icon::Cloud,
+            Self::Import => Icon::Download,
+            Self::Extensions => Icon::Extensions,
         }
     }
 
@@ -390,7 +391,7 @@ fn load_image_from_path(path: &Path) -> Option<Arc<Image>> {
         Some("svg")
             if std::str::from_utf8(&bytes)
                 .map(|s| s.to_ascii_lowercase())
-                .is_ok_and(|s| s.contains("<svg") || s.contains("<?xml")) =>
+                .is_ok_and(|s| crate::theme_util::looks_like_svg(&s)) =>
         {
             Some(ImageFormat::Svg)
         }

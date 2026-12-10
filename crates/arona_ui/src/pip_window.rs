@@ -17,8 +17,7 @@ use gpui::{
 
 use crate::state::{BrowserController, hwnd_from_window};
 use crate::theme_util::{
-    CTRL_CLOSE_WINDOW_SVG, CTRL_FULL_SCREEN_SVG, PAUSE_SVG, PLAY_SVG, ROTATE_CCW_SVG,
-    ROTATE_CW_SVG, VOLUME_OFF_SVG, VOLUME_ON_SVG, hex_rgba, subtle_white,
+    Icon, hex_rgba, subtle_white,
 };
 
 const BAR_H: f32 = 28.0;
@@ -610,7 +609,7 @@ impl Render for PipWindow {
         let hover = subtle_white(0.14);
         // `occlude` stops GPUI's hit test at the button, so the bar's Drag area underneath
         // doesn't turn the click into a caption drag (HTCAPTION).
-        let btn = |id: &'static str, icon: &'static [u8]| {
+        let btn = |id: &'static str, icon: Icon| {
             div()
                 .id(id)
                 .occlude()
@@ -624,7 +623,7 @@ impl Render for PipWindow {
                 .opacity(0.65)
                 .group_hover("pip-bar", |s| s.opacity(1.0))
                 .hover(move |s| s.bg(hover).opacity(1.0))
-                .child(svg().data(icon).size(px(14.)).text_color(hex_rgba(0xffffff, 0.95)))
+                .child(svg().data(icon.svg()).size(px(14.)).text_color(hex_rgba(0xffffff, 0.95)))
         };
 
         div()
@@ -654,7 +653,7 @@ impl Render for PipWindow {
                             .text_color(hex_rgba(0xffffff, 0.78))
                             .child(div().truncate().child(SharedString::from(title))),
                     )
-                    .child(btn("pip-back10", ROTATE_CCW_SVG).on_click(cx.listener(
+                    .child(btn("pip-back10", Icon::RotateCcw).on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
                             this.controller
                                 .read(cx)
@@ -662,7 +661,7 @@ impl Render for PipWindow {
                                 .execute_script(tab_id, &pip_seek_js(-10));
                         },
                     )))
-                    .child(btn("pip-play", if playing { PAUSE_SVG } else { PLAY_SVG }).on_click(
+                    .child(btn("pip-play", if playing { Icon::Pause } else { Icon::Play }).on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.controller
                                 .read(cx)
@@ -670,7 +669,7 @@ impl Render for PipWindow {
                                 .execute_script(tab_id, PIP_PLAY_PAUSE_JS);
                         }),
                     ))
-                    .child(btn("pip-fwd10", ROTATE_CW_SVG).on_click(cx.listener(
+                    .child(btn("pip-fwd10", Icon::RotateCw).on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
                             this.controller
                                 .read(cx)
@@ -679,18 +678,18 @@ impl Render for PipWindow {
                         },
                     )))
                     .child(
-                        btn("pip-mute", if muted { VOLUME_OFF_SVG } else { VOLUME_ON_SVG })
+                        btn("pip-mute", if muted { Icon::VolumeOff } else { Icon::VolumeOn })
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.controller
                                     .update(cx, |c, cx| c.toggle_mute_tab(tab_id, cx));
                             })),
                     )
-                    .child(btn("pip-back", CTRL_FULL_SCREEN_SVG).on_click(cx.listener(
+                    .child(btn("pip-back", Icon::FullScreen).on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| {
                             this.controller.update(cx, |c, cx| c.pip_back_to_tab(cx));
                         },
                     )))
-                    .child(btn("pip-close", CTRL_CLOSE_WINDOW_SVG).on_click(cx.listener(
+                    .child(btn("pip-close", Icon::CloseWindow).on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
                             this.controller.update(cx, |c, cx| {
                                 if c.is_pip_tab(tab_id) {

@@ -4,7 +4,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use arona_core::CommandKind;
-use arona_core::commands::{CommandItem, query_command_bar};
+use arona_core::commands::{CommandItem, PaletteIndex, PaletteTarget, query_palette};
+use arona_core::{DownloadStatus, FolderId, SidebarNode};
 use arona_core::search_suggest::{fetch_suggestions, suggest_url};
 use arona_motion::poured_spring_curve;
 use gpui::{
@@ -14,7 +15,7 @@ use gpui::{
     Window, div, img, prelude::*, px,
 };
 
-use crate::state::BrowserController;
+use crate::state::{BrowserController, SettingsSection};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme_util::{hex_rgba, orbit_floating_glass, subtle_white};
 
@@ -33,11 +34,24 @@ pub(crate) fn decode_backdrop_bmp(bmp: Vec<u8>, svg: &SvgRenderer) -> Option<Arc
         .ok()
 }
 
+fn folder_collapsed(nodes: &[SidebarNode], fid: FolderId) -> Option<bool> {
+    nodes.iter().find_map(|n| match n {
+        SidebarNode::Folder { id, collapsed, .. } if *id == fid => Some(*collapsed),
+        SidebarNode::Folder { children, .. } => folder_collapsed(children, fid),
+        _ => None,
+    })
+}
+
 /// Floating fuzzy Command Bar window rendered in its own `WindowKind::PopUp` HWND.
 pub struct CommandBarWindow {
     controller: Entity<BrowserController>,
     input: Entity<TextField>,
     results: Vec<CommandItem>,
+    /// Index entry behind each row of `results` (`None`: direct URL/search or suggestion).
+    targets: Vec<Option<u32>>,
+    /// Built once per open (data rarely changes while the bar is up); queried per keystroke.
+    index: PaletteIndex,
+    hits: Vec<(i32, u32)>,
     selected: usize,
     scroll_handle: ScrollHandle,
     mode: CommandBarMode,
@@ -89,11 +103,12 @@ impl CommandBarWindow {
         let focus_handle = input.read(cx).focus_handle(cx);
         window.focus(&focus_handle, cx);
 
-        let initial_results = query_command_bar(&controller.read(cx).data, &initial_text);
+        let labels: Vec<&str> = SettingsSection::ALL.iter().map(|s| s.label()).collect();
+        let index = PaletteIndex::build(&controller.read(cx).data, &labels);
 
         let sub_input = cx.subscribe_in(&input, window, |this, _, ev, window, cx| match ev {
             TextFieldEvent::Changed(q) => {
-                this.results = query_command_bar(&this.controller.read(cx).data, q);
+                this.refresh(q, cx);
                 this.selected = 0;
                 this.scroll_handle.scroll_to_item(0);
                 this.request_suggestions(q.clone(), cx);
@@ -199,10 +214,13 @@ impl CommandBarWindow {
             .detach();
         }
 
-        Self {
+        let mut this = Self {
             controller,
             input,
-            results: initial_results,
+            results: Vec::new(),
+            targets: Vec::new(),
+            index,
+            hits: Vec::new(),
             selected: 0,
             scroll_handle: ScrollHandle::new(),
             mode,
@@ -213,7 +231,61 @@ impl CommandBarWindow {
             closing: false,
             suggest_seq: 0,
             _subscriptions: vec![sub_input, sub_active],
+        };
+        this.refresh(&initial_text, cx);
+        this
+    }
+
+    fn refresh(&mut self, query: &str, cx: &mut Context<Self>) {
+        let data = &self.controller.read(cx).data;
+        let direct = query_palette(data, &self.index, query, &mut self.hits);
+        self.results.clear();
+        self.targets.clear();
+        if let Some(d) = direct {
+            self.results.push(d);
+            self.targets.push(None);
         }
+        for &hit in &self.hits {
+            self.results.push(self.index.command_item(data, hit));
+            self.targets.push(Some(hit.1));
+        }
+    }
+
+    /// Targets `CommandKind` can't express. Returns `None` to fall back to the row's `CommandKind`,
+    /// otherwise whether to refocus the main window afterwards.
+    fn run_target(&mut self, target: PaletteTarget, cx: &mut Context<Self>) -> Option<bool> {
+        self.controller.update(cx, |c, cx| match target {
+            PaletteTarget::Folder(sid, fid) => {
+                c.switch_space(sid, cx);
+                let collapsed = c.data.spaces.iter().find(|s| s.id == sid).and_then(|s| folder_collapsed(&s.pinned, fid));
+                if collapsed == Some(true) {
+                    c.data.toggle_folder(sid, fid);
+                    c.save_now();
+                }
+                Some(true)
+            }
+            PaletteTarget::Profile(pid) if !c.data.spaces.iter().any(|s| s.profile_id == pid) => {
+                c.open_settings_page(Some(SettingsSection::Profiles), cx);
+                Some(true)
+            }
+            PaletteTarget::Download(id) => {
+                let done = c.data.downloads.iter().find(|d| d.id == id && d.status == DownloadStatus::Completed);
+                match done.map(|d| d.save_path.clone()).filter(|p| !p.is_empty()) {
+                    Some(path) => c.open_download_file(&path, cx),
+                    None => c.open_downloads_page(cx),
+                }
+                Some(true)
+            }
+            PaletteTarget::Extension(rt) => {
+                c.open_extension_popup(rt, cx);
+                Some(false)
+            }
+            PaletteTarget::Settings(i) => {
+                c.open_settings_page(SettingsSection::ALL.get(i).copied(), cx);
+                Some(true)
+            }
+            _ => None,
+        })
     }
 
     /// Opt-in search suggestions: 150 ms debounce, fetched on a worker thread, stale replies dropped.
@@ -292,6 +364,15 @@ impl CommandBarWindow {
         cx: &mut Context<Self>,
     ) {
         if let Some(item) = self.results.get(self.selected).cloned() {
+            let target = self.targets.get(self.selected).copied().flatten();
+            if !split
+                && !peek
+                && let Some(i) = target
+                && let Some(refocus) = self.run_target(self.index.entries[i as usize].target.clone(), cx)
+            {
+                self.close(refocus, window, cx);
+                return;
+            }
             self.dispatch_kind(item.kind, split, peek, window, cx);
         } else {
             self.close(true, window, cx);
@@ -522,7 +603,7 @@ impl Render for CommandBarWindow {
                                 .border_color(hex_rgba(theme.border, 0.5))
                                 .text_xs()
                                 .text_color(hex_rgba(theme.text_muted, 0.85))
-                                .child("↵ Open  ·  ⇧↵ Split  ·  ⌥↵ Peek")
+                                .child("Enter Open  ·  Shift+Enter Split  ·  Alt+Enter Peek")
                                 .child("Esc"),
                         )
                         .with_animation(

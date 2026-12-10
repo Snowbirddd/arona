@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use crate::browser_window::BrowserWindow;
-use crate::theme_util::{hex_rgba, subtle_white, text_tooltip, to_gpui_rgba};
+use crate::theme_util::{Icon, ctrl_svg, hex_rgba, subtle_white, text_tooltip, to_gpui_rgba};
 
 const MAX_FAVORITE_TILES: usize = 8;
 const MAX_RECENT_HISTORY: usize = 5;
@@ -148,14 +148,7 @@ pub fn render_new_tab_page(
         .border_1()
         .border_color(subtle_white(0.10))
         .bg(hex_rgba(theme.surface_bg, 0.85))
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_sm()
-                .text_color(accent_gpui)
-                .opacity(0.85)
-                .child("⌕"),
-        )
+        .child(ctrl_svg(Icon::Search, 16., accent_gpui).opacity(0.85))
         .child(div().flex_1().min_w_0().child(win.new_tab_input.clone()));
 
     // 3. Favorites quick-launch row (up to 8 borderless softly-filled rounded tiles).

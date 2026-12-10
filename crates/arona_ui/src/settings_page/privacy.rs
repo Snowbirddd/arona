@@ -117,8 +117,11 @@ pub(super) fn render_history_privacy_section(
                             ),
                     )
                     .child(
-                        icon_btn(SharedString::from(format!("hp-hist-del-{i}")), "×", hover_bg)
-                            .text_color(hex_rgba(theme.text_muted, 0.9))
+                        icon_btn(
+                            SharedString::from(format!("hp-hist-del-{i}")),
+                            ctrl_svg(Icon::Close, 12., hex_rgba(theme.text_muted, 0.9)),
+                            hover_bg,
+                        )
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 this.controller.update(cx, |c, cx| {
@@ -163,12 +166,12 @@ pub(super) fn render_history_privacy_section(
                                     theme,
                                 ))
                                 .child(card_note(
-                                    "Click a page to open it again. Click × to remove just that page.",
+                                    "Click a page to open it again. Click X to remove just that page.",
                                     theme,
                                 )),
                         )
                         .child(
-                            pill_btn("hp-go-import", "Import from another browser →", false, theme)
+                            pill_btn("hp-go-import", "Import from another browser", false, theme)
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.controller.update(cx, |c, cx| {
                                         c.open_settings_page(Some(SettingsSection::Import), cx);
@@ -198,7 +201,7 @@ pub(super) fn render_history_privacy_section(
                             )),
                     )
                     .child(
-                        pill_btn("hp-go-adblock", "Open Ad Blocker →", true, theme).on_click(
+                        pill_btn("hp-go-adblock", "Open Ad Blocker", true, theme).on_click(
                             cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.controller.update(cx, |c, cx| {
                                     c.open_settings_page(Some(SettingsSection::Adblock), cx);
@@ -303,7 +306,7 @@ pub(super) fn render_filter_lists_card(
         .clone();
     let url_add = url_tf.clone();
     let subs = win.controller.read(cx).data.filter_subscriptions.clone();
-    let hover_bg = subtle_white(0.08);
+    let (hover_bg, fg) = (subtle_white(0.08), hex_rgba(theme.text_primary, 0.85));
 
     let rows: Vec<_> = subs
         .into_iter()
@@ -365,7 +368,7 @@ pub(super) fn render_filter_lists_card(
                     })),
                 )
                 .child(
-                    icon_btn(SharedString::from(format!("fl-refresh-{i}")), "↻", hover_bg).on_click(
+                    icon_btn(SharedString::from(format!("fl-refresh-{i}")), ctrl_svg(Icon::Reload, 12., fg), hover_bg).on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.controller.update(cx, |c, cx| {
                                 c.refresh_filter_lists(Some(u_refresh.clone()), true, cx);
@@ -374,7 +377,7 @@ pub(super) fn render_filter_lists_card(
                     ),
                 )
                 .child(
-                    icon_btn(SharedString::from(format!("fl-del-{i}")), "×", hover_bg).on_click(
+                    icon_btn(SharedString::from(format!("fl-del-{i}")), ctrl_svg(Icon::Close, 12., fg), hover_bg).on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.controller.update(cx, |c, cx| {
                                 if let Some(s) = c.data.filter_subscriptions.iter().find(|s| s.url == u_del) {

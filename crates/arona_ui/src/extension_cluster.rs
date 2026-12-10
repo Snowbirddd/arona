@@ -14,7 +14,7 @@ use gpui::{
 
 use crate::state::{BrowserController, SettingsSection};
 use crate::theme_util::{
-    CTRL_EXTENSIONS_SVG, CTRL_MORE_SVG, ctrl_svg, hex_rgba, subtle_white, text_tooltip,
+    Icon, ctrl_svg, hex_rgba, subtle_white, text_tooltip,
 };
 
 const BUBBLE_SIZE: f32 = 38.0;
@@ -185,7 +185,7 @@ impl Render for ExtensionClusterWindow {
 
         let mut bubbles: Vec<AnyElement> = Vec::with_capacity(self.entries.len() + 1);
 
-        // Bubble 0: left-middle `•••` anchor -> Settings → Extensions
+        // Bubble 0: left-middle `•••` anchor -> Settings > Extensions
         let anchor_bubble = div()
             .id("ext-cluster-manage")
             .absolute()
@@ -218,7 +218,7 @@ impl Render for ExtensionClusterWindow {
                 this.close(true, window, cx);
             }))
             .child(ctrl_svg(
-                CTRL_MORE_SVG,
+                Icon::More,
                 15.0,
                 hex_rgba(theme.text_primary, 0.92),
             ))
@@ -261,7 +261,7 @@ impl Render for ExtensionClusterWindow {
                     .object_fit(ObjectFit::Contain)
                     .into_any_element(),
                 None => ctrl_svg(
-                    CTRL_EXTENSIONS_SVG,
+                    Icon::Extensions,
                     15.0,
                     hex_rgba(theme.text_primary, 0.94),
                 )

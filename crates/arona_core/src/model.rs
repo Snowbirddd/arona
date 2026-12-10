@@ -907,8 +907,8 @@ impl SplitLayout {
             if idx < self.ratios.len() {
                 self.ratios.remove(idx);
             }
-            if self.focused_pane >= self.panes.len() && !self.panes.is_empty() {
-                self.focused_pane = self.panes.len() - 1;
+            if self.focused_pane > idx || self.focused_pane >= self.panes.len() {
+                self.focused_pane = self.focused_pane.saturating_sub(1);
             }
             self.normalize_ratios();
         }
@@ -929,7 +929,10 @@ impl SplitLayout {
 
     /// Adjusts divider `divider_idx` (between pane `divider_idx` and `divider_idx + 1`).
     pub fn adjust_divider(&mut self, divider_idx: usize, delta_ratio: f32) {
-        if divider_idx + 1 >= self.ratios.len() {
+        if self.ratios.len() != self.panes.len() || self.ratios.iter().any(|r| !r.is_finite()) {
+            self.normalize_ratios(); // repairs corrupt ratios loaded from disk
+        }
+        if divider_idx + 1 >= self.ratios.len() || !delta_ratio.is_finite() {
             return;
         }
         let combined = self.ratios[divider_idx] + self.ratios[divider_idx + 1];
@@ -955,6 +958,18 @@ pub struct Space {
 }
 
 impl Space {
+    /// Drops `tab_id` from this Space's split; below 2 panes the split closes onto the survivor.
+    fn drop_split_pane(&mut self, tab_id: TabId) {
+        let Some(split) = &mut self.split else { return };
+        split.remove_pane(tab_id);
+        if split.panes.len() < 2 {
+            self.active_tab = split.panes.first().copied().or(self.active_tab);
+            self.split = None;
+        } else if self.active_tab == Some(tab_id) {
+            self.active_tab = split.panes.get(split.focused_pane).copied();
+        }
+    }
+
     pub fn flatten_pinned(&self) -> Vec<FlatPinnedItem> {
         let mut out = Vec::new();
         for node in &self.pinned {
@@ -1265,24 +1280,10 @@ impl TopBarItem {
             Self::Settings => "Settings",
         }
     }
-
-    pub const fn glyph(self) -> &'static str {
-        match self {
-            Self::Navigation => "←→↻",
-            Self::CopyUrl => "⎘",
-            Self::Shield => "🛡",
-            Self::Boosts => "✦",
-            Self::Favorite => "☆",
-            Self::SplitView => "◫",
-            Self::FindInPage => "⌕",
-            Self::DevTools => "{ }",
-            Self::ReaderMode => "📖",
-            Self::Screenshot => "📷",
-            Self::Extensions => "🧩",
-            Self::Settings => "⚙",
-        }
-    }
 }
+
+/// Default `Folder::icon`; the sidebar draws its own folder icon for it.
+pub const DEFAULT_FOLDER_ICON: &str = "📁";
 
 /// Root persisted workspace state for `arc-gpui`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1314,6 +1315,9 @@ pub struct BrowserData {
     pub sidebar_collapsed: bool,
     #[serde(default)]
     pub hide_top_bar: bool,
+    /// No border around the web page.
+    #[serde(default)]
+    pub hide_frame: bool,
     #[serde(default)]
     pub hide_folder_counts: bool,
     #[serde(default)]
@@ -1386,6 +1390,12 @@ pub struct BrowserData {
     /// Normalized hostnames excluded from the sidebar Mini Media Player controls.
     #[serde(default)]
     pub media_controls_excluded_hosts: Vec<String>,
+    /// Normalized hostnames whose tabs are never hibernated.
+    #[serde(default)]
+    pub hibernation_excluded_hosts: Vec<String>,
+    /// Per-host page zoom (normalized host -> factor in `ZOOM_MIN..=ZOOM_MAX`; 1.0 is never stored).
+    #[serde(default)]
+    pub site_zoom: HashMap<String, f64>,
 }
 
 /// Bundled Arona desktop icon presets: `(id, display_label)`.
@@ -1506,6 +1516,7 @@ impl BrowserData {
             sidebar_width: default_sidebar_width(),
             sidebar_collapsed: false,
             hide_top_bar: false,
+            hide_frame: false,
             hide_folder_counts: false,
             favorites_per_row: None,
             favorite_icon_size: None,
@@ -1533,6 +1544,8 @@ impl BrowserData {
             custom_theme: None,
             theme_names: HashMap::new(),
             media_controls_excluded_hosts: Vec::new(),
+            hibernation_excluded_hosts: Vec::new(),
+            site_zoom: HashMap::new(),
         }
     }
 
@@ -1582,71 +1595,88 @@ impl BrowserData {
         Some(normalized.to_owned())
     }
 
-    /// Adds a host or URL to the Mini Media Player exclusion list, returning the normalized
-    /// host if it was newly inserted.
-    pub fn add_media_controls_excluded_host(&mut self, raw: &str) -> Option<String> {
+    /// Adds a host or URL to a host-exclusion list, returning the normalized host if newly inserted.
+    pub fn add_excluded_host(list: &mut Vec<String>, raw: &str) -> Option<String> {
         let normalized = Self::normalize_excluded_host(raw)?;
-        if self
-            .media_controls_excluded_hosts
-            .iter()
-            .any(|existing| existing == &normalized)
-        {
+        if list.contains(&normalized) {
             return None;
         }
-        self.media_controls_excluded_hosts.push(normalized.clone());
+        list.push(normalized.clone());
         Some(normalized)
     }
 
-    /// Removes a host from the Mini Media Player exclusion list, returning `true` if removed.
-    pub fn remove_media_controls_excluded_host(&mut self, host: &str) -> bool {
+    /// Removes a host (raw or normalized) from a host-exclusion list, returning `true` if removed.
+    pub fn remove_excluded_host(list: &mut Vec<String>, host: &str) -> bool {
         let target = Self::normalize_excluded_host(host);
-        let before = self.media_controls_excluded_hosts.len();
-        self.media_controls_excluded_hosts.retain(|entry| {
-            if entry == host {
-                return false;
-            }
-            if let Some(ref norm) = target {
-                if entry == norm
-                    || Self::normalize_excluded_host(entry).as_deref() == Some(norm.as_str())
-                {
-                    return false;
-                }
-            }
-            true
-        });
-        self.media_controls_excluded_hosts.len() != before
+        let before = list.len();
+        list.retain(|entry| entry != host && (target.is_none() || Self::normalize_excluded_host(entry) != target));
+        list.len() != before
     }
 
-    /// Returns `true` if `url`'s host matches an excluded host or any dot-bounded subdomain of one.
-    pub fn is_media_controls_excluded(&self, url: &str) -> bool {
-        if self.media_controls_excluded_hosts.is_empty() {
-            return false;
-        }
-        let Some(raw_host) = crate::url_util::extract_host(url) else {
+    /// The one host-exclusion matcher: `url`'s host equals an entry or is a dot-bounded subdomain of one.
+    pub fn host_excluded(list: &[String], url: &str) -> bool {
+        let Some(host) = Self::host_key(url) else {
             return false;
         };
-        let lower = raw_host.to_ascii_lowercase();
-        let host = lower
-            .strip_prefix("www.")
-            .unwrap_or(&lower)
-            .trim_end_matches('.');
-        if host.is_empty() {
-            return false;
-        }
-        self.media_controls_excluded_hosts.iter().any(|raw_entry| {
-            let entry_lower = raw_entry.trim().to_ascii_lowercase();
-            let entry = entry_lower
-                .strip_prefix("www.")
-                .unwrap_or(&entry_lower)
-                .trim_end_matches('.');
-            if entry.is_empty() {
-                return false;
-            }
-            host == entry
-                || (host.len() > entry.len()
-                    && host.ends_with(entry)
-                    && host.as_bytes()[host.len() - entry.len() - 1] == b'.')
+        list.iter().filter_map(|e| Self::normalize_excluded_host(e)).any(|entry| {
+            host == entry || host.strip_suffix(&entry).is_some_and(|rest| rest.ends_with('.'))
         })
+    }
+
+    /// Normalized host of a web URL (`None` for internal pages and host-less URLs).
+    fn host_key(url: &str) -> Option<String> {
+        if crate::url_util::is_internal_page_url(url) {
+            return None;
+        }
+        crate::url_util::extract_host(url).and_then(|h| Self::normalize_excluded_host(&h))
+    }
+
+    /// Clamps a zoom factor to 25%..=300% in 1% steps (non-finite -> 100%).
+    pub fn clamp_zoom(zoom: f64) -> f64 {
+        if zoom.is_finite() { (zoom.clamp(0.25, 3.0) * 100.0).round() / 100.0 } else { 1.0 }
+    }
+
+    /// Saved zoom for exactly `url`'s host (never a parent or sibling domain); 1.0 if none.
+    pub fn site_zoom(&self, url: &str) -> f64 {
+        Self::host_key(url).and_then(|h| self.site_zoom.get(&h).copied()).map_or(1.0, Self::clamp_zoom)
+    }
+
+    /// Clamps and saves `zoom` for `url`'s host (not in incognito), returning the level to apply.
+    pub fn set_site_zoom(&mut self, url: &str, zoom: f64) -> f64 {
+        let zoom = Self::clamp_zoom(zoom);
+        if let Some(host) = Self::host_key(url).filter(|_| !self.active_profile().incognito) {
+            if zoom == 1.0 {
+                self.site_zoom.remove(&host);
+            } else {
+                self.site_zoom.insert(host, zoom);
+            }
+        }
+        zoom
+    }
+
+    pub fn add_media_controls_excluded_host(&mut self, raw: &str) -> Option<String> {
+        Self::add_excluded_host(&mut self.media_controls_excluded_hosts, raw)
+    }
+
+    pub fn remove_media_controls_excluded_host(&mut self, host: &str) -> bool {
+        Self::remove_excluded_host(&mut self.media_controls_excluded_hosts, host)
+    }
+
+    pub fn is_media_controls_excluded(&self, url: &str) -> bool {
+        Self::host_excluded(&self.media_controls_excluded_hosts, url)
+    }
+
+    /// "Never Hibernate This Site" list (same matcher as the media-controls list).
+    pub fn add_hibernation_excluded_host(&mut self, raw: &str) -> Option<String> {
+        Self::add_excluded_host(&mut self.hibernation_excluded_hosts, raw)
+    }
+
+    pub fn remove_hibernation_excluded_host(&mut self, host: &str) -> bool {
+        Self::remove_excluded_host(&mut self.hibernation_excluded_hosts, host)
+    }
+
+    pub fn is_hibernation_excluded(&self, url: &str) -> bool {
+        Self::host_excluded(&self.hibernation_excluded_hosts, url)
     }
 
     /// Returns the normalized selected app icon preset ID (`"default"` fallback).
@@ -1926,29 +1956,10 @@ impl BrowserData {
             return CloseTabOutcome::NotFound;
         }
 
-        // Remove from any split view first.
-        for space in &mut self.spaces {
-            if let Some(split) = &mut space.split
-                && split.contains(tab_id)
-            {
-                if !split.remove_pane(tab_id) {
-                    let remaining = split.panes.first().copied();
-                    space.split = None;
-                    if let Some(rem) = remaining {
-                        space.active_tab = Some(rem);
-                    }
-                }
-            }
-        }
-
         if self.is_persistent(tab_id) {
             // Clear any Space showing this persistent tab to the New Tab Page without
             // swapping to another open tab or deleting the Pinned/Favorite item.
-            for space in &mut self.spaces {
-                if space.active_tab == Some(tab_id) {
-                    space.active_tab = None;
-                }
-            }
+            self.scrub_tab_refs(&[tab_id], false);
             if let Some(tab) = self.tabs.get_mut(&tab_id) {
                 tab.is_loading = false;
                 tab.is_playing_audio = false;
@@ -1960,16 +1971,17 @@ impl BrowserData {
 
         // Remove from Space Today list & archive it.
         let mut owning_space = self.active_space_id;
-        let mut next_active = None;
         for space in &mut self.spaces {
             if let Some(pos) = space.today.iter().position(|&id| id == tab_id) {
                 owning_space = space.id;
                 space.today.remove(pos);
-                if space.active_tab == Some(tab_id) && switch_today_fallback {
-                    next_active = space
-                        .today
-                        .get(pos.min(space.today.len().saturating_sub(1)))
-                        .copied();
+                // Prefer the neighbouring Today tab; `scrub_tab_refs` handles splits and the rest.
+                if space.active_tab == Some(tab_id)
+                    && switch_today_fallback
+                    && !space.split.as_ref().is_some_and(|s| s.contains(tab_id))
+                    && let Some(&next) = space.today.get(pos.min(space.today.len().saturating_sub(1)))
+                {
+                    space.active_tab = Some(next);
                 }
                 break;
             }
@@ -1990,17 +2002,22 @@ impl BrowserData {
             }
         }
 
-        let fallback = if switch_today_fallback {
-            next_active.or_else(|| self.pick_fallback_tab(owning_space, None))
-        } else {
-            None
-        };
-        if let Some(space) = self.spaces.iter_mut().find(|s| s.id == owning_space)
-            && space.active_tab == Some(tab_id)
-        {
-            space.active_tab = fallback;
-        }
+        self.scrub_tab_refs(&[tab_id], switch_today_fallback);
         CloseTabOutcome::ArchivedToday(tab_id)
+    }
+
+    /// Removes every reference to `gone` tabs from all Spaces' splits and active slots,
+    /// falling back to another tab of that Space (or the New Tab Page if `fallback` is false).
+    fn scrub_tab_refs(&mut self, gone: &[TabId], fallback: bool) {
+        for i in 0..self.spaces.len() {
+            for &tid in gone {
+                self.spaces[i].drop_split_pane(tid);
+            }
+            if self.spaces[i].active_tab.is_some_and(|t| gone.contains(&t)) {
+                let sid = self.spaces[i].id;
+                self.spaces[i].active_tab = fallback.then(|| self.pick_fallback_tab(sid, None)).flatten();
+            }
+        }
     }
 
     fn pick_fallback_tab(&self, space_id: SpaceId, exclude: Option<TabId>) -> Option<TabId> {
@@ -2384,20 +2401,6 @@ impl BrowserData {
             return Vec::new();
         };
         let to_clear = std::mem::take(&mut space.today);
-        if let Some(active) = space.active_tab
-            && to_clear.contains(&active)
-        {
-            space.active_tab = None;
-        }
-        if let Some(split) = &mut space.split {
-            for id in &to_clear {
-                split.remove_pane(*id);
-            }
-            if split.panes.len() < 2 {
-                space.split = None;
-            }
-        }
-
         let now = Utc::now();
         for &tab_id in &to_clear {
             if let Some(tab) = self.tabs.remove(&tab_id) {
@@ -2411,6 +2414,7 @@ impl BrowserData {
                 });
             }
         }
+        self.scrub_tab_refs(&to_clear, true);
         if let Some(fallback) = self.pick_fallback_tab(space_id, None)
             && let Some(space) = self.spaces.iter_mut().find(|s| s.id == space_id)
             && space.active_tab.is_none()
@@ -2467,6 +2471,7 @@ impl BrowserData {
                 removed.push(tab_id);
             }
         }
+        self.scrub_tab_refs(&removed, true);
         removed
     }
 
@@ -2486,17 +2491,32 @@ impl BrowserData {
             return Vec::new();
         }
         let cutoff = now - Duration::minutes(idle_mins);
-        let visible: HashSet<TabId> = self.visible_tab_ids().into_iter().collect();
+        let may = self.hibernatable();
         self.tabs
             .values()
-            .filter(|t| {
-                !visible.contains(&t.id)
-                    && !t.is_playing_audio
-                    && t.last_active_at < cutoff
-                    && !crate::url_util::is_internal_page_url(&t.url)
-            })
+            .filter(|t| t.last_active_at < cutoff && may(t))
             .map(|t| t.id)
             .collect()
+    }
+
+    /// Manual "Hibernate Tab" check: the same guard the idle/LRU sweeps use.
+    pub fn can_hibernate(&self, id: TabId) -> bool {
+        self.tabs.get(&id).is_some_and(self.hibernatable())
+    }
+
+    /// The one hibernation guard: never visible/split/active, audio, internal, excluded-host or
+    /// unknown (Peek) tabs. ponytail: any in-progress download blocks all hibernation because
+    /// downloads carry no tab id; track the source tab to narrow it.
+    fn hibernatable(&self) -> impl Fn(&Tab) -> bool + '_ {
+        let busy = self.downloads.iter().any(|d| d.status == DownloadStatus::InProgress);
+        let shown: HashSet<TabId> = self.visible_tab_ids().into_iter().chain(self.active_tab_id()).collect();
+        move |t| {
+            !busy
+                && !shown.contains(&t.id)
+                && !t.is_playing_audio
+                && !crate::url_util::is_internal_page_url(&t.url)
+                && !self.is_hibernation_excluded(&t.url)
+        }
     }
 
     /// Returns the least-recently-used non-visible, non-audio tabs to suspend so total live
@@ -2506,19 +2526,10 @@ impl BrowserData {
             return Vec::new();
         }
         let excess = live_tabs.len() - max_live;
-        let visible: HashSet<TabId> = self.visible_tab_ids().into_iter().collect();
+        let may = self.hibernatable();
         let mut candidates: Vec<(DateTime<Utc>, TabId)> = live_tabs
             .iter()
-            .filter_map(|&tid| {
-                let t = self.tabs.get(&tid)?;
-                if visible.contains(&tid)
-                    || t.is_playing_audio
-                    || crate::url_util::is_internal_page_url(&t.url)
-                {
-                    return None;
-                }
-                Some((t.last_active_at, tid))
-            })
+            .filter_map(|tid| self.tabs.get(tid).filter(|t| may(t)).map(|t| (t.last_active_at, *tid)))
             .collect();
         candidates.sort_by_key(|(ts, _)| *ts);
         candidates
@@ -2530,6 +2541,9 @@ impl BrowserData {
 
     /// Toggles Split View with `other_tab_id`, or creates a new blank/search pane if `None`.
     pub fn toggle_split_with_tab(&mut self, other_tab_id: Option<TabId>) -> Option<TabId> {
+        if other_tab_id.is_some_and(|id| !self.tabs.contains_key(&id)) {
+            return None;
+        }
         let active_id = self.active_tab_id();
         let space = self.active_space_mut()?;
 
@@ -2553,18 +2567,10 @@ impl BrowserData {
         };
 
         let space = self.active_space_mut()?;
-        if let Some(split) = &mut space.split {
-            if split.contains(second_id) {
-                if !split.remove_pane(second_id) {
-                    let rem = split.panes.first().copied();
-                    space.split = None;
-                    if let Some(r) = rem {
-                        space.active_tab = Some(r);
-                    }
-                }
-            } else {
-                split.add_pane(second_id);
-            }
+        if space.split.as_ref().is_some_and(|s| s.contains(second_id)) {
+            space.drop_split_pane(second_id);
+        } else if let Some(split) = &mut space.split {
+            split.add_pane(second_id);
         } else if let Some(first) = active_id.or(space.active_tab) {
             if first != second_id {
                 space.split = Some(SplitLayout::new(first, second_id));
@@ -2587,16 +2593,8 @@ impl BrowserData {
     }
 
     pub fn close_split_pane(&mut self, tab_id: TabId) {
-        if let Some(space) = self.active_space_mut()
-            && let Some(split) = &mut space.split
-        {
-            if !split.remove_pane(tab_id) {
-                let rem = split.panes.first().copied();
-                space.split = None;
-                if let Some(r) = rem {
-                    space.active_tab = Some(r);
-                }
-            }
+        if let Some(space) = self.active_space_mut() {
+            space.drop_split_pane(tab_id);
         }
     }
 
@@ -2697,47 +2695,7 @@ impl BrowserData {
             }
         }
 
-        if !removed_tabs.is_empty() {
-            let removed_set: HashSet<TabId> = removed_tabs.iter().copied().collect();
-            for s in 0..self.spaces.len() {
-                if let Some(mut split) = self.spaces[s].split.take() {
-                    let to_remove: Vec<TabId> = split
-                        .panes
-                        .iter()
-                        .copied()
-                        .filter(|tid| removed_set.contains(tid))
-                        .collect();
-                    for tid in to_remove {
-                        split.remove_pane(tid);
-                    }
-                    if split.panes.len() < 2 {
-                        let surviving = split
-                            .panes
-                            .first()
-                            .copied()
-                            .filter(|t| !removed_set.contains(t) && self.tabs.contains_key(t));
-                        let active_was_removed = self.spaces[s]
-                            .active_tab
-                            .is_some_and(|t| removed_set.contains(&t));
-                        if active_was_removed || self.spaces[s].active_tab.is_none() {
-                            if let Some(rem) = surviving {
-                                self.spaces[s].active_tab = Some(rem);
-                            }
-                        }
-                    } else {
-                        self.spaces[s].split = Some(split);
-                    }
-                }
-                if self.spaces[s]
-                    .active_tab
-                    .is_some_and(|t| removed_set.contains(&t))
-                {
-                    let sid = self.spaces[s].id;
-                    let fallback = self.pick_fallback_tab(sid, None);
-                    self.spaces[s].active_tab = fallback;
-                }
-            }
-        }
+        self.scrub_tab_refs(&removed_tabs, true);
 
         let active_space_changed = if self.active_space_id == space_id
             || !self.spaces.iter().any(|s| s.id == self.active_space_id)
@@ -3273,19 +3231,7 @@ impl BrowserData {
         if let Some(source) = self.spaces.iter_mut().find(|s| s.id == source_space_id) {
             was_pinned = remove_tab_from_nodes(&mut source.pinned, tab_id);
             source.today.retain(|&id| id != tab_id);
-            if let Some(split) = &mut source.split
-                && split.contains(tab_id)
-            {
-                if !split.remove_pane(tab_id) {
-                    let remaining = split.panes.first().copied();
-                    source.split = None;
-                    if source.active_tab == Some(tab_id) {
-                        source.active_tab = remaining;
-                    }
-                } else if source.active_tab == Some(tab_id) {
-                    source.active_tab = split.panes.get(split.focused_pane).copied();
-                }
-            }
+            source.drop_split_pane(tab_id);
             if source.active_tab == Some(tab_id) {
                 source.active_tab = None;
                 source_needs_fallback = true;
@@ -4762,5 +4708,230 @@ mod tests {
             data.delete_profile(last),
             DeleteProfileOutcome::CannotDeleteLastProfile
         );
+    }
+
+    fn assert_invariants(d: &BrowserData, ctx: &str) {
+        assert!(d.spaces.iter().any(|s| s.id == d.active_space_id), "{ctx}: active space gone");
+        assert!(d.favorites.iter().all(|f| d.tabs.contains_key(&f.tab_id)), "{ctx}: favorite dangling");
+        for s in &d.spaces {
+            let mut ids = s.today.clone();
+            s.collect_pinned_tab_ids(&mut ids);
+            assert!(ids.iter().all(|t| d.tabs.contains_key(t)), "{ctx}: today/pinned dangling");
+            assert!(s.active_tab.is_none_or(|t| d.tabs.contains_key(&t)), "{ctx}: active_tab dangling");
+            let Some(sp) = &s.split else { continue };
+            let n = sp.panes.len();
+            assert!((2..=4).contains(&n) && sp.ratios.len() == n && sp.focused_pane < n, "{ctx}: bad split {sp:?}");
+            assert!(sp.ratios.iter().all(|r| r.is_finite() && *r > 0.0), "{ctx}: bad ratio {sp:?}");
+            assert!((sp.ratios.iter().sum::<f32>() - 1.0).abs() < 1e-3, "{ctx}: ratios sum {sp:?}");
+            assert_eq!(sp.panes.iter().collect::<HashSet<_>>().len(), n, "{ctx}: duplicate pane");
+            assert!(sp.panes.iter().all(|t| d.tabs.contains_key(t)), "{ctx}: dangling pane");
+        }
+    }
+
+    /// Deterministic candidate list (never iterate `tabs`: HashMap order is per-process random).
+    fn known_tabs(d: &BrowserData) -> Vec<TabId> {
+        let mut out: Vec<TabId> = d.favorites.iter().map(|f| f.tab_id).collect();
+        for s in &d.spaces {
+            out.extend(&s.today);
+            s.collect_pinned_tab_ids(&mut out);
+            out.extend(s.split.iter().flat_map(|sp| sp.panes.iter().copied()));
+        }
+        out
+    }
+
+    fn assert_hibernation_safe(d: &BrowserData, now: DateTime<Utc>, ctx: &str) {
+        let visible: HashSet<TabId> = d.visible_tab_ids().into_iter().chain(d.active_tab_id()).collect();
+        let live = known_tabs(d);
+        let picked = d.idle_sleep_candidates(now, 1).into_iter().chain(d.lru_evict_candidates(&live, 0));
+        for tid in picked {
+            let t = &d.tabs[&tid];
+            assert!(!visible.contains(&tid), "{ctx}: hibernating visible/active/split tab");
+            assert!(!t.is_playing_audio && !d.is_hibernation_excluded(&t.url), "{ctx}: audio/excluded");
+            assert!(!d.downloads.iter().any(|x| x.status == DownloadStatus::InProgress), "{ctx}: downloading");
+        }
+    }
+
+    /// 200 fresh workspaces x 50 random ops = 10,000 ops over every split/tab/space/profile/peek path.
+    #[test]
+    fn randomized_split_layout_invariants_hold() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut rng = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for run in 0..200 {
+            let mut d = BrowserData::default_workspace();
+            d.add_hibernation_excluded_host("github.com");
+            for step in 0..50 {
+                let r = rng();
+                let ctx = format!("run {run} step {step} op {}", r % 19);
+                let tabs = known_tabs(&d);
+                let tab = if r % 23 == 0 || tabs.is_empty() {
+                    TabId::new()
+                } else {
+                    tabs[(r >> 8) as usize % tabs.len()]
+                };
+                let space = d.spaces[(r >> 16) as usize % d.spaces.len()].id;
+                let profile = d.profiles[(r >> 24) as usize % d.profiles.len()].id;
+                match r % 19 {
+                    0 => {
+                        d.open_tab(space, format!("https://h{}.example/", r % 7), String::new(), r & 64 != 0);
+                    }
+                    1 => {
+                        d.toggle_split_with_tab(None);
+                    }
+                    2 => {
+                        d.toggle_split_with_tab(Some(tab));
+                    }
+                    3 => {
+                        let delta = ((r >> 32) % 200) as f32 / 100.0 - 1.0;
+                        if let Some(sp) = d.active_space_mut().and_then(|s| s.split.as_mut()) {
+                            sp.adjust_divider((r >> 40) as usize % 4, delta);
+                        }
+                    }
+                    4 => d.swap_split_panes(),
+                    5 => {
+                        d.close_tab(tab);
+                    }
+                    6 => {
+                        d.close_tab_without_switching(tab);
+                    }
+                    7 => {
+                        d.delete_space(space);
+                    }
+                    8 => {
+                        d.delete_profile(profile);
+                    }
+                    9 => {
+                        // Mirrors the UI's `expand_peek_to_tab` for an in-window Peek.
+                        let mut t = Tab::new(d.active_profile().id, "https://peek.example/".into(), "Peek".into());
+                        let id = TabId::new();
+                        t.id = id;
+                        d.tabs.insert(id, t);
+                        if let Some(s) = d.active_space_mut() {
+                            s.today.insert(0, id);
+                        }
+                        if r & 64 != 0 {
+                            d.toggle_split_with_tab(Some(id));
+                        } else {
+                            d.activate_tab(id);
+                        }
+                    }
+                    10 => d.activate_tab(tab),
+                    11 => d.switch_space(space),
+                    12 => {
+                        d.clear_today_tabs(space);
+                    }
+                    13 => {
+                        d.sweep_auto_archive(Utc::now() + Duration::days(1000));
+                    }
+                    14 => d.close_split_pane(tab),
+                    15 => d.focus_split_pane((r >> 8) as usize % 4),
+                    16 => {
+                        d.move_tab_to_space(tab, space);
+                    }
+                    17 => {
+                        if let Some(t) = d.tabs.get_mut(&tab) {
+                            t.is_playing_audio = !t.is_playing_audio;
+                        }
+                    }
+                    _ => {
+                        if r & 64 != 0 {
+                            d.create_space("S".into(), "*".into(), profile, SpaceTheme::presets()[0].clone());
+                        } else {
+                            d.create_profile("P".into(), false);
+                        }
+                    }
+                }
+                assert_invariants(&d, &ctx);
+                assert_hibernation_safe(&d, Utc::now() + Duration::days(1), &ctx);
+            }
+        }
+    }
+
+    #[test]
+    fn split_pane_removal_keeps_focus_and_repairs_bad_ratios() {
+        let ids: Vec<TabId> = (0..4).map(|_| TabId::new()).collect();
+        let mut sp = SplitLayout::new(ids[0], ids[1]);
+        sp.add_pane(ids[2]);
+        sp.add_pane(ids[3]);
+        sp.focused_pane = 2;
+        sp.remove_pane(ids[0]);
+        assert_eq!(sp.panes[sp.focused_pane], ids[2], "focus must stay on the same tab");
+        sp.ratios = vec![f32::NAN, 0.5, 0.5, 0.1];
+        sp.adjust_divider(0, 0.1);
+        sp.adjust_divider(1, f32::INFINITY);
+        assert!(sp.ratios.iter().all(|r| r.is_finite()) && (sp.ratios.iter().sum::<f32>() - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn hibernation_never_picks_protected_tabs() {
+        let mut d = BrowserData::default_workspace();
+        let s = d.active_space_id;
+        let mk = |d: &mut BrowserData, url: &str| d.open_tab(s, url.into(), String::new(), false);
+        let plain = mk(&mut d, "https://plain.example/");
+        let audio = mk(&mut d, "https://audio.example/");
+        let excluded = mk(&mut d, "https://music.excluded.example/");
+        let split_a = mk(&mut d, "https://a.example/");
+        let split_b = mk(&mut d, "https://b.example/");
+        d.tabs.get_mut(&audio).unwrap().is_playing_audio = true;
+        d.add_hibernation_excluded_host("excluded.example");
+        d.active_space_mut().unwrap().split = Some(SplitLayout::new(split_a, split_b));
+        let peek = TabId::new(); // live CEF view never registered in `tabs`
+        let later = Utc::now() + Duration::days(1);
+        let idle = d.idle_sleep_candidates(later, 1);
+        let lru = d.lru_evict_candidates(&[plain, audio, excluded, split_a, split_b, peek], 0);
+        for picked in [&idle, &lru] {
+            assert!(picked.contains(&plain));
+            for id in [audio, excluded, split_a, split_b, peek] {
+                assert!(!picked.contains(&id));
+            }
+        }
+        d.downloads.push(DownloadEntry {
+            id: Uuid::new_v4(),
+            filename: "f".into(),
+            url: "https://dl.example/f".into(),
+            started_at: Utc::now(),
+            save_path: String::new(),
+            received_bytes: 1,
+            total_bytes: 2,
+            status: DownloadStatus::InProgress,
+            speed_bps: 0,
+            cef_download_id: None,
+            paused: false,
+        });
+        assert!(d.idle_sleep_candidates(later, 1).is_empty());
+        assert!(d.remove_hibernation_excluded_host("https://www.Excluded.example/x"));
+        assert!(!d.is_hibernation_excluded("https://music.excluded.example/"));
+    }
+
+    #[test]
+    fn site_zoom_is_clamped_normalized_and_per_host() {
+        let mut d = BrowserData::default_workspace();
+        assert_eq!(d.set_site_zoom("https://WWW.Example.com:8443/a", 1.234), 1.23);
+        assert_eq!(d.site_zoom("http://example.com/other"), 1.23);
+        assert_eq!(d.site_zoom("https://docs.example.com/"), 1.0, "no subdomain leak");
+        assert_eq!(d.site_zoom("https://notexample.com/"), 1.0, "no suffix leak");
+        assert_eq!(d.set_site_zoom("https://big.example/", 9.0), 3.0);
+        assert_eq!(d.set_site_zoom("https://small.example/", 0.01), 0.25);
+        assert_eq!(d.set_site_zoom("https://nan.example/", f64::NAN), 1.0);
+        assert_eq!(d.set_site_zoom("about:blank", 2.0), 2.0);
+        assert_eq!(d.set_site_zoom("arona://settings", 2.0), 2.0);
+        assert_eq!(d.site_zoom.len(), 3, "internal/NaN levels are not stored");
+        d.set_site_zoom("https://example.com/", 1.0);
+        assert!(!d.site_zoom.contains_key("example.com"), "100% removes the entry");
+        d.site_zoom.insert("bad.example".into(), 50.0);
+        assert_eq!(d.site_zoom("https://bad.example/"), 3.0, "persisted junk is clamped on read");
+
+        let mut json = serde_json::to_value(&d).unwrap();
+        let obj = json.as_object_mut().unwrap();
+        obj.remove("site_zoom");
+        obj.remove("hibernation_excluded_hosts");
+        let old: BrowserData = serde_json::from_value(json).unwrap();
+        assert!(old.site_zoom.is_empty() && old.hibernation_excluded_hosts.is_empty());
+        let back: BrowserData = serde_json::from_value(serde_json::to_value(&d).unwrap()).unwrap();
+        assert_eq!(back.site_zoom("https://big.example/"), 3.0);
     }
 }

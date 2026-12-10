@@ -284,9 +284,11 @@ impl Render for TabSwitcherWindow {
                                         .bg(hex_rgba(0x1C1E26, 0.95))
                                         .border_1()
                                         .border_color(subtle_white(0.08))
-                                        .text_xs()
-                                        .text_color(hex_rgba(0xF5F6FA, 0.95))
-                                        .child("🔊"),
+                                        .child(crate::theme_util::ctrl_svg(
+                                            crate::theme_util::Icon::VolumeOn,
+                                            12.,
+                                            hex_rgba(0xF5F6FA, 0.95),
+                                        )),
                                 )
                             })
                             .when(item.is_active, |d| {
@@ -452,7 +454,7 @@ impl Render for TabSwitcherWindow {
                             .border_color(subtle_white(0.08))
                             .text_xs()
                             .text_color(hex_rgba(0x8A8F9E, 0.90))
-                            .child("Tab / ↑↓ Cycle  ·  Enter Switch  ·  Esc Cancel"),
+                            .child("Tab / Arrows Cycle  ·  Enter Switch  ·  Esc Cancel"),
                     )
                     .with_animation(
                         "tab-switcher-enter",

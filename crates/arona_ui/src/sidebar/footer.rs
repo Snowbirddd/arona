@@ -1,0 +1,515 @@
+//! Bottom of the sidebar: downloads flyout, Space switcher, profile button and tool buttons.
+
+use super::*;
+
+/// One row of the downloads flyout: name, Open / Show in Folder, status line, progress bar.
+fn download_row(
+    s: &Sb,
+    entry: &arona_core::DownloadEntry,
+    cx: &Context<BrowserWindow>,
+) -> AnyElement {
+    let (theme, accent) = (&s.theme, s.pal.accent);
+    let dl_id = entry.id;
+    let filename = if entry.filename.trim().is_empty() {
+        "Download"
+    } else {
+        entry.filename.as_str()
+    };
+    let save_path_open = entry.save_path.clone();
+    let save_path = entry.save_path.clone();
+    let has_path = !entry.save_path.trim().is_empty();
+    let is_active = entry.status == DownloadStatus::InProgress;
+    let pct = (entry.total_bytes > 0)
+        .then(|| (entry.received_bytes as f32 / entry.total_bytes as f32).clamp(0.0, 1.0));
+    let meta_text = match entry.status {
+        DownloadStatus::InProgress => {
+            let size_part = match pct {
+                Some(p) => format!(
+                    "{} / {} · {}%",
+                    format_dl_bytes(entry.received_bytes),
+                    format_dl_bytes(entry.total_bytes),
+                    (p * 100.0).round() as u32
+                ),
+                None => format_dl_bytes(entry.received_bytes),
+            };
+            if entry.speed_bps > 0 {
+                format!("{size_part} · {}/s", format_dl_bytes(entry.speed_bps))
+            } else {
+                size_part
+            }
+        }
+        DownloadStatus::Completed => match entry.total_bytes.max(entry.received_bytes) {
+            0 => "Completed".to_owned(),
+            sz => format!("Completed · {}", format_dl_bytes(sz)),
+        },
+        DownloadStatus::Canceled => "Canceled".to_owned(),
+        DownloadStatus::Interrupted => "Interrupted".to_owned(),
+    };
+    let meta_color = match entry.status {
+        DownloadStatus::InProgress => accent,
+        DownloadStatus::Completed => hex_rgba(theme.text_muted, 0.88),
+        DownloadStatus::Canceled | DownloadStatus::Interrupted => hex_rgba(0xf87171, 0.92),
+    };
+
+    div()
+        .id(SharedString::from(format!("sb-dl-row-{dl_id}")))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(px(3.))
+        .h(px(42.))
+        .px(px(6.))
+        .rounded(px(7.))
+        .hover(|s| s.bg(subtle_white(0.06)))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_1()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(hex_rgba(theme.text_primary, 0.95))
+                        .truncate()
+                        .child(SharedString::from(filename.to_owned())),
+                )
+                .when(entry.status == DownloadStatus::Completed && has_path, |d| {
+                    let file_btn = |id: String, glyph: Icon, color: u32, label: &'static str| {
+                        icon_btn(
+                            SharedString::from(id),
+                            icon(glyph, 12., hex_rgba(color, 0.88)),
+                            subtle_white(0.14),
+                        )
+                        .h(px(20.))
+                        .px_1()
+                        .tooltip(s.pal.tip(label))
+                    };
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(2.))
+                            .child(
+                                file_btn(
+                                    format!("sb-dl-open-{dl_id}"),
+                                    Icon::External,
+                                    theme.text_primary,
+                                    "Open File",
+                                )
+                                .on_click(on_ctrl(cx, move |c, cx| {
+                                    c.open_download_file(&save_path_open, cx)
+                                })),
+                            )
+                            .child(
+                                file_btn(
+                                    format!("sb-dl-dir-{dl_id}"),
+                                    Icon::Folder,
+                                    theme.text_muted,
+                                    "Show in Folder",
+                                )
+                                .on_click(on_ctrl(cx, move |c, cx| {
+                                    c.reveal_download_in_folder(&save_path, cx)
+                                })),
+                            ),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .text_size(px(10.))
+                .text_color(meta_color)
+                .truncate()
+                .child(SharedString::from(meta_text)),
+        )
+        .when(is_active, |d| {
+            d.child(progress_bar(
+                pct.unwrap_or(0.35).clamp(0.04, 1.0),
+                subtle_white(0.10),
+                accent,
+            ))
+        })
+        .into_any_element()
+}
+
+/// Thin rounded progress bar filled to `ratio`.
+fn progress_bar(ratio: f32, track: Rgba, fill: Rgba) -> Div {
+    div()
+        .w_full()
+        .h(px(3.))
+        .rounded_full()
+        .bg(track)
+        .overflow_hidden()
+        .child(div().h_full().w(relative(ratio)).rounded_full().bg(fill))
+}
+
+/// The downloads flyout (above the footer's downloads button; reveals on hover or click), then
+/// the footer: Space switcher strip, profile button, tools and sidebar settings.
+pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -> [AnyElement; 2] {
+    let (pal, data, theme) = (s.pal, &s.ctrl.data, &s.theme);
+    let mut downloads: Vec<&arona_core::DownloadEntry> = data.downloads.iter().rev().collect();
+    downloads.sort_by_key(|d| d.status != DownloadStatus::InProgress);
+    downloads.truncate(4);
+    let active: Vec<_> = downloads
+        .iter()
+        .filter(|d| d.status == DownloadStatus::InProgress)
+        .collect();
+    let (rx_sum, total_sum) = active.iter().fold((0u64, 0u64), |(rx, tot), d| {
+        (
+            rx.saturating_add(d.received_bytes),
+            tot.saturating_add(d.total_bytes),
+        )
+    });
+    let active_count = active.len();
+    let overall_progress = (active_count > 0 && total_sum > 0)
+        .then(|| (rx_sum as f32 / total_sum as f32).clamp(0.0, 1.0));
+
+    let downloads_card = orbit_glass(
+        div()
+            .w_full()
+            .p_2()
+            .rounded(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(4.)),
+    )
+    .bg(hex_rgba(theme.surface_bg, 0.94))
+    .child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(4.))
+            .pb(px(2.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .when(active_count > 0, |d| {
+                        d.child(div().w(px(6.)).h(px(6.)).rounded_full().bg(pal.accent))
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hex_rgba(theme.text_primary, 0.96))
+                            .child(if active_count > 0 {
+                                SharedString::from(format!("Downloading ({active_count})"))
+                            } else {
+                                SharedString::from("Downloads")
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("sb-dl-view-all")
+                    .px(px(5.))
+                    .py(px(1.))
+                    .rounded(px(5.))
+                    .text_size(px(10.5))
+                    .text_color(pal.accent)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(subtle_white(0.08)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.downloads_flyout_pinned = false;
+                        this.downloads_trigger_hovered = false;
+                        this.downloads_flyout_hovered = false;
+                        this.controller
+                            .update(cx, |c, cx| c.open_downloads_page(cx));
+                    }))
+                    .child("All"),
+            ),
+    )
+    .when(downloads.is_empty(), |d| {
+        d.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(4.))
+                .py(px(6.))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(hex_rgba(theme.text_muted, 0.78))
+                        .child("No recent downloads"),
+                )
+                .child(
+                    icon_btn(
+                        "sb-dl-open-folder",
+                        icon(Icon::Folder, 12., hex_rgba(theme.text_muted, 0.9)),
+                        subtle_white(0.12),
+                    )
+                    .h(px(22.))
+                    .px_1p5()
+                    .tooltip(pal.tip("Open Downloads Folder"))
+                    .on_click(on_ctrl(cx, move |c, cx| c.open_downloads_folder(cx))),
+                ),
+        )
+    })
+    .children(downloads.iter().map(|entry| download_row(s, entry, cx)))
+    .into_any_element();
+    let flyout_h = if downloads.is_empty() {
+        76.0
+    } else {
+        36.0 + downloads.len() as f32 * 46.0 + 12.0
+    };
+    let downloads_flyout = reveal_host(
+        div()
+            .id("sb-downloads-flyout-host")
+            .flex_none()
+            .on_hover(hover_flag(cx, |w| &mut w.downloads_flyout_hovered)),
+        "sb-downloads-flyout-wrap",
+        SpringConfig::new(300.0, 35.0, 1.0),
+        win.downloads_flyout_pinned
+            || win.downloads_trigger_hovered
+            || win.downloads_flyout_hovered,
+        flyout_h + 2.0,
+        Some(downloads_card),
+        || {},
+    );
+
+    // Space switcher strip.
+    let active_space_id = data.active_space_id;
+    let can_delete_space = data.spaces.len() > 1;
+    let space_buttons = data.spaces.iter().map(|sp| {
+        let (sid, is_cur) = (sp.id, sp.id == active_space_id);
+        let sp_name = sp.name.clone();
+        let (accent, text_primary, text_muted) =
+            (theme.accent, theme.text_primary, theme.text_muted);
+        div()
+            .id(SharedString::from(format!("space-dot-{}", sid.0)))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(28.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(transparent_black())
+            .cursor_pointer()
+            .tooltip(pal.tip(format!("Space: {sp_name}")))
+            .when(!is_cur, |d| d.hover(move |s| s.bg(pal.row_hover)))
+            .text_size(px(13.))
+            .child(SharedString::from(sp.icon.clone()))
+            .drag_over::<DraggedTab>(move |style, _, _, _| {
+                style
+                    .bg(hex_rgba(accent, 0.34))
+                    .border_color(hex_rgba(accent, 0.95))
+            })
+            .on_drop(on_tab_drop(cx, move |c, id, cx| {
+                c.move_tab_to_space(id, sid, cx)
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let pos = ev.position;
+                    let items = build_space_context_menu(sid, &sp_name, can_delete_space);
+                    this.controller
+                        .update(cx, |c, cx| c.open_context_menu(pos, items, cx));
+                }),
+            )
+            .on_click(on_ctrl(cx, move |c, cx| c.switch_space(sid, cx)))
+            .with_spring(
+                SharedString::from(format!("space-dot-spring-{}", sid.0)),
+                SpringAnimation::new(SpringConfig::new(340.0, 37.0, 1.0)).to(is_cur),
+                move |el, phase| {
+                    let t = phase.0.clamp(0.0, 1.0);
+                    let text_col = phase.interpolate_clamped(
+                        hex_rgba(text_muted, 1.0),
+                        hex_rgba(text_primary, 1.0),
+                    );
+                    el.when(t > 0.005, |d| d.bg(hex_rgba(accent, 0.22 * t)))
+                        .border_color(hex_rgba(accent, t))
+                        .text_color(text_col)
+                },
+            )
+    });
+    let spaces_row = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .h(px(28.))
+        .child(
+            div()
+                .id("dock-spaces-scroll")
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .flex_1()
+                .min_w_0()
+                .overflow_x_scroll()
+                .children(space_buttons),
+        )
+        .child(
+            square_btn("dock-add-space", 28.0, pal)
+                .tooltip(pal.tip("Create New Space"))
+                .child(icon(Icon::Plus, 14.0, pal.icon))
+                .on_click(on_ctrl(cx, move |c, cx| {
+                    c.execute_action(BrowserAction::NewSpace, cx)
+                })),
+        );
+
+    // Profile button (only with a second profile) and the tool buttons.
+    let profile = data.active_profile();
+    let tool_size = if s.compact { 28.0 } else { 32.0 };
+    let selected_bg = hex_rgba(theme.accent, 0.22);
+    let profile_initial = profile
+        .name
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map_or_else(|| "•".to_owned(), |c| c.to_uppercase().to_string());
+    let profile_btn = div()
+        .id("sb-profile-btn")
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(32.))
+        .px(px(if s.compact { 6. } else { 8. }))
+        .min_w_0()
+        .rounded(px(8.))
+        .cursor_pointer()
+        .hover(move |s| s.bg(pal.row_hover))
+        .tooltip(pal.tip(format!("Profile: {} · Manage Profiles", profile.name)))
+        .on_click(on_ctrl(cx, move |c, cx| {
+            c.toggle_settings_page(Some(SettingsSection::Profiles), cx)
+        }))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(20.))
+                .rounded(px(6.))
+                .bg(pal.accent)
+                .text_size(px(11.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(pal.on_accent)
+                .child(SharedString::from(profile_initial)),
+        )
+        .when(!s.compact, |d| {
+            d.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(pal.text)
+                    .child(SharedString::from(profile.name.clone())),
+            )
+            .child(icon(Icon::ChevronDown, 14.0, pal.icon))
+        });
+
+    let downloads_tip = match (active_count, overall_progress) {
+        (0, _) => "Downloads (Ctrl+J) — Hover for flyout".to_owned(),
+        (n, Some(p)) => format!(
+            "Downloading ({n}) · {}% — Click to pin",
+            (p * 100.0).round() as u32
+        ),
+        (n, None) => format!("Downloading ({n}) — Click to pin"),
+    };
+    let downloads_btn = div()
+        .id("dock-downloads-wrap")
+        .flex()
+        .flex_none()
+        .items_center()
+        .on_hover(hover_flag(cx, |w| &mut w.downloads_trigger_hovered))
+        .child(
+            square_btn("dock-downloads-btn", tool_size, pal)
+                .relative()
+                .when(active_count > 0, |d| d.bg(hex_rgba(theme.accent, 0.20)))
+                .when(
+                    active_count == 0
+                        && (s.ctrl.downloads_page_open || win.downloads_flyout_pinned),
+                    |d| d.bg(selected_bg),
+                )
+                .tooltip(pal.tip(downloads_tip))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.downloads_flyout_pinned = !this.downloads_flyout_pinned;
+                    cx.notify();
+                }))
+                .child(icon(
+                    Icon::Download,
+                    16.0,
+                    if active_count > 0 {
+                        pal.accent
+                    } else {
+                        pal.icon
+                    },
+                ))
+                .when(active_count > 0, |d| {
+                    let ratio = overall_progress.unwrap_or(0.4).clamp(0.08, 1.0);
+                    d.child(
+                        progress_bar(ratio, pal.chip, pal.accent)
+                            .absolute()
+                            .left(px(5.))
+                            .right(px(5.))
+                            .bottom(px(3.))
+                            .h(px(2.5))
+                            .w_auto(),
+                    )
+                }),
+        );
+
+    let tool = |id: &'static str, glyph: Icon, selected: bool| {
+        square_btn(id, tool_size, pal)
+            .when(selected, |d| d.bg(selected_bg))
+            .child(icon(glyph, 16.0, pal.icon))
+    };
+    let active_is_easels = data
+        .active_tab()
+        .is_some_and(|t| arona_core::url_util::is_easels_url(&t.url));
+    let footer_row = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(2.))
+        .when(data.profiles.len() > 1, |d| d.child(profile_btn))
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .window_control_area(WindowControlArea::Drag),
+        )
+        .child(downloads_btn)
+        .child(
+            tool("dock-easels", Icon::Easels, active_is_easels)
+                .tooltip(pal.tip("Easels (arona://easels)"))
+                .on_click(on_ctrl(cx, move |c, cx| c.open_easels_page(cx))),
+        )
+        .child(
+            tool(
+                "dock-lib",
+                Icon::Library,
+                s.ctrl.active_drawer == Some(DrawerTab::Library),
+            )
+            .tooltip(pal.tip("History & Downloads"))
+            .on_click(on_ctrl(cx, move |c, cx| {
+                c.toggle_drawer(DrawerTab::Library, cx)
+            })),
+        )
+        .child(
+            tool("dock-settings", Icon::Settings, s.ctrl.settings_page_open)
+                .tooltip(pal.tip(format!("Settings · Profile: {} (Ctrl+,)", profile.name)))
+                .on_click(on_ctrl(cx, move |c, cx| c.toggle_settings_page(None, cx))),
+        );
+
+    let footer = div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap(px(8.))
+        .pt(px(BLOCK_GAP))
+        // The space switcher is only useful with a second space (Settings can add one).
+        .when(can_delete_space, |d| d.child(spaces_row))
+        .child(footer_row);
+    [
+        downloads_flyout.into_any_element(),
+        footer.into_any_element(),
+    ]
+}

@@ -1,6 +1,6 @@
 //! Command Bar fuzzy search, action catalog, and quick URL/Search ranking.
 
-use crate::model::{BrowserData, SpaceId, TabId};
+use crate::model::{BrowserData, FolderId, ProfileId, SidebarNode, Space, SpaceId, TabId};
 use crate::url_util::{display_host, resolve_input};
 
 /// Executable browser commands surfaced in the Command Bar (`>` prefix or inline match).
@@ -245,241 +245,253 @@ pub struct CommandItem {
 
 /// Queries open tabs, favorites, spaces, browser actions, history, and direct URL/search.
 pub fn query_command_bar(data: &BrowserData, raw_query: &str) -> Vec<CommandItem> {
+    let index = PaletteIndex::build(data, &[]);
+    let mut hits = Vec::new();
+    let direct = query_palette(data, &index, raw_query, &mut hits);
+    direct.into_iter().chain(hits.into_iter().map(|hit| index.command_item(data, hit))).collect()
+}
+
+/// Command Bar query against a cached `index`: returns the direct URL/search row (Enter-fast,
+/// always first) and fills `hits` with the ranked index rows below it.
+pub fn query_palette(data: &BrowserData, index: &PaletteIndex, raw_query: &str, hits: &mut Vec<(i32, u32)>) -> Option<CommandItem> {
     let trimmed = raw_query.trim();
     let actions_only = trimmed.starts_with('>');
     let query = trimmed.strip_prefix('>').unwrap_or(trimmed).trim();
 
-    let mut items = Vec::new();
-    let engine = data.active_profile().search_engine.clone();
-
-    if actions_only {
-        let in_split = data.active_space().is_some_and(|s| s.split.is_some());
-        for &action in BrowserAction::ALL {
-            if let Some(score) = fuzzy_score(query, action.title()) {
-                let context_adj = if action == BrowserAction::SwapSplitPanes && !in_split {
-                    -50
-                } else {
-                    0
-                };
-                items.push(CommandItem {
-                    title: action.title().to_owned(),
-                    subtitle: action.subtitle().to_owned(),
-                    badge: "Action".to_owned(),
-                    shortcut: crate::shortcuts::current_chord(action.shortcut()),
-                    score: score + 200 + context_adj,
-                    kind: CommandKind::Action(action),
-                });
-            }
-        }
-        items.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
-        items.truncate(14);
-        return items;
+    if actions_only || query.is_empty() {
+        // `>`: actions only. Empty: active-space favorites/pinned/today first, then by base rank.
+        index.query(query, usize::MAX, hits);
+        hits.retain(|&(_, i)| !actions_only || matches!(index.entries[i as usize].target, PaletteTarget::Action(_)));
+        hits.truncate(if actions_only { 14 } else { 12 });
+        return None;
     }
 
-    if query.is_empty() {
-        // Empty state: show open tabs in active Space, then quick actions.
-        if let Some(space) = data.active_space() {
-            for &tab_id in &space.today {
-                if let Some(tab) = data.tabs.get(&tab_id) {
-                    items.push(CommandItem {
-                        title: tab.display_title().to_owned(),
-                        subtitle: display_host(&tab.url),
-                        badge: "Today".to_owned(),
-                        shortcut: String::new(),
-                        score: 900,
-                        kind: CommandKind::SwitchTab(tab_id),
-                    });
-                }
-            }
-            for fav in &data.favorites {
-                if fav.profile_id == space.profile_id
-                    && let Some(tab) = data.tabs.get(&fav.tab_id)
-                {
-                    items.push(CommandItem {
-                        title: tab.display_title().to_owned(),
-                        subtitle: display_host(&tab.url),
-                        badge: "Favorite".to_owned(),
-                        shortcut: String::new(),
-                        score: 800,
-                        kind: CommandKind::SwitchTab(tab.id),
-                    });
-                }
-            }
-        }
-        for action in [
-            BrowserAction::ToggleSplitView,
-            BrowserAction::OpenBoostStudio,
-            BrowserAction::OpenAdblockPanel,
-            BrowserAction::OpenMiniWindow,
-            BrowserAction::ClearTodayTabs,
-            BrowserAction::OpenLibrary,
-        ] {
-            items.push(CommandItem {
-                title: action.title().to_owned(),
-                subtitle: action.subtitle().to_owned(),
-                badge: "Action".to_owned(),
-                shortcut: crate::shortcuts::current_chord(action.shortcut()),
-                score: 500,
-                kind: CommandKind::Action(action),
-            });
-        }
-        items.truncate(12);
-        return items;
-    }
-
-    // 1. Direct URL or Search action at top for Enter-fast navigation.
-    let resolved = resolve_input(query, &engine);
+    let engine = &data.active_profile().search_engine;
+    let resolved = resolve_input(query, engine);
     let looks_url = resolved != engine.search_url(query);
-    items.push(CommandItem {
-        title: if looks_url {
-            format!("Open {query}")
-        } else {
-            format!("Search {} for \"{query}\"", engine.label())
-        },
-        subtitle: resolved.clone(),
-        badge: if looks_url { "URL" } else { "Search" }.to_owned(),
-        shortcut: "Enter".to_owned(),
-        score: if looks_url { 2000 } else { 1900 },
-        kind: if looks_url {
-            CommandKind::NavigateUrl(resolved)
-        } else {
-            CommandKind::SearchWeb(resolved)
-        },
-    });
-
-    // 2. Existing tabs (Favorites, Pinned, Today across all spaces)
-    let active_space_id = data.active_space_id;
-    for space in &data.spaces {
-        let space_bonus = if space.id == active_space_id { 150 } else { 0 };
-        for &tab_id in &space.today {
-            if let Some(tab) = data.tabs.get(&tab_id)
-                && let Some(s) = fuzzy_score(query, &format!("{} {}", tab.title, tab.url))
-            {
-                items.push(CommandItem {
-                    title: tab.display_title().to_owned(),
-                    subtitle: format!("{} · {}", space.name, display_host(&tab.url)),
-                    badge: "Switch Tab".to_owned(),
-                    shortcut: String::new(),
-                    score: s + 700 + space_bonus,
-                    kind: CommandKind::SwitchTab(tab_id),
-                });
-            }
-        }
-        let mut pinned_ids = Vec::new();
-        space.collect_pinned_tab_ids(&mut pinned_ids);
-        for tab_id in pinned_ids {
-            if let Some(tab) = data.tabs.get(&tab_id)
-                && let Some(s) = fuzzy_score(query, &format!("{} {}", tab.title, tab.url))
-            {
-                items.push(CommandItem {
-                    title: tab.display_title().to_owned(),
-                    subtitle: format!("{} · {}", space.name, display_host(&tab.url)),
-                    badge: "Pinned".to_owned(),
-                    shortcut: String::new(),
-                    score: s + 720 + space_bonus,
-                    kind: CommandKind::SwitchTab(tab_id),
-                });
-            }
-        }
-    }
-
-    for fav in &data.favorites {
-        if let Some(tab) = data.tabs.get(&fav.tab_id)
-            && let Some(s) = fuzzy_score(query, &format!("{} {}", tab.title, tab.url))
-        {
-            items.push(CommandItem {
-                title: tab.display_title().to_owned(),
-                subtitle: display_host(&tab.url),
-                badge: "Favorite".to_owned(),
-                shortcut: String::new(),
-                score: s + 760,
-                kind: CommandKind::SwitchTab(tab.id),
-            });
-        }
-    }
-
-    // 3. Spaces
-    for space in &data.spaces {
-        if let Some(s) = fuzzy_score(query, &space.name) {
-            items.push(CommandItem {
-                title: format!("{}  {}", space.icon, space.name),
-                subtitle: "Switch Space".to_owned(),
-                badge: "Space".to_owned(),
-                shortcut: String::new(),
-                score: s + 640,
-                kind: CommandKind::SwitchSpace(space.id),
-            });
-        }
-    }
-
-    // 4. Browser Actions
-    for &action in BrowserAction::ALL {
-        if let Some(s) = fuzzy_score(query, action.title()) {
-            items.push(CommandItem {
-                title: action.title().to_owned(),
-                subtitle: action.subtitle().to_owned(),
-                badge: "Action".to_owned(),
-                shortcut: crate::shortcuts::current_chord(action.shortcut()),
-                score: s + 620,
-                kind: CommandKind::Action(action),
-            });
-        }
-    }
-
-    // 5. History
-    for entry in data.history.iter().rev().take(2000) {
-        if let Some(s) = fuzzy_score(query, &format!("{} {}", entry.title, entry.url)) {
-            items.push(CommandItem {
-                title: if entry.title.is_empty() {
-                    display_host(&entry.url)
-                } else {
-                    entry.title.clone()
-                },
-                subtitle: entry.url.clone(),
-                badge: "History".to_owned(),
-                shortcut: String::new(),
-                score: s + 400,
-                kind: CommandKind::OpenHistory(entry.url.clone()),
-            });
-        }
-    }
-
-    items.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
-    items.truncate(14);
-    items
+    let (title, badge, score, kind) = if looks_url {
+        (format!("Open {query}"), "URL", 2000, CommandKind::NavigateUrl(resolved.clone()))
+    } else {
+        (format!("Search {} for \"{query}\"", engine.label()), "Search", 1900, CommandKind::SearchWeb(resolved.clone()))
+    };
+    index.query(query, 13, hits);
+    Some(CommandItem { title, subtitle: resolved, badge: badge.into(), shortcut: "Enter".into(), score, kind })
 }
 
-/// Simple subsequence fuzzy scorer; higher is better, `None` if characters don't appear in order.
+/// Case-insensitive match score; higher is better, `None` if `query` isn't a subsequence of `candidate`.
 pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
-    if query.is_empty() {
+    match_score(&query.trim().to_lowercase(), &candidate.to_lowercase(), true)
+}
+
+/// Tiered scorer, both sides already lowercased, allocation-free. Tiers never overlap:
+/// exact 3000 > prefix 2000..=2200 > substring 800..=1400 > subsequence 1..=700.
+/// `fuzzy: false` stops at substring (used for URLs, where subsequence hits are noise).
+fn match_score(q: &str, h: &str, fuzzy: bool) -> Option<i32> {
+    let (qb, hb) = (q.as_bytes(), h.as_bytes());
+    if q.is_empty() {
         return Some(0);
     }
-    let q: Vec<char> = query.to_ascii_lowercase().chars().collect();
-    let c: Vec<char> = candidate.to_ascii_lowercase().chars().collect();
-    if let Some(pos) = candidate.to_ascii_lowercase().find(&query.to_ascii_lowercase()) {
-        // Exact substring bonus weighted toward start of candidate.
-        return Some(250 - (pos as i32).min(120));
+    if q.len() > h.len() {
+        return None;
+    }
+    let cover = (100 * q.len() / h.len()) as i32;
+    if h == q {
+        return Some(3000);
+    }
+    if h.starts_with(q) {
+        return Some(2000 + 2 * cover);
+    }
+    let boundary = |i: usize| i == 0 || matches!(hb[i - 1], b' ' | b'/' | b'.' | b'-' | b'_');
+    if let Some(pos) = h.find(q) {
+        return Some(1000 + if boundary(pos) { 300 } else { 0 } + cover - (pos as i32).min(200));
+    }
+    if !fuzzy {
+        return None;
+    }
+    let (mut pos, mut run, mut score) = (0, 0, 0);
+    for &qc in qb {
+        let off = hb[pos..].iter().position(|&c| c == qc)?;
+        run = if off == 0 && pos > 0 { run + 1 } else { 1 };
+        score += 4 + run * 3 + if boundary(pos + off) { 6 } else { 0 };
+        pos += off + 1;
+    }
+    Some(score.min(700))
+}
+
+fn byte_mask(s: &str) -> u64 {
+    s.bytes().fold(0, |m, b| m | 1 << (b & 63))
+}
+
+/// What a palette row opens. Richer than `CommandKind`; see `PaletteIndex::command_item` for the mapping.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaletteTarget {
+    Tab(TabId),
+    Folder(SpaceId, FolderId),
+    Space(SpaceId),
+    Profile(ProfileId),
+    History(String),
+    Download(uuid::Uuid),
+    /// Extension `runtime_id`.
+    Extension(String),
+    /// Index into the `settings_sections` slice given to `PaletteIndex::build`.
+    Settings(usize),
+    Action(BrowserAction),
+}
+
+/// One searchable row; `key_lc`/`detail_lc` are the pre-lowercased haystacks.
+#[derive(Debug, Clone)]
+pub struct PaletteEntry {
+    pub target: PaletteTarget,
+    pub title: String,
+    pub subtitle: String,
+    pub badge: &'static str,
+    pub base: i32,
+    key_lc: Box<str>,
+    detail_lc: Box<str>,
+    /// Bloom of bytes present in either haystack; cheap reject before scoring.
+    mask: u64,
+}
+
+/// Snapshot of everything the palette can jump to. Rebuild when `BrowserData` changes;
+/// `query` is then allocation-free once `out` has grown to fit.
+#[derive(Debug, Clone, Default)]
+pub struct PaletteIndex {
+    pub entries: Vec<PaletteEntry>,
+}
+
+const ACTIVE_BONUS: i32 = 150;
+const DETAIL_PENALTY: i32 = 100;
+const HISTORY_CAP: usize = 10_000;
+
+impl PaletteIndex {
+    /// `settings_sections`: labels of the Settings pages (UI-owned), surfaced as `PaletteTarget::Settings(i)`.
+    pub fn build(data: &BrowserData, settings_sections: &[&str]) -> Self {
+        let mut ix = Self { entries: Vec::with_capacity(data.history.len().min(HISTORY_CAP) + data.tabs.len() + 128) };
+        let active_profile = data.active_profile().id;
+        let mut pinned = Vec::new();
+        for space in &data.spaces {
+            let bonus = if space.id == data.active_space_id { ACTIVE_BONUS } else { 0 };
+            pinned.clear();
+            space.collect_pinned_tab_ids(&mut pinned);
+            for (ids, badge, base) in [(&space.today, "Switch Tab", 200), (&pinned, "Pinned", 220)] {
+                for id in ids {
+                    if let Some(t) = data.tabs.get(id) {
+                        let sub = format!("{} · {}", space.name, display_host(&t.url));
+                        ix.push(PaletteTarget::Tab(*id), badge, base + bonus, t.display_title(), sub, &t.url);
+                    }
+                }
+            }
+            ix.push_folders(&space.pinned, space, bonus);
+            let title = format!("{}  {}", space.icon, space.name);
+            ix.push_titled(PaletteTarget::Space(space.id), "Space", 170 + bonus, title, "Switch Space".into(), &space.name, "");
+        }
+        for fav in &data.favorites {
+            if let Some(t) = data.tabs.get(&fav.tab_id) {
+                let bonus = if fav.profile_id == active_profile { ACTIVE_BONUS } else { 0 };
+                ix.push(PaletteTarget::Tab(t.id), "Favorite", 240 + bonus, t.display_title(), display_host(&t.url), &t.url);
+            }
+        }
+        for p in &data.profiles {
+            ix.push(PaletteTarget::Profile(p.id), "Profile", 160, &p.name, "Switch Profile".into(), "");
+        }
+        let no_split = data.active_space().is_none_or(|s| s.split.is_none());
+        for &a in BrowserAction::ALL {
+            let base = if a == BrowserAction::SwapSplitPanes && no_split { 100 } else { 150 };
+            ix.push(PaletteTarget::Action(a), "Action", base, a.title(), a.subtitle().into(), "");
+        }
+        for (i, s) in settings_sections.iter().enumerate() {
+            ix.push(PaletteTarget::Settings(i), "Settings", 140, s, "Open Settings".into(), "");
+        }
+        for e in &data.extensions {
+            ix.push(PaletteTarget::Extension(e.runtime_id.clone()), "Extension", 130, &e.name, e.description.clone(), "");
+        }
+        for d in &data.downloads {
+            ix.push(PaletteTarget::Download(d.id), "Download", 110, &d.filename, d.url.clone(), &d.url);
+        }
+        for h in data.history.iter().rev().take(HISTORY_CAP) {
+            let title = if h.title.is_empty() { display_host(&h.url) } else { h.title.clone() };
+            let base = h.visit_count.min(20) as i32 * 5;
+            ix.push_titled(PaletteTarget::History(h.url.clone()), "History", base, title, h.url.clone(), &h.title, &h.url);
+        }
+        ix
     }
 
-    let mut qi = 0;
-    let mut score = 0_i32;
-    let mut consecutive = 0_i32;
-    for (ci, &ch) in c.iter().enumerate() {
-        if ch == q[qi] {
-            consecutive += 1;
-            score += 10 + consecutive * 6;
-            if ci == 0 || c.get(ci.wrapping_sub(1)).is_some_and(|p| *p == ' ' || *p == '/' || *p == '.') {
-                score += 12;
+    fn push(&mut self, target: PaletteTarget, badge: &'static str, base: i32, title: &str, sub: String, detail: &str) {
+        self.push_titled(target, badge, base, title.to_owned(), sub, title, detail);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_titled(&mut self, target: PaletteTarget, badge: &'static str, base: i32, title: String, subtitle: String, key: &str, detail: &str) {
+        let d = detail.to_lowercase();
+        let d = d.strip_prefix("https://").or_else(|| d.strip_prefix("http://")).unwrap_or(&d);
+        let d: Box<str> = d.strip_prefix("www.").unwrap_or(d).into();
+        let key_lc: Box<str> = key.to_lowercase().into();
+        let mask = byte_mask(&key_lc) | byte_mask(&d);
+        self.entries.push(PaletteEntry { target, title, subtitle, badge, base, key_lc, detail_lc: d, mask });
+    }
+
+    fn push_folders(&mut self, nodes: &[SidebarNode], space: &Space, bonus: i32) {
+        for node in nodes {
+            if let SidebarNode::Folder { id, name, icon, children, .. } = node {
+                let target = PaletteTarget::Folder(space.id, *id);
+                self.push_titled(target, "Folder", 180 + bonus, format!("{icon}  {name}"), space.name.clone(), name, "");
+                self.push_folders(children, space, bonus);
             }
-            qi += 1;
-            if qi == q.len() {
-                return Some(score);
-            }
-        } else {
-            consecutive = 0;
         }
     }
-    None
+
+    /// Fills `out` with up to `limit` `(score, entry index)` hits, best first; ties break on index,
+    /// so results are deterministic. No allocation once `out` has capacity for every match.
+    pub fn query(&self, query: &str, limit: usize, out: &mut Vec<(i32, u32)>) {
+        out.clear();
+        // ponytail: ASCII-only case folding into a 256-byte stack buffer (longer queries are cut);
+        // non-ASCII must be typed lowercase to match.
+        let query = query.trim();
+        let mut n = query.len().min(256);
+        while !query.is_char_boundary(n) {
+            n -= 1;
+        }
+        let mut buf = [0u8; 256];
+        buf[..n].copy_from_slice(&query.as_bytes()[..n]);
+        buf[..n].make_ascii_lowercase();
+        let q = std::str::from_utf8(&buf[..n]).unwrap_or_default();
+        let qmask = byte_mask(q);
+        for (i, e) in self.entries.iter().enumerate().filter(|(_, e)| e.mask & qmask == qmask) {
+            let key = match_score(q, &e.key_lc, true);
+            let detail = match_score(q, &e.detail_lc, false).map(|s| s - DETAIL_PENALTY);
+            if let Some(s) = key.max(detail) {
+                out.push((s + e.base, i as u32));
+            }
+        }
+        let order = |a: &(i32, u32), b: &(i32, u32)| b.0.cmp(&a.0).then(a.1.cmp(&b.1));
+        if out.len() > limit {
+            if limit > 0 {
+                out.select_nth_unstable_by(limit - 1, order);
+            }
+            out.truncate(limit);
+        }
+        out.sort_unstable_by(order);
+    }
+
+    /// Maps a hit onto today's `CommandItem`/`CommandKind` (lossy for targets `CommandKind` can't express).
+    pub fn command_item(&self, data: &BrowserData, (score, i): (i32, u32)) -> CommandItem {
+        let e = &self.entries[i as usize];
+        let kind = match &e.target {
+            PaletteTarget::Tab(id) => CommandKind::SwitchTab(*id),
+            PaletteTarget::Folder(space, _) | PaletteTarget::Space(space) => CommandKind::SwitchSpace(*space),
+            PaletteTarget::Profile(p) => match data.spaces.iter().find(|s| s.profile_id == *p) {
+                Some(s) => CommandKind::SwitchSpace(s.id),
+                None => CommandKind::Action(BrowserAction::OpenSettings),
+            },
+            PaletteTarget::History(url) => CommandKind::OpenHistory(url.clone()),
+            PaletteTarget::Download(_) => CommandKind::Action(BrowserAction::OpenDownloads),
+            PaletteTarget::Extension(_) => CommandKind::Action(BrowserAction::OpenExtensions),
+            PaletteTarget::Settings(_) => CommandKind::Action(BrowserAction::OpenSettings),
+            PaletteTarget::Action(a) => CommandKind::Action(*a),
+        };
+        let shortcut = if let PaletteTarget::Action(a) = e.target { crate::shortcuts::current_chord(a.shortcut()) } else { String::new() };
+        CommandItem { title: e.title.clone(), subtitle: e.subtitle.clone(), badge: e.badge.to_owned(), shortcut, score, kind }
+    }
 }
 
 #[cfg(test)]
@@ -517,5 +529,68 @@ mod tests {
                 "missing expected action for query '{query}'"
             );
         }
+    }
+
+    #[test]
+    fn match_score_is_monotonic_and_exact_dominates() {
+        for c in ["github.com/rust-lang", "Open Downloads", "Reading list", "x"] {
+            let lc = c.to_lowercase();
+            let mut prev = 0;
+            for k in 1..=lc.len() {
+                let s = match_score(&lc[..k], &lc, true).unwrap();
+                assert!(s >= prev, "typing more of {c:?} lowered the score at {k}");
+                prev = s;
+            }
+            assert_eq!(prev, 3000);
+        }
+        // Tier order: exact > prefix > boundary substring > substring > subsequence.
+        let s = |q: &str, h: &str| match_score(q, h, true).unwrap();
+        assert!(s("abc", "abc") > s("abc", "abcd"));
+        assert!(s("abc", "abcdefghijklmnopqrstuvwxyz") > s("abc", "x abc"));
+        assert!(s("abc", "x abc") > s("abc", "xabc"));
+        assert!(s("abc", &format!("{}abc", "x".repeat(300))) > s("abc", "a-b-c"));
+        assert_eq!(match_score("abd", "abc", true), None);
+        assert_eq!(match_score("ac", "abc", false), None);
+    }
+
+    #[test]
+    fn palette_ranks_exact_active_and_url_prefix_over_history_noise() {
+        use crate::model::HistoryEntry;
+        let mut data = BrowserData::default_workspace();
+        for i in 0..2000 {
+            data.history.push(HistoryEntry {
+                url: format!("https://noise{i}.example/open/downloads/github"),
+                title: format!("Open Downloads mirror {i} gxixtxhxuxb"),
+                visited_at: chrono::Utc::now(),
+                visit_count: 999,
+            });
+        }
+        data.history.push(HistoryEntry {
+            url: "https://github.com/rust-lang/rust".into(),
+            title: "rust".into(),
+            visited_at: chrono::Utc::now(),
+            visit_count: 1,
+        });
+        let index = PaletteIndex::build(&data, &["General", "Keyboard Shortcuts"]);
+        let mut hits = Vec::new();
+        let top = |q: &str, hits: &mut Vec<(i32, u32)>| {
+            index.query(q, 5, hits);
+            index.entries[hits[0].1 as usize].target.clone()
+        };
+        assert_eq!(top("open downloads", &mut hits), PaletteTarget::Action(BrowserAction::OpenDownloads));
+        assert_eq!(top("github.com/rust", &mut hits), PaletteTarget::History("https://github.com/rust-lang/rust".into()));
+        assert_eq!(top("keyboard", &mut hits), PaletteTarget::Settings(1));
+        // Same title in two spaces: the active space's copy wins. Results are deterministic.
+        let mut data = BrowserData::default_workspace();
+        let other = data.spaces.iter().position(|s| s.id != data.active_space_id).unwrap();
+        let (mine, theirs) = (data.active_space().unwrap().today[0], data.spaces[other].today[0]);
+        data.tabs.get_mut(&mine).unwrap().title = "Zebra Docs".into();
+        data.tabs.get_mut(&theirs).unwrap().title = "Zebra Docs".into();
+        let index = PaletteIndex::build(&data, &[]);
+        index.query("zebra docs", 5, &mut hits);
+        assert_eq!(index.entries[hits[0].1 as usize].target, PaletteTarget::Tab(mine));
+        let again = hits.clone();
+        index.query("zebra docs", 5, &mut hits);
+        assert_eq!(hits, again);
     }
 }

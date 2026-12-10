@@ -317,6 +317,12 @@ impl BrowserController {
             ContextMenuAction::ReopenClosedTab => self.reopen_last_archived(cx),
             ContextMenuAction::NewFolderWithTabs(ids) => self.new_folder_with_tabs(&ids, cx),
             ContextMenuAction::SleepTabs(ids) => self.sleep_tabs(&ids, cx),
+            ContextMenuAction::ToggleNeverHibernate(url) => {
+                if !self.data.remove_hibernation_excluded_host(&url) {
+                    self.data.add_hibernation_excluded_host(&url);
+                }
+                self.mark_dirty(cx);
+            }
             ContextMenuAction::CloseTabs(ids) => {
                 for &id in &ids {
                     self.tab_init_script_hashes.remove(&id);
@@ -850,6 +856,7 @@ impl BrowserController {
                     tab.is_loading = true;
                     tab.is_playing_audio = false;
                     tab.media_title = None;
+                    self.sync_site_zoom(tab_id);
                 }
                 cx.notify();
             }
@@ -874,6 +881,7 @@ impl BrowserController {
                     peek.url = url;
                 } else if let Some(tab) = self.data.tabs.get_mut(&tab_id) {
                     tab.url = url.clone();
+                    self.sync_site_zoom(tab_id);
                     let script_key = self.init_script_source_key(&url);
                     if self.tab_init_script_hashes.get(&tab_id).copied() != Some(script_key) {
                         let full_init = self.build_init_script_for_url(&url);

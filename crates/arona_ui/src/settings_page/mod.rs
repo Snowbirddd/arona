@@ -20,7 +20,10 @@ use crate::browser_window::BrowserWindow;
 use crate::color_picker::{format_hex_color, render_color_picker, rgb_to_hsv};
 use crate::state::{BrowserController, SettingsSection};
 use crate::text_field::{TextField, TextFieldEvent};
-use crate::theme_util::{hairline, hex_rgba, icon_btn, subtle_white, theme_color_for_target};
+use crate::theme_util::{
+    Icon, SPACE_ICON_CHOICES, ctrl_svg, hairline, hex_rgba, icon_btn, subtle_white,
+    theme_color_for_target,
+};
 use arona_core::password_vault::{
     AddressEntry, CardEntry, PasswordGenOptions, generate_password,
 };
@@ -543,7 +546,11 @@ pub fn render_settings_page(
                             .items_center()
                             .justify_center()
                             .opacity(if active { 0.95 } else { 0.65 })
-                            .child(sec.icon()),
+                            .child(ctrl_svg(
+                                sec.icon(),
+                                14.,
+                                hex_rgba(if active { 0xF5F6FA } else { 0xA4A9B6 }, 1.0),
+                            )),
                     )
                     .child(sec.label())
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

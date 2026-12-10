@@ -56,6 +56,7 @@ impl BrowserController {
                 }
                 continue;
             }
+            self.sync_site_zoom(tab_id);
             let Some((profile_id, tab_url, tab_zoom)) =
                 self.data.tabs.get_mut(&tab_id).and_then(|tab| {
                     if arona_core::url_util::is_internal_page_url(&tab.url) {
@@ -1093,7 +1094,7 @@ impl BrowserController {
             .find(|s| s.id == target_space_id)
             .map(|s| s.name.as_str())
             .unwrap_or("Space");
-        self.show_toast(format!("Added Air Traffic rule \"{trimmed}\" → {space_name}"), cx);
+        self.show_toast(format!("Added Air Traffic rule \"{trimmed}\" for {space_name}"), cx);
     }
 
     pub fn remove_air_traffic_rule(&mut self, id: AirTrafficRuleId, cx: &mut Context<Self>) {
@@ -1810,15 +1811,27 @@ impl BrowserController {
         }
     }
 
+    /// Applies the remembered per-site zoom to `tab_id` (called on every navigation).
+    pub(crate) fn sync_site_zoom(&mut self, tab_id: TabId) {
+        let Some(zoom) = self.data.tabs.get(&tab_id).map(|t| self.data.site_zoom(&t.url)) else {
+            return;
+        };
+        if let Some(tab) = self.data.tabs.get_mut(&tab_id)
+            && (tab.zoom - zoom).abs() > 0.001
+        {
+            tab.zoom = zoom;
+            self.engine.set_zoom(tab_id, zoom);
+        }
+    }
+
     pub fn adjust_zoom(&mut self, delta: Option<f64>, cx: &mut Context<Self>) {
         if let Some(tab_id) = self.data.active_tab_id()
-            && let Some(tab) = self.data.tabs.get_mut(&tab_id)
+            && let Some((url, zoom)) = self.data.tabs.get(&tab_id).map(|t| (t.url.clone(), t.zoom))
         {
-            let next = match delta {
-                Some(d) => (tab.zoom + d).clamp(0.5, 2.5),
-                None => 1.0,
-            };
-            tab.zoom = next;
+            let next = self.data.set_site_zoom(&url, delta.map_or(1.0, |d| zoom + d));
+            if let Some(tab) = self.data.tabs.get_mut(&tab_id) {
+                tab.zoom = next;
+            }
             self.engine.set_zoom(tab_id, next);
             self.zoom_badge_visible = true;
             self.mark_dirty(cx);
@@ -2029,13 +2042,24 @@ impl BrowserController {
 
     pub fn expand_peek_to_tab(&mut self, peek_tab_id: TabId, in_split: bool, cx: &mut Context<Self>) {
         // In-window Peek is already parented to the main window: adopt its live CEF view directly
-        // into the active Space with zero reload.
-        if self
-            .inline_peek
-            .as_ref()
-            .is_some_and(|p| p.tab_id == peek_tab_id)
+        // into the active Space with zero reload. A floating Peek's live view is reparented first.
+        if let Some(main) = self.main_hwnd
+            && self.engine.has_view(peek_tab_id)
+            && let Some(win) = self.peek_sessions.get_mut(&peek_tab_id).and_then(|s| s.window_handle.take())
         {
-            self.inline_peek = None;
+            self.engine.reparent_view(peek_tab_id, main);
+            let main_h = self.main_window_handle;
+            cx.spawn(async move |_, cx| {
+                let _ = cx.update(|cx| {
+                    let _ = win.update(cx, |_, window, _| window.remove_window());
+                    let _ = main_h.map(|h| h.update(cx, |_, window, _| window.activate_window()));
+                });
+            })
+            .detach();
+        }
+        let floating_adopted = self.peek_sessions.get(&peek_tab_id).is_some_and(|s| s.window_handle.is_none());
+        if floating_adopted || self.inline_peek.as_ref().is_some_and(|p| p.tab_id == peek_tab_id) {
+            self.inline_peek.take_if(|p| p.tab_id == peek_tab_id);
             if let Some(session) = self.peek_sessions.remove(&peek_tab_id) {
                 let title = if session.title.trim().is_empty() || session.title == "Loading..." {
                     display_host(&session.url)
@@ -2184,16 +2208,9 @@ impl BrowserController {
         self.show_toast(format!("Closed {n} tab{plural} (Ctrl+Shift+T to reopen)"), cx);
     }
 
-    /// A live background web tab that "Sleep Tab" may suspend (not on screen, not internal, not PiP).
+    /// A live tab "Hibernate Tab" may suspend: the core hibernation guard plus not PiP.
     pub fn can_sleep_tab(&self, tab_id: TabId) -> bool {
-        self.engine.has_view(tab_id)
-            && !self.is_pip_tab(tab_id)
-            && !self.data.visible_tab_ids().contains(&tab_id)
-            && self
-                .data
-                .tabs
-                .get(&tab_id)
-                .is_some_and(|t| !arona_core::url_util::is_internal_page_url(&t.url))
+        self.engine.has_view(tab_id) && !self.is_pip_tab(tab_id) && self.data.can_hibernate(tab_id)
     }
 
     /// Suspends every eligible tab in `ids` (see [`Self::can_sleep_tab`]).

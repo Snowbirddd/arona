@@ -1,5 +1,22 @@
 use super::*;
 
+const fn top_bar_icon(item: TopBarItem) -> Icon {
+    match item {
+        TopBarItem::Navigation => Icon::Reload,
+        TopBarItem::CopyUrl => Icon::Link,
+        TopBarItem::Shield => Icon::Shield,
+        TopBarItem::Boosts => Icon::Pencil,
+        TopBarItem::Favorite => Icon::Bookmark,
+        TopBarItem::SplitView => Icon::Split,
+        TopBarItem::FindInPage => Icon::Search,
+        TopBarItem::DevTools => Icon::Code,
+        TopBarItem::ReaderMode => Icon::Reader,
+        TopBarItem::Screenshot => Icon::Camera,
+        TopBarItem::Extensions => Icon::Extensions,
+        TopBarItem::Settings => Icon::Settings,
+    }
+}
+
 pub(super) fn render_general_section(
     win: &BrowserWindow,
     theme: &SpaceTheme,
@@ -385,6 +402,7 @@ pub(super) fn render_appearance_section(
         sidebar_width,
         sidebar_collapsed,
         hide_top_bar,
+        hide_frame,
         hide_folder_counts,
         favorites_per_row,
         app_icon,
@@ -397,6 +415,7 @@ pub(super) fn render_appearance_section(
             ctrl.data.sidebar_width,
             ctrl.data.sidebar_collapsed,
             ctrl.data.hide_top_bar,
+            ctrl.data.hide_frame,
             ctrl.data.hide_folder_counts,
             ctrl.data.favorites_per_row,
             ctrl.data.effective_app_icon().to_owned(),
@@ -422,10 +441,9 @@ pub(super) fn render_appearance_section(
     let cur_icon = space
         .as_ref()
         .map(|s| s.icon.clone())
-        .unwrap_or_else(|| "✦".to_owned());
+        .unwrap_or_else(|| SPACE_ICON_CHOICES[0].to_owned());
 
-    let icon_choices = ["✦", "⌘", "⚡", "🌿", "🔥", "★", "◈", "🎧"];
-    let icon_btns: Vec<_> = icon_choices
+    let icon_btns: Vec<_> = SPACE_ICON_CHOICES
         .iter()
         .enumerate()
         .map(|(i, &glyph)| {
@@ -685,7 +703,11 @@ pub(super) fn render_appearance_section(
                         .hover(move |s| s.bg(hover_bg))
                 })
                 .text_xs()
-                .child(item.glyph())
+                .child(ctrl_svg(
+                    top_bar_icon(item),
+                    13.,
+                    hex_rgba(if visible { theme.text_primary } else { theme.text_muted }, 0.9),
+                ))
                 .child(item.label())
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.controller.update(cx, |c, cx| {
@@ -898,6 +920,26 @@ pub(super) fn render_appearance_section(
                                     }),
                                 ),
                             ),
+                    theme,
+                ))
+                .child(setting_row(
+                    "Page frame",
+                    "The border around the web page. Without it, resize the window from the top bar or sidebar edge.",
+                    div().flex().items_center().gap(px(6.)).children(
+                        [("set-frame-show", "Show", false), ("set-frame-hide", "Hide", true)].map(
+                            |(id, label, hide)| {
+                                pill_btn(id, label, hide_frame == hide, theme).on_click(cx.listener(
+                                    move |this, _: &ClickEvent, _, cx| {
+                                        this.controller.update(cx, |c, cx| {
+                                            c.data.hide_frame = hide;
+                                            c.save_now();
+                                            cx.notify();
+                                        });
+                                    },
+                                ))
+                            },
+                        ),
+                    ),
                     theme,
                 ))
                 .child(setting_row(

@@ -1,6 +1,7 @@
 //! Content viewport: frameless top window bar, Find-in-Page bar, Split View headers/dividers,
 //! empty state, and physical-pixel WebView2 bounds synchronization.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use arona_core::url_util::{
@@ -14,9 +15,6 @@ use gpui::{
     Styled, Window, WindowControlArea, div, img, prelude::*, px, rgba, svg,
 };
 
-const SHIELD_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>"##;
-const SHIELD_OFF_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m2 2 20 20"/></svg>"##;
-
 use crate::browser_window::BrowserWindow;
 use crate::command_bar::CommandBarMode;
 use crate::context_menu::{build_extensions_menu, build_top_bar_item_menu};
@@ -25,11 +23,7 @@ use crate::settings_page::render_settings_page;
 use crate::sidebar::DraggedTab;
 use crate::state::{SettingsSection, hwnd_from_window};
 use crate::theme_util::{
-    CTRL_BACK_SVG, CTRL_BOOKMARK_SVG, CTRL_CLOSE_TAB_SVG, CTRL_CLOSE_WINDOW_SVG,
-    CTRL_EXTENSIONS_SVG, CTRL_FORWARD_SVG, CTRL_MAXIMIZE_SVG, CTRL_MINIMIZE_SVG, CTRL_PIP_SVG,
-    CTRL_READER_SVG, CTRL_RELOAD_SVG, CTRL_RESTORE_SVG, CTRL_SEARCH_SVG, CTRL_SECURE_SVG,
-    CTRL_SETTINGS_SVG, CTRL_SIDEBAR_SVG, CTRL_SPLIT_VIEW_SVG, ORBIT_GLASS_ACTIVE, ORBIT_STROKE,
-    ctrl_svg, hex_rgba, icon_btn, orbit_edge_highlight, subtle_white, svg_icon_btn, text_tooltip,
+    Icon, ORBIT_GLASS_ACTIVE, ORBIT_STROKE, ctrl_svg, hex_rgba, icon_btn, orbit_edge_highlight, subtle_white, svg_icon_btn, text_tooltip,
     to_gpui_rgba,
 };
 
@@ -54,13 +48,41 @@ pub const TOP_CHROME_HEIGHT: f32 = 34.0;
 pub const SAVE_BAR_HEIGHT: f32 = 40.0;
 pub const SPLIT_PANE_HEADER_HEIGHT: f32 = 30.0;
 pub const SPLIT_DIVIDER_WIDTH: f32 = 4.0;
-pub const BEZEL_PAD: f32 = 6.0;
+const BEZEL_PAD: f32 = 6.0;
+/// Mirrors `BrowserData::hide_frame`; set by the window before layout.
+pub static HIDE_FRAME: AtomicBool = AtomicBool::new(false);
+
+pub fn bezel_pad() -> f32 {
+    if HIDE_FRAME.load(Ordering::Relaxed) { 0.0 } else { BEZEL_PAD }
+}
 
 pub fn left_bezel_pad(sidebar_w: f32) -> f32 {
     if sidebar_w <= 2.0 {
-        BEZEL_PAD
+        bezel_pad()
     } else {
         0.0
+    }
+}
+
+/// Split divider press: drag to resize, double-click to reset the adjacent pair to 50/50.
+fn split_divider_down(
+    idx: usize,
+) -> impl Fn(&mut BrowserWindow, &MouseDownEvent, &mut Window, &mut Context<BrowserWindow>) + 'static {
+    move |this, ev, _, cx| {
+        if ev.click_count < 2 {
+            this.dragging_split_divider = Some(idx);
+            this.split_drag_start_x = f32::from(ev.position.x);
+            return;
+        }
+        this.controller.update(cx, |c, cx| {
+            if let Some(sp) = c.data.active_space_mut().and_then(|s| s.split.as_mut())
+                && let (Some(&a), Some(&b)) = (sp.ratios.get(idx), sp.ratios.get(idx + 1))
+            {
+                sp.adjust_divider(idx, (b - a) / 2.0);
+            }
+            c.mark_dirty(cx);
+            cx.notify();
+        });
     }
 }
 
@@ -110,9 +132,9 @@ fn record_page_area(
         0.0
     };
     let left = sb + left_bezel_pad(sb);
-    let top = top_bar_h.max(BEZEL_PAD) + find_h + save_h;
-    let right = (f32::from(vp.width) - dr - BEZEL_PAD).max(left);
-    let bottom = (f32::from(vp.height) - BEZEL_PAD).max(top);
+    let top = top_bar_h.max(bezel_pad()) + find_h + save_h;
+    let right = (f32::from(vp.width) - dr - bezel_pad()).max(left);
+    let bottom = (f32::from(vp.height) - bezel_pad()).max(top);
     let mut origin = POINT { x: 0, y: 0 };
     // SAFETY: plain Win32 call on this window's own handle.
     if !unsafe { ClientToScreen(HWND(raw as *mut std::ffi::c_void), &mut origin) }.as_bool() {
@@ -273,14 +295,14 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
     } else {
         0.0
     };
-    let top_pad = top_bar_h.max(BEZEL_PAD);
+    let top_pad = top_bar_h.max(bezel_pad());
     let top_y =
         top_pad + find_h + save_h + if is_split { SPLIT_PANE_HEADER_HEIGHT } else { 0.0 };
     let drag_split_reserve: f32 = win.drag_split_spring.target().clamp(0.0, 140.0);
     let left_x = effective_sb + left_pad;
-    let right_x = (vp_w - effective_dr - drag_split_reserve.max(BEZEL_PAD)).max(left_x);
+    let right_x = (vp_w - effective_dr - drag_split_reserve.max(bezel_pad())).max(left_x);
     let avail_w = (right_x - left_x).max(0.0);
-    let avail_h = (vp_h - BEZEL_PAD - top_y).max(0.0);
+    let avail_h = (vp_h - bezel_pad() - top_y).max(0.0);
 
     if avail_w < 8.0 || avail_h < 8.0 {
         for tab_id in visible_ids {
@@ -335,7 +357,6 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
 pub fn render_top_bar(
     win: &BrowserWindow,
     top_bar_h: f32,
-    frame_bg: ColorRgba,
     accent: ColorRgba,
     window: &mut Window,
     cx: &mut Context<BrowserWindow>,
@@ -438,7 +459,6 @@ pub fn render_top_bar(
         .collect();
     let hover_bg = subtle_white(0.08);
     let accent_gpui = to_gpui_rgba(accent);
-    let frame_gpui = to_gpui_rgba(frame_bg);
     let tip = |label: &'static str| text_tooltip(label, theme.sidebar_bg, theme.border, theme.text_primary);
 
     let site_info_url = if settings_page_open {
@@ -451,31 +471,23 @@ pub fn render_top_bar(
             .map(|t| t.url.clone())
             .unwrap_or_else(|| "arona://newtab".to_owned())
     };
-    let (site_svg, site_fallback, site_color, site_tip): (
-        Option<&'static [u8]>,
-        &'static str,
-        Rgba,
-        &'static str,
-    ) = {
+    let (site_icon, site_color, site_tip): (Icon, Rgba, &'static str) = {
         let lower = site_info_url.trim().to_ascii_lowercase();
         if lower.starts_with("https://") {
             (
-                Some(CTRL_SECURE_SVG),
-                "",
+                Icon::Lock,
                 hex_rgba(theme.text_muted, 0.88),
                 "Site Info & Permissions (HTTPS)",
             )
         } else if lower.starts_with("arona://") || lower.starts_with("about:") {
             (
-                Some(CTRL_SETTINGS_SVG),
-                "",
+                Icon::Settings,
                 hex_rgba(theme.text_muted, 0.9),
                 "Arona Internal Page · Site Info",
             )
         } else {
             (
-                None,
-                "⚠",
+                Icon::Alert,
                 hex_rgba(theme.text_muted, 0.9),
                 "Not Secure (HTTP) · Site Info & Permissions",
             )
@@ -531,7 +543,7 @@ pub fn render_top_bar(
             .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
             .child(
                 svg()
-                    .data(if paused { SHIELD_OFF_SVG } else { SHIELD_SVG })
+                    .data(if paused { Icon::ShieldOff } else { Icon::Shield }.svg())
                     .size(px(13.))
                     .text_color(color),
             )
@@ -621,7 +633,7 @@ pub fn render_top_bar(
                     d.child(
                         svg_icon_btn(
                             "top-expand-sb",
-                            CTRL_SIDEBAR_SVG,
+                            Icon::Sidebar,
                             15.0,
                             hex_rgba(theme.text_primary, 0.9),
                             hover_bg,
@@ -635,7 +647,7 @@ pub fn render_top_bar(
                         d.child(attach_top_bar_ctx(
                             svg_icon_btn(
                                 "top-back",
-                                CTRL_BACK_SVG,
+                                Icon::Back,
                                 15.0,
                                 hex_rgba(
                                     theme.text_primary,
@@ -657,7 +669,7 @@ pub fn render_top_bar(
                         .child(attach_top_bar_ctx(
                             svg_icon_btn(
                                 "top-fwd",
-                                CTRL_FORWARD_SVG,
+                                Icon::Forward,
                                 15.0,
                                 hex_rgba(
                                     theme.text_primary,
@@ -679,7 +691,7 @@ pub fn render_top_bar(
                         .child(attach_top_bar_ctx(
                             svg_icon_btn(
                                 "top-reload",
-                                CTRL_RELOAD_SVG,
+                                Icon::Reload,
                                 15.0,
                                 hex_rgba(theme.text_muted, 1.0),
                                 hover_bg,
@@ -696,7 +708,7 @@ pub fn render_top_bar(
                         ))
                     })
                     .child({
-                        let mut btn = div()
+                        div()
                             .id("top-site-info-col")
                             .flex()
                             .items_center()
@@ -718,13 +730,8 @@ pub fn render_top_bar(
                                         .update(cx, |c, cx| c.open_site_info_popover(pos, cx));
                                 }),
                             )
-                            .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation());
-                        if let Some(icon_svg) = site_svg {
-                            btn = btn.child(ctrl_svg(icon_svg, 14.0, site_color));
-                        } else {
-                            btn = btn.child(site_fallback);
-                        }
-                        btn
+                            .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
+                            .child(ctrl_svg(site_icon, 14.0, site_color))
                     })
                     .when_some(shield, |d, (paused, blocked)| {
                         d.child(shield_btn("top-shield-col", paused, blocked, cx))
@@ -771,7 +778,7 @@ pub fn render_top_bar(
                                 .hover(move |s| s.bg(hover_bg))
                                 .active(|s| s.bg(rgba(ORBIT_GLASS_ACTIVE)))
                                 .tooltip(tip("Return to Page (Esc)"))
-                                .child(ctrl_svg(CTRL_BACK_SVG, 14.0, back_color))
+                                .child(ctrl_svg(Icon::Back, 14.0, back_color))
                                 .child("Back")
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.controller.update(cx, |c, cx| {
@@ -815,7 +822,7 @@ pub fn render_top_bar(
                                 .hover(move |s| s.bg(hover_bg))
                                 .active(|s| s.bg(rgba(ORBIT_GLASS_ACTIVE)))
                                 .tooltip(tip("Return to Page (Esc)"))
-                                .child(ctrl_svg(CTRL_BACK_SVG, 14.0, back_color))
+                                .child(ctrl_svg(Icon::Back, 14.0, back_color))
                                 .child("Back")
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.controller.update(cx, |c, cx| {
@@ -829,7 +836,7 @@ pub fn render_top_bar(
                         )
                     })
                     .child({
-                        let mut btn = div()
+                        div()
                             .id("top-site-info")
                             .flex()
                             .items_center()
@@ -852,13 +859,8 @@ pub fn render_top_bar(
                                         .update(cx, |c, cx| c.open_site_info_popover(pos, cx));
                                 }),
                             )
-                            .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation());
-                        if let Some(icon_svg) = site_svg {
-                            btn = btn.child(ctrl_svg(icon_svg, 14.0, site_color));
-                        } else {
-                            btn = btn.child(site_fallback);
-                        }
-                        btn
+                            .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
+                            .child(ctrl_svg(site_icon, 14.0, site_color))
                     })
                     .when_some(shield, |d, (paused, blocked)| {
                         d.child(
@@ -929,7 +931,7 @@ pub fn render_top_bar(
                         d.child(attach_top_bar_ctx(
                             svg_icon_btn(
                                 "top-fav-btn",
-                                CTRL_BOOKMARK_SVG,
+                                Icon::Bookmark,
                                 15.0,
                                 if is_fav {
                                     accent_gpui
@@ -961,7 +963,7 @@ pub fn render_top_bar(
                     d.child(attach_top_bar_ctx(
                         svg_icon_btn(
                             "top-split-btn",
-                            CTRL_SPLIT_VIEW_SVG,
+                            Icon::Split,
                             15.0,
                             hex_rgba(theme.text_muted, 1.0),
                             hover_bg,
@@ -980,7 +982,7 @@ pub fn render_top_bar(
                     d.child(attach_top_bar_ctx(
                         svg_icon_btn(
                             "top-find-btn",
-                            CTRL_SEARCH_SVG,
+                            Icon::Search,
                             15.0,
                             hex_rgba(theme.text_muted, 1.0),
                             hover_bg,
@@ -1013,7 +1015,7 @@ pub fn render_top_bar(
                     d.child(attach_top_bar_ctx(
                         svg_icon_btn(
                             "top-reader-btn",
-                            CTRL_READER_SVG,
+                            Icon::Reader,
                             15.0,
                             hex_rgba(theme.text_muted, 1.0),
                             hover_bg,
@@ -1029,8 +1031,11 @@ pub fn render_top_bar(
                 })
                 .when(active_is_web && show_screenshot, |d| {
                     d.child(attach_top_bar_ctx(
-                        icon_btn("top-screenshot-btn", "📷", hover_bg)
-                            .text_color(hex_rgba(theme.text_muted, 1.0))
+                        icon_btn(
+                            "top-screenshot-btn",
+                            ctrl_svg(Icon::Camera, 14., hex_rgba(theme.text_muted, 1.0)),
+                            hover_bg,
+                        )
                             .tooltip(tip("Capture Screenshot (Ctrl+Shift+S)"))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.controller
@@ -1050,7 +1055,7 @@ pub fn render_top_bar(
                             d.child(
                                 svg_icon_btn(
                                     "top-pip-btn",
-                                    CTRL_PIP_SVG,
+                                    Icon::Pip,
                                     15.0,
                                     accent_gpui,
                                     hover_bg,
@@ -1113,7 +1118,7 @@ pub fn render_top_bar(
                                     .object_fit(ObjectFit::Contain)
                                     .into_any_element(),
                                 None => ctrl_svg(
-                                    CTRL_EXTENSIONS_SVG,
+                                    Icon::Extensions,
                                     15.0,
                                     hex_rgba(theme.text_primary, 0.94),
                                 )
@@ -1183,7 +1188,7 @@ pub fn render_top_bar(
                                 .hover(move |s| s.bg(hex_rgba(theme.accent, 0.34)))
                                 .tooltip(tip("Install this extension into Arona"))
                                 .child(ctrl_svg(
-                                    CTRL_EXTENSIONS_SVG,
+                                    Icon::Extensions,
                                     14.0,
                                     hex_rgba(theme.text_primary, 0.98),
                                 ))
@@ -1211,7 +1216,7 @@ pub fn render_top_bar(
                             .hover(move |s| s.bg(hover_bg))
                             .tooltip(tip("Extensions"))
                             .child(ctrl_svg(
-                                CTRL_EXTENSIONS_SVG,
+                                Icon::Extensions,
                                 15.0,
                                 hex_rgba(theme.text_muted, 1.0),
                             ))
@@ -1233,7 +1238,7 @@ pub fn render_top_bar(
                     d.child(attach_top_bar_ctx(
                         svg_icon_btn(
                             "top-settings-btn",
-                            CTRL_SETTINGS_SVG,
+                            Icon::Settings,
                             15.0,
                             hex_rgba(theme.text_muted, 1.0),
                             hover_bg,
@@ -1255,7 +1260,7 @@ pub fn render_top_bar(
                 .child(
                     svg_icon_btn(
                         "win-min",
-                        CTRL_MINIMIZE_SVG,
+                        Icon::Minus,
                         14.0,
                         hex_rgba(theme.text_muted, 1.0),
                         hover_bg,
@@ -1267,9 +1272,9 @@ pub fn render_top_bar(
                     svg_icon_btn(
                         "win-max",
                         if window.is_maximized() {
-                            CTRL_RESTORE_SVG
+                            Icon::Restore
                         } else {
-                            CTRL_MAXIMIZE_SVG
+                            Icon::Maximize
                         },
                         14.0,
                         hex_rgba(theme.text_muted, 1.0),
@@ -1291,7 +1296,7 @@ pub fn render_top_bar(
                 .child(
                     svg_icon_btn(
                         "win-close",
-                        CTRL_CLOSE_WINDOW_SVG,
+                        Icon::CloseWindow,
                         14.0,
                         hex_rgba(theme.text_primary, 0.9),
                         hex_rgba(0xef4444, 0.78),
@@ -1304,19 +1309,11 @@ pub fn render_top_bar(
                 ),
         );
 
-    let is_pure_black_top = frame_bg.r < 0.01 && frame_bg.g < 0.01 && frame_bg.b < 0.01;
-    let top_bar_bg = if is_pure_black_top {
-        frame_gpui
-    } else {
-        to_gpui_rgba(frame_bg.with_alpha(0.32))
-    };
-
     div()
         .w_full()
         .h(px(top_bar_h))
         .flex_none()
         .overflow_hidden()
-        .bg(top_bar_bg)
         .child(bar)
         .into_any_element()
 }
@@ -1409,7 +1406,7 @@ pub fn render_content_body(
         win.drawer_width_spring.value()
     };
     let avail_w =
-        (f32::from(window.viewport_size().width) - effective_sb - effective_dr - left_pad - BEZEL_PAD)
+        (f32::from(window.viewport_size().width) - effective_sb - effective_dr - left_pad - bezel_pad())
             .max(0.0);
 
     let active_is_history = active_tab
@@ -1423,7 +1420,7 @@ pub fn render_content_body(
 
     // 1. Spring-Animated Find-in-Page Bar (opaque backing so transparent window never bleeds through)
     let find_bar = if !full_internal_open && find_h > 1.0 {
-        let find_alpha = (find_h / 42.0).clamp(0.0, 1.0);
+        let (find_alpha, find_fg) = ((find_h / 42.0).clamp(0.0, 1.0), hex_rgba(theme.text_primary, 0.9));
         Some(
             div()
                 .w_full()
@@ -1445,7 +1442,7 @@ pub fn render_content_body(
                         .opacity(find_alpha)
                         .child(div().w(px(280.)).child(win.find_input.clone()))
                         .child(
-                            icon_btn("find-prev", "↑", hover_bg)
+                            icon_btn("find-prev", ctrl_svg(Icon::ChevronUp, 14., find_fg), hover_bg)
                                 .tooltip(tip("Previous match"))
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     let q = this.find_input.read(cx).text().to_owned();
@@ -1456,7 +1453,7 @@ pub fn render_content_body(
                                 })),
                         )
                         .child(
-                            icon_btn("find-next", "↓", hover_bg)
+                            icon_btn("find-next", ctrl_svg(Icon::ChevronDown, 14., find_fg), hover_bg)
                                 .tooltip(tip("Next match"))
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     let q = this.find_input.read(cx).text().to_owned();
@@ -1469,7 +1466,7 @@ pub fn render_content_body(
                         .child(
                             svg_icon_btn(
                                 "find-close",
-                                CTRL_CLOSE_TAB_SVG,
+                                Icon::Close,
                                 14.0,
                                 hex_rgba(theme.text_muted, 0.95),
                                 hover_bg,
@@ -1572,26 +1569,35 @@ pub fn render_content_body(
                             .flex()
                             .items_center()
                             .gap_0p5()
-                            .when(idx == 0, |d| {
-                                d.child(
-                                    icon_btn(
-                                        SharedString::from(format!("split-swap-{idx}")),
-                                        "⇄",
-                                        hover_bg,
-                                    )
-                                    .tooltip(tip("Swap Split Panes"))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        this.controller.update(cx, |c, cx| {
-                                            c.execute_action(BrowserAction::SwapSplitPanes, cx);
-                                        });
-                                    })),
-                                )
-                            })
+                            .children(
+                                [(Icon::Back, "Back"), (Icon::Forward, "Forward"), (Icon::Reload, "Reload"), (Icon::Swap, "Swap with Next Pane")]
+                                    .into_iter()
+                                    .enumerate()
+                                    .filter(|&(k, _)| k < 3 || idx + 1 < sp.panes.len())
+                                    .map(|(k, (icon, label))| {
+                                        svg_icon_btn(SharedString::from(format!("split-nav-{idx}-{k}")), icon, 14.0, hex_rgba(theme.text_muted, 0.95), hover_bg)
+                                            .tooltip(tip(label))
+                                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                this.controller.update(cx, |c, cx| match k {
+                                                    0 => c.go_back(tid, cx),
+                                                    1 => c.go_forward(tid, cx),
+                                                    2 => c.engine.reload(tid),
+                                                    _ => {
+                                                        if let Some(sp) = c.data.active_space_mut().and_then(|s| s.split.as_mut()) {
+                                                            sp.swap_panes(idx, idx + 1);
+                                                        }
+                                                        c.mark_dirty(cx);
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            }))
+                                    }),
+                            )
                             .child(
                                 svg_icon_btn(
                                     SharedString::from(format!("split-close-{idx}")),
-                                    CTRL_CLOSE_TAB_SVG,
+                                    Icon::Close,
                                     14.0,
                                     hex_rgba(theme.text_muted, 0.95),
                                     hover_bg,
@@ -1619,13 +1625,7 @@ pub fn render_content_body(
                         .bg(hex_rgba(theme.border, 0.7))
                         .cursor_ew_resize()
                         .hover(|s| s.bg(accent_gpui))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, ev: &MouseDownEvent, _, _| {
-                                this.dragging_split_divider = Some(idx);
-                                this.split_drag_start_x = f32::from(ev.position.x);
-                            }),
-                        )
+                        .on_mouse_down(MouseButton::Left, cx.listener(split_divider_down(idx)))
                         .into_any_element(),
                 );
             }
@@ -1637,7 +1637,7 @@ pub fn render_content_body(
             .w_full()
             .bg(frame_gpui)
             .pl(px(left_pad))
-            .pr(px(BEZEL_PAD))
+            .pr(px(bezel_pad()))
             .children(children)
     });
 
@@ -1784,13 +1784,7 @@ pub fn render_content_body(
                         .bg(frame_gpui)
                         .cursor_ew_resize()
                         .hover(|s| s.bg(accent_gpui))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, ev: &MouseDownEvent, _, _| {
-                                this.dragging_split_divider = Some(idx);
-                                this.split_drag_start_x = f32::from(ev.position.x);
-                            }),
-                        )
+                        .on_mouse_down(MouseButton::Left, cx.listener(split_divider_down(idx)))
                         .into_any_element(),
                 );
             }
@@ -1822,7 +1816,7 @@ pub fn render_content_body(
 
     let top_bar_h = win.top_bar_height_spring.value();
     let effective_top_bar_h = if top_bar_h <= 0.5 { 0.0 } else { top_bar_h };
-    let top_bezel_h = (BEZEL_PAD - effective_top_bar_h).max(0.0);
+    let top_bezel_h = (bezel_pad() - effective_top_bar_h).max(0.0);
     let top_bezel = (top_bezel_h > 0.25).then(|| {
         div()
             .h(px(top_bezel_h))
@@ -1846,18 +1840,18 @@ pub fn render_content_body(
                     d.child(div().w(px(left_pad)).h_full().flex_none().bg(frame_gpui))
                 })
                 .child(inner_viewport)
-                .child(div().w(px(BEZEL_PAD)).h_full().flex_none().bg(frame_gpui)),
+                .child(div().w(px(bezel_pad())).h_full().flex_none().bg(frame_gpui)),
         )
-        .child(div().h(px(BEZEL_PAD)).w_full().flex_none().bg(frame_gpui));
+        .child(div().h(px(bezel_pad())).w_full().flex_none().bg(frame_gpui));
 
     let save_bar = if !full_internal_open {
         pending_save.map(|save| {
             let prompt = if save.username.trim().is_empty() {
-                format!("🔑 Save password for {}?", save.host)
+                format!("Save password for {}?", save.host)
             } else if save.is_update {
-                format!("🔑 Update password for {} ({})?", save.host, save.username)
+                format!("Update password for {} ({})?", save.host, save.username)
             } else {
-                format!("🔑 Save password for {} ({})?", save.host, save.username)
+                format!("Save password for {} ({})?", save.host, save.username)
             };
             div()
                 .flex()
@@ -1990,7 +1984,7 @@ pub fn render_content_body(
                                 .items_center()
                                 .justify_center()
                                 .child(ctrl_svg(
-                                    CTRL_SPLIT_VIEW_SVG,
+                                    Icon::Split,
                                     18.0,
                                     hex_rgba(text_primary, 0.96),
                                 )),

@@ -17,8 +17,8 @@ use crate::browser_window::BrowserWindow;
 use crate::state::BrowserController;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme_util::{
-    LINEAR_CANVAS, LINEAR_CARD, LINEAR_CTRL, LINEAR_RAIL, format_relative_timestamp, hex_rgba,
-    icon_btn, subtle_white,
+    Icon, LINEAR_CANVAS, LINEAR_CARD, LINEAR_CTRL, LINEAR_RAIL, ctrl_svg,
+    format_relative_timestamp, hex_rgba, icon_btn, subtle_white,
 };
 
 const ALL_CARD_KINDS: &[EaselCardKind] = &[
@@ -367,10 +367,7 @@ fn render_easel_card(
                     .update(cx, |c, cx| c.open_url_in_new_tab(target, true, cx));
             }))
             .child(
-                div()
-                    .text_size(px(10.))
-                    .text_color(hex_rgba(badge_col, 0.95))
-                    .child("↗"),
+                ctrl_svg(Icon::External, 10., hex_rgba(badge_col, 0.95)),
             )
             .child(
                 div()
@@ -438,10 +435,9 @@ fn render_easel_card(
                         .child(
                             icon_btn(
                                 SharedString::from(format!("easel-card-del-{idx}")),
-                                "✕",
+                                ctrl_svg(Icon::Close, 12., hex_rgba(0x8A8F9E, 0.78)),
                                 subtle_white(0.08),
                             )
-                            .text_color(hex_rgba(0x8A8F9E, 0.78))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.controller.update(cx, |c, cx| {
                                     c.delete_easel_card(board_id, card_id, cx);
@@ -599,13 +595,8 @@ pub fn render_easels_page(
                                     .w(px(18.))
                                     .h(px(18.))
                                     .rounded_sm()
-                                    .text_size(px(10.))
-                                    .text_color(hex_rgba(0x6B7080, 0.55))
                                     .cursor_pointer()
-                                    .hover(|s| {
-                                        s.bg(subtle_white(0.09))
-                                            .text_color(hex_rgba(0xF5F6FA, 0.95))
-                                    })
+                                    .hover(|s| s.bg(subtle_white(0.09)))
                                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                         cx.stop_propagation();
                                         if this.selected_easel_id == Some(bid) {
@@ -614,7 +605,7 @@ pub fn render_easels_page(
                                         this.controller
                                             .update(cx, |c, cx| c.delete_easel(bid, cx));
                                     }))
-                                    .child("✕"),
+                                    .child(ctrl_svg(Icon::Close, 10., hex_rgba(0x8A8F9E, 0.8))),
                             ),
                     )
                     .into_any_element()

@@ -1,0 +1,330 @@
+//! Top of the sidebar: window/nav row, address pill and the Favorites grid.
+
+use super::*;
+
+/// True for hosts on this machine or the local network (private/loopback/link-local IPs,
+/// `localhost`, mDNS `.local` and common home-router suffixes).
+fn is_local_host(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+        }
+        Err(_) => {
+            host == "localhost"
+                || [".localhost", ".local", ".lan", ".home.arpa", ".internal"]
+                    .iter()
+                    .any(|s| host.ends_with(s))
+        }
+    }
+}
+
+/// Leading icon and optional badge for the address pill. Badges only state facts:
+/// "Local" for local-network hosts, "Not secure" for plain http on a public host.
+pub(super) fn address_kind(url: &str) -> (Icon, Option<&'static str>) {
+    let lower = url.trim().to_ascii_lowercase();
+    if arona_core::url_util::is_new_tab_url(url) {
+        return (Icon::Search, None);
+    }
+    if lower.starts_with("file:") {
+        return (Icon::File, Some("File"));
+    }
+    if lower.starts_with("chrome-extension://")
+        || lower.starts_with("extension://")
+        || lower.starts_with("arona-ext://")
+    {
+        return (Icon::Extensions, Some("Extension"));
+    }
+    if !arona_core::url_util::is_web_url(url) {
+        return (Icon::Globe, None);
+    }
+    let host = arona_core::url_util::extract_host(url).unwrap_or_default();
+    if is_local_host(&host) {
+        (Icon::Server, Some("Local"))
+    } else if lower.starts_with("https://") {
+        (Icon::Lock, None)
+    } else {
+        (Icon::Alert, Some("Not secure"))
+    }
+}
+
+/// Small grey pill used in the address bar ("Local", "Not secure").
+fn badge(text: &'static str, pal: Palette) -> Div {
+    div()
+        .flex_none()
+        .px(px(7.))
+        .py(px(3.))
+        .rounded(px(6.))
+        .bg(pal.chip)
+        .text_size(px(11.))
+        .line_height(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(pal.badge_text)
+        .child(text)
+}
+
+pub(super) fn render(s: &Sb, is_maximized: bool, cx: &Context<BrowserWindow>) -> [AnyElement; 3] {
+    let (pal, data) = (s.pal, &s.ctrl.data);
+    let active_tab = data.active_tab();
+    let fav_icon_px = f32::from(data.effective_favorite_icon_size());
+    let fav_tile_h = fav_icon_px + 22.0;
+
+    // 1. Top row: sidebar toggle, window drag strip, Back / Forward / Reload.
+    let can_back = active_tab.is_some_and(|t| t.can_go_back);
+    let can_fwd = active_tab.is_some_and(|t| t.can_go_forward);
+    let nav_btn = |id: &'static str, data: Icon, enabled: bool, tip_label: &'static str| {
+        square_btn(id, 28.0, pal)
+            .tooltip(pal.tip(tip_label))
+            .child(icon(data, 16.0, if enabled { pal.icon } else { pal.dim }))
+    };
+    // Same height as the content frame's top bar, so both rows of controls line up.
+    let top_row = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(2.))
+        .h(px(crate::content_frame::TOP_CHROME_HEIGHT))
+        .child(
+            nav_btn("sb-collapse", Icon::Sidebar, true, "Hide Sidebar (Ctrl+S)")
+                .on_click(on_ctrl(cx, |c, cx| c.toggle_sidebar(cx))),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(8.))
+                .when(!is_maximized, |d| {
+                    d.h(px(crate::content_frame::TOP_CHROME_HEIGHT - 4.0))
+                })
+                .when(is_maximized, |d| d.h_full())
+                .window_control_area(WindowControlArea::Drag),
+        )
+        .child(
+            nav_btn("sb-back", Icon::Back, can_back, "Back (Alt+Left)")
+                .on_click(on_ctrl(cx, |c, cx| {
+                    c.data.active_tab_id().map(|id| c.go_back(id, cx))
+                })),
+        )
+        .child(
+            nav_btn("sb-fwd", Icon::Forward, can_fwd, "Forward (Alt+Right)")
+                .on_click(on_ctrl(cx, |c, cx| {
+                    c.data.active_tab_id().map(|id| c.go_forward(id, cx))
+                })),
+        )
+        .child(
+            nav_btn("sb-reload", Icon::Reload, true, "Reload (Ctrl+R)")
+                .on_click(on_ctrl(cx, |c, _| {
+                    c.data.active_tab_id().map(|id| c.engine.reload(id))
+                })),
+        );
+
+    // 2. Address pill (host, kind icon, fact badge) + Extension Cluster trigger.
+    let host = active_tab.map(|t| display_host(&t.url)).unwrap_or_default();
+    let url_display = if host.is_empty() || host == "about:blank" || host == "newtab" {
+        "New Tab".to_owned()
+    } else {
+        host
+    };
+    let (addr_icon, addr_badge) = active_tab.map_or((Icon::Search, None), |t| address_kind(&t.url));
+    let url_pill = div()
+        .id("sb-url-pill")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(10.))
+        // Same height as a favorite tile, so both follow the favorite icon size.
+        .h(px(fav_tile_h))
+        .pl(px(12.))
+        .pr(px(8.))
+        .mb(px(6.))
+        .rounded(px(10.))
+        .bg(pal.surface)
+        .cursor_pointer()
+        .hover(move |s| s.bg(pal.surface_hover))
+        .tooltip(pal.tip("Search or Edit URL (Ctrl+L)"))
+        .on_click(on_ctrl(cx, |c, cx| {
+            let cur = c
+                .data
+                .active_tab()
+                .map(|t| t.url.clone())
+                .unwrap_or_default();
+            c.open_command_bar(cur, CommandBarMode::EditCurrentUrl, cx);
+        }))
+        .child(icon(addr_icon, 16.0, pal.accent))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(14.))
+                .text_color(pal.text)
+                .truncate()
+                .child(SharedString::from(url_display)),
+        )
+        .when_some(addr_badge.filter(|_| !s.compact), |d, b| {
+            d.child(badge(b, pal))
+        })
+        .child(
+            square_btn("sb-ext-cluster-btn", 24.0, pal)
+                .rounded(px(6.))
+                .hover(move |s| s.bg(pal.chip))
+                .tooltip(pal.tip("Extensions"))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let pos = ev.position;
+                        this.controller
+                            .update(cx, |c, cx| c.open_extension_cluster(pos, cx));
+                    }),
+                )
+                .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
+                .child(icon(Icon::Extensions, 14.0, pal.icon)),
+        );
+
+    // 3. Icon-only Favorites grid (profile-scoped, drag reorder & drop-to-promote).
+    let fav_tiles: Vec<AnyElement> = s
+        .favorite_ids()
+        .filter_map(|tid| s.entry(tid))
+        .map(|(tab, fav_icon, is_loaded)| {
+            let tid = tab.id;
+            let is_active = s.visible_ids.contains(&tid);
+            let tile = div()
+                .id(SharedString::from(format!("fav-{}", tid.0)))
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w_full()
+                .min_w_0()
+                .h(px(fav_tile_h))
+                .rounded(px(10.))
+                .border_1()
+                .bg(if is_active { pal.active } else { pal.surface })
+                .border_color(if is_active {
+                    pal.accent
+                } else {
+                    transparent_black().into()
+                })
+                .hover(move |s| {
+                    s.bg(if is_active {
+                        pal.active_hover
+                    } else {
+                        pal.surface_hover
+                    })
+                })
+                .cursor_pointer()
+                .tooltip(pal.tip(tab_tooltip_text(tab.display_title(), &tab.url)));
+            tab_drag(tile, tid, tab.display_title().to_owned(), s, cx)
+                .drag_over::<DraggedTab>(move |style, _, _, _| {
+                    style.border_color(pal.accent).bg(pal.chip)
+                })
+                .on_drop(on_tab_drop(cx, move |c, id, cx| {
+                    c.promote_to_favorite_at(id, Some(tid), cx)
+                }))
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.controller
+                            .update(cx, |c, cx| c.close_tab_without_switching(tid, cx));
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let pos = ev.position;
+                        let Some(tab) = this.controller.read(cx).data.tabs.get(&tid) else {
+                            return;
+                        };
+                        let items = super::tabs::build_favorite_context_menu(tab);
+                        this.controller
+                            .update(cx, |c, cx| c.open_context_menu(pos, items, cx));
+                    }),
+                )
+                .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.controller.update(cx, |c, cx| {
+                        if ev.click_count() >= 2 {
+                            c.reset_pinned_to_origin(tid, cx);
+                        } else {
+                            c.activate_tab(tid, cx);
+                        }
+                    });
+                }))
+                .child(render_site_icon(
+                    SharedString::from(format!("fav-spin-{}", tid.0)),
+                    fav_icon,
+                    &tab.url,
+                    tab.display_title(),
+                    tab.is_loading,
+                    fav_icon_px,
+                    &s.theme,
+                ))
+                // Loaded (or audible) but not on screen: small dot under the icon.
+                .when(!is_active && (is_loaded || tab.is_playing_audio), |d| {
+                    let dot = if tab.is_playing_audio {
+                        pal.accent
+                    } else {
+                        pal.dim
+                    };
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom(px(4.))
+                            .left_0()
+                            .right_0()
+                            .flex()
+                            .justify_center()
+                            .child(div().w(px(4.)).h(px(4.)).rounded_full().bg(dot)),
+                    )
+                })
+                .into_any_element()
+        })
+        .collect();
+
+    let favorites = div()
+        .id("sb-fav-scroll")
+        .flex_none()
+        // Three rows of tiles; more scroll.
+        .max_h(px(3.0 * fav_tile_h + 2.0 * 6.0))
+        .overflow_y_scroll()
+        .mb(px(BLOCK_GAP))
+        .on_drop(on_tab_drop(cx, |c, id, cx| {
+            c.promote_to_favorite_at(id, None, cx)
+        }))
+        .child(if fav_tiles.is_empty() {
+            div()
+                .w_full()
+                .h(px(fav_tile_h))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(pal.chip)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(pal.label)
+                .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface_hover))
+                .child("Drop tab here for Favorites")
+        } else {
+            div()
+                .w_full()
+                .grid()
+                // Design default is 3 columns; an explicit user setting wins.
+                .grid_cols(
+                    data.favorites_per_row
+                        .map_or(3, |n| u16::from(n.clamp(1, 6))),
+                )
+                .gap(px(6.))
+                .rounded(px(10.))
+                .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface))
+                .children(fav_tiles)
+        });
+
+    [
+        top_row.into_any_element(),
+        url_pill.into_any_element(),
+        favorites.into_any_element(),
+    ]
+}
