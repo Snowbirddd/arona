@@ -1304,25 +1304,6 @@ fn read_u64_le(bytes: &[u8], offset: usize) -> u64 {
     ])
 }
 
-#[cfg(windows)]
-struct WinHttpHandle(*mut core::ffi::c_void);
-
-#[cfg(windows)]
-impl Drop for WinHttpHandle {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                let _ = windows::Win32::Networking::WinHttp::WinHttpCloseHandle(self.0);
-            }
-        }
-    }
-}
-
-#[cfg(windows)]
-fn wide_null(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 #[cfg(any(windows, test))]
 fn validate_store_download_url(url: &Url) -> Result<String, String> {
     if url.scheme() != "https" {
@@ -1367,200 +1348,30 @@ fn validate_store_download_url(url: &Url) -> Result<String, String> {
 
 #[cfg(windows)]
 fn winhttp_download_with_redirects(initial_url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
-    use windows::Win32::Networking::WinHttp::{
-        INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
-        WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION,
-        WINHTTP_QUERY_STATUS_CODE, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
-        WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-        WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+    let spec = crate::winhttp::HttpRequest {
+        agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        method: "GET",
+        url: initial_url,
+        headers: "",
+        body: &[],
+        timeouts: [15_000, 15_000, 30_000, 60_000],
+        max_redirects: 10,
+        max_bytes,
+        limit_label: "Extension download exceeds 512 MiB limit",
     };
-    use windows_core::PCWSTR;
-
-    let agent_w = wide_null("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
-    let mut raw_session = unsafe {
-        WinHttpOpen(
-            PCWSTR(agent_w.as_ptr()),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        )
-    };
-    if raw_session.is_null() {
-        raw_session = unsafe {
-            WinHttpOpen(
-                PCWSTR(agent_w.as_ptr()),
-                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                PCWSTR::null(),
-                PCWSTR::null(),
-                0,
-            )
-        };
+    let (status_code, out) = crate::winhttp::request(&spec, |_, next| {
+        validate_store_download_url(next).map(|_| ())
+    })?;
+    if status_code == 204 {
+        return Err("Extension package is not available on store (HTTP 204)".to_owned());
     }
-    if raw_session.is_null() {
-        return Err(format!(
-            "WinHttpOpen failed: {}",
-            windows_core::Error::from_thread()
-        ));
+    if !(200..300).contains(&status_code) {
+        return Err(format!("Store download failed with HTTP {status_code}"));
     }
-    let session = WinHttpHandle(raw_session);
-    unsafe {
-        let _ = WinHttpSetTimeouts(session.0, 15_000, 15_000, 30_000, 60_000);
+    if out.is_empty() {
+        return Err("Store returned an empty extension payload".to_owned());
     }
-
-    let mut current_url = Url::parse(initial_url)
-        .map_err(|e| format!("Invalid store download URL: {e}"))?;
-
-    for _hop in 0..10 {
-        let host = validate_store_download_url(&current_url)?;
-        let port = current_url.port().unwrap_or(INTERNET_DEFAULT_HTTPS_PORT);
-        let path_and_query = match current_url.query() {
-            Some(q) => format!("{}?{q}", current_url.path()),
-            None => current_url.path().to_owned(),
-        };
-
-        let host_w = wide_null(&host);
-        let raw_connect = unsafe { WinHttpConnect(session.0, PCWSTR(host_w.as_ptr()), port, 0) };
-        if raw_connect.is_null() {
-            return Err(format!(
-                "WinHttpConnect({host}) failed: {}",
-                windows_core::Error::from_thread()
-            ));
-        }
-        let connect = WinHttpHandle(raw_connect);
-
-        let verb_w = wide_null("GET");
-        let path_w = wide_null(&path_and_query);
-        let raw_req = unsafe {
-            WinHttpOpenRequest(
-                connect.0,
-                PCWSTR(verb_w.as_ptr()),
-                PCWSTR(path_w.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                std::ptr::null(),
-                WINHTTP_FLAG_SECURE,
-            )
-        };
-        if raw_req.is_null() {
-            return Err(format!(
-                "WinHttpOpenRequest failed: {}",
-                windows_core::Error::from_thread()
-            ));
-        }
-        let req = WinHttpHandle(raw_req);
-
-        let redirect_never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
-        unsafe {
-            let _ = WinHttpSetOption(
-                Some(req.0.cast_const()),
-                WINHTTP_OPTION_REDIRECT_POLICY,
-                Some(&redirect_never),
-            );
-        }
-
-        unsafe { WinHttpSendRequest(req.0, None, None, 0, 0, 0) }
-            .map_err(|e| format!("WinHttpSendRequest failed: {e}"))?;
-        unsafe { WinHttpReceiveResponse(req.0, std::ptr::null_mut()) }
-            .map_err(|e| format!("WinHttpReceiveResponse failed: {e}"))?;
-
-        let mut status_code = 0_u32;
-        let mut status_len = std::mem::size_of::<u32>() as u32;
-        let mut hdr_index = 0_u32;
-        unsafe {
-            WinHttpQueryHeaders(
-                req.0,
-                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                PCWSTR::null(),
-                Some((&mut status_code as *mut u32).cast()),
-                &mut status_len,
-                &mut hdr_index,
-            )
-        }
-        .map_err(|e| format!("WinHttpQueryHeaders(status) failed: {e}"))?;
-
-        if matches!(status_code, 301 | 302 | 303 | 307 | 308) {
-            let mut loc_bytes = 0_u32;
-            let mut loc_idx = 0_u32;
-            let _ = unsafe {
-                WinHttpQueryHeaders(
-                    req.0,
-                    WINHTTP_QUERY_LOCATION,
-                    PCWSTR::null(),
-                    None,
-                    &mut loc_bytes,
-                    &mut loc_idx,
-                )
-            };
-            if loc_bytes == 0 {
-                return Err(format!("HTTP {status_code} redirect missing Location header"));
-            }
-            let mut buf = vec![0_u16; (loc_bytes as usize / 2) + 2];
-            let mut actual_bytes = (buf.len() * 2) as u32;
-            let mut loc_idx2 = 0_u32;
-            unsafe {
-                WinHttpQueryHeaders(
-                    req.0,
-                    WINHTTP_QUERY_LOCATION,
-                    PCWSTR::null(),
-                    Some(buf.as_mut_ptr().cast()),
-                    &mut actual_bytes,
-                    &mut loc_idx2,
-                )
-            }
-            .map_err(|e| format!("WinHttpQueryHeaders(Location) failed: {e}"))?;
-            let chars_len = (actual_bytes as usize / 2).min(buf.len());
-            let loc = String::from_utf16_lossy(&buf[..chars_len])
-                .trim_end_matches('\0')
-                .trim()
-                .to_owned();
-            current_url = current_url
-                .join(&loc)
-                .map_err(|e| format!("Invalid redirect URL '{loc}': {e}"))?;
-            continue;
-        }
-
-        if status_code == 204 {
-            return Err("Extension package is not available on store (HTTP 204)".to_owned());
-        }
-        if !(200..300).contains(&status_code) {
-            return Err(format!("Store download failed with HTTP {status_code}"));
-        }
-
-        let mut out = Vec::new();
-        loop {
-            let mut avail = 0_u32;
-            unsafe { WinHttpQueryDataAvailable(req.0, &mut avail) }
-                .map_err(|e| format!("WinHttpQueryDataAvailable failed: {e}"))?;
-            if avail == 0 {
-                break;
-            }
-            let remaining = max_bytes.saturating_sub(out.len());
-            if remaining == 0 {
-                return Err("Extension download exceeds 512 MiB limit".to_owned());
-            }
-            let chunk_len = (avail as usize).min(64 * 1024).min(remaining + 1);
-            let mut buf = vec![0_u8; chunk_len];
-            let mut read = 0_u32;
-            unsafe { WinHttpReadData(req.0, buf.as_mut_ptr().cast(), chunk_len as u32, &mut read) }
-                .map_err(|e| format!("WinHttpReadData failed: {e}"))?;
-            if read == 0 {
-                break;
-            }
-            if out.len().saturating_add(read as usize) > max_bytes {
-                return Err("Extension download exceeds 512 MiB limit".to_owned());
-            }
-            out.extend_from_slice(&buf[..read as usize]);
-        }
-
-        if out.is_empty() {
-            return Err("Store returned an empty extension payload".to_owned());
-        }
-        return Ok(out);
-    }
-
-    Err("Too many redirects while downloading extension CRX".to_owned())
+    Ok(out)
 }
 
 #[cfg(test)]

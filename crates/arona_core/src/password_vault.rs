@@ -4,12 +4,9 @@
 //! payload is serialized to JSON and encrypted via `CryptProtectData` (`CRYPTPROTECT_UI_FORBIDDEN`)
 //! before being written atomically to `passwords.vault.json`.
 
-use std::fs;
 use std::net::IpAddr;
 use std::path::Path;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -261,55 +258,12 @@ pub fn generate_password(opts: PasswordGenOptions) -> Result<String, String> {
     Ok(out.into_iter().collect())
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct VaultEnvelope {
-    version: u32,
-    encoding: String,
-    ciphertext: String,
-}
-
 impl PasswordVault {
     /// Loads and decrypts the vault from `path`.
     /// Returns `Ok(Self::default())` when `path` does not exist; returns `Err` (and backs up
     /// the corrupt file to `<path>.corrupt`) if an existing file cannot be parsed or decrypted.
     pub fn load_checked(path: &Path) -> Result<Self, String> {
-        let raw = match fs::read_to_string(path) {
-            Ok(raw) => raw,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(format!("read vault failed: {e}")),
-        };
-        let env = match serde_json::from_str::<VaultEnvelope>(&raw) {
-            Ok(env) => env,
-            Err(e) => {
-                crate::store::backup_corrupt_file(path);
-                return Err(format!("parse vault envelope failed: {e}"));
-            }
-        };
-        if env.encoding != "dpapi-base64" {
-            crate::store::backup_corrupt_file(path);
-            return Err(format!("unsupported vault encoding: {}", env.encoding));
-        }
-        let cipher = match BASE64_STANDARD.decode(env.ciphertext.trim()) {
-            Ok(cipher) => cipher,
-            Err(e) => {
-                crate::store::backup_corrupt_file(path);
-                return Err(format!("decode vault ciphertext failed: {e}"));
-            }
-        };
-        let plain = match dpapi_unprotect(&cipher) {
-            Ok(plain) => plain,
-            Err(e) => {
-                crate::store::backup_corrupt_file(path);
-                return Err(format!("decrypt vault failed: {e}"));
-            }
-        };
-        match serde_json::from_slice::<Self>(&plain) {
-            Ok(vault) => Ok(vault),
-            Err(e) => {
-                crate::store::backup_corrupt_file(path);
-                Err(format!("parse vault payload failed: {e}"))
-            }
-        }
+        crate::store::load_dpapi_json(path, "vault", false)
     }
 
     /// Loads and decrypts the vault from `path`, falling back to an empty vault if missing or unreadable.
@@ -329,18 +283,7 @@ impl PasswordVault {
 
     /// Encrypts the vault using Windows DPAPI and persists it atomically to `path`.
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        let plain =
-            serde_json::to_vec(self).map_err(|e| format!("serialize vault failed: {e}"))?;
-        let cipher = dpapi_protect(&plain)?;
-        let env = VaultEnvelope {
-            version: 1,
-            encoding: "dpapi-base64".to_owned(),
-            ciphertext: BASE64_STANDARD.encode(&cipher),
-        };
-        let json = serde_json::to_string_pretty(&env)
-            .map_err(|e| format!("serialize envelope failed: {e}"))?;
-        crate::store::atomic_write_bytes(path, json.as_bytes())
-            .map_err(|e| format!("save vault failed: {e}"))
+        crate::store::save_dpapi_json(path, self, "vault", false, true)
     }
 
     /// Inserts or updates a credential entry deduplicated by `(host_or_url, username)`.
@@ -505,7 +448,9 @@ impl PasswordVault {
             return Some(if same_port { 100 } else { 90 });
         }
 
-        if registrable_domain(clean_entry) == registrable_domain(clean_page) {
+        if crate::url_util::registrable_domain(clean_entry)
+            == crate::url_util::registrable_domain(clean_page)
+        {
             return Some(70);
         }
 
@@ -602,65 +547,6 @@ fn is_local_or_private_host(host: &str) -> bool {
         || host.ends_with(".internal")
 }
 
-fn registrable_domain(clean_host: &str) -> String {
-    const TWO_LABEL_PUBLIC_SUFFIXES: &[&str] = &[
-        "co.uk",
-        "org.uk",
-        "ac.uk",
-        "gov.uk",
-        "com.au",
-        "net.au",
-        "org.au",
-        "edu.au",
-        "co.jp",
-        "ac.jp",
-        "ne.jp",
-        "or.jp",
-        "com.br",
-        "com.cn",
-        "co.nz",
-        "net.nz",
-        "co.kr",
-        "co.in",
-        "co.za",
-        "com.mx",
-        "com.tr",
-        "com.sg",
-        "com.tw",
-        "com.hk",
-        "com.ar",
-        "com.co",
-        "com.ua",
-        "github.io",
-        "gitlab.io",
-        "workers.dev",
-        "pages.dev",
-        "azurewebsites.net",
-        "appspot.com",
-        "cloudfront.net",
-        "blogspot.com",
-        "vercel.app",
-        "netlify.app",
-        "herokuapp.com",
-        "railway.app",
-        "onrender.com",
-        "fly.dev",
-        "web.app",
-        "firebaseapp.com",
-        "amazonaws.com",
-    ];
-    let labels: Vec<&str> = clean_host.split('.').filter(|s| !s.is_empty()).collect();
-    if labels.len() <= 2 {
-        return clean_host.to_owned();
-    }
-    let last_two = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
-    if TWO_LABEL_PUBLIC_SUFFIXES.contains(&last_two.as_str()) {
-        labels[labels.len().saturating_sub(3)..].join(".")
-    } else {
-        last_two
-    }
-}
-
 /// Encrypts `plain` under the current Windows user's DPAPI key without interactive UI.
 #[cfg(windows)]
 pub(crate) fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
@@ -755,6 +641,8 @@ pub(crate) fn dpapi_unprotect(_cipher: &[u8]) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]

@@ -87,7 +87,10 @@ impl BrowserController {
             return;
         }
         self.pending_page_context_menu_id = Some(info.request_id);
-        let peek_win = self.peek_sessions.get(&info.tab_id).map(|p| p.window_handle);
+        let peek_win = self
+            .peek_sessions
+            .get(&info.tab_id)
+            .and_then(|p| p.window_handle);
         let anchor_px = point(px(info.client_x_px as f32), px(info.client_y_px as f32));
         self.open_context_menu_inner(anchor_px, true, peek_win, items, cx);
     }
@@ -172,19 +175,7 @@ impl BrowserController {
                     Bounds::centered(resolved_display_id, size(px(menu_w), px(menu_h)), cx)
                 };
 
-                let options = WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: None,
-                    focus: true,
-                    show: true,
-                    kind: WindowKind::PopUp,
-                    is_movable: false,
-                    is_resizable: false,
-                    is_minimizable: false,
-                    display_id: resolved_display_id,
-                    window_background: WindowBackgroundAppearance::Transparent,
-                    ..Default::default()
-                };
+                let options = crate::theme_util::popup_window_options(bounds, resolved_display_id);
 
                 let ctrl_for_view = controller_entity.clone();
                 let task = cx.open_window(options, move |window, cx| {
@@ -494,19 +485,7 @@ impl BrowserController {
                     (None, None, None) => Bounds::centered(display_id, size(px(900.), px(640.)), cx),
                 };
 
-                let options = WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: None,
-                    focus: true,
-                    show: true,
-                    kind: WindowKind::PopUp,
-                    is_movable: false,
-                    is_resizable: false,
-                    is_minimizable: false,
-                    display_id,
-                    window_background: WindowBackgroundAppearance::Transparent,
-                    ..Default::default()
-                };
+                let options = crate::theme_util::popup_window_options(bounds, display_id);
 
                 let ctrl_for_view = controller_entity.clone();
                 let task = cx.open_window(options, move |window, cx| {
@@ -781,7 +760,9 @@ impl BrowserController {
             ShortcutKey::ToggleFullscreen => self.execute_action(BrowserAction::ToggleFullscreen, cx),
             ShortcutKey::OpenHistory => self.open_history_page(cx),
             ShortcutKey::Escape => {
-                if self.fullscreen {
+                if let Some(peek_tid) = self.inline_peek.as_ref().map(|p| p.tab_id) {
+                    self.close_peek_session(peek_tid, cx);
+                } else if self.fullscreen {
                     self.request_fullscreen(false, cx);
                 } else if self.find_bar_open {
                     self.find_bar_open = false;
@@ -1060,10 +1041,18 @@ impl BrowserController {
                 self.open_page_context_menu(info, cx);
             }
             WebEvent::PeekRequested { tab_id, url } => {
-                // Page-posted: only web URLs, only from a tab on screen, one Peek at a time.
+                // Page-posted: only web URLs, not blocked by popup blocker, only from a visible tab, one Peek at a time.
+                let source_url = self.tab_url_for(tab_id).unwrap_or_default();
+                let page_host = extract_host(&source_url).unwrap_or_default();
+                let blocked = self.data.adblock_extra.block_popups
+                    && self
+                        .adblock
+                        .read()
+                        .should_block_popup(&url, &page_host, true, false);
                 if is_http_url(&url)
+                    && !blocked
                     && self.data.visible_tab_ids().contains(&tab_id)
-                    && self.peek_sessions.is_empty()
+                    && self.inline_peek.is_none()
                 {
                     self.open_peek_window(url, PeekMode::Peek, cx);
                 }

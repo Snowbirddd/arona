@@ -154,47 +154,6 @@ pub fn decompress_mozlz4(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn decode_base64(input: &str) -> Option<Vec<u8>> {
-    fn val(b: u8) -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'+' | b'-' => Some(62),
-            b'/' | b'_' => Some(63),
-            _ => None,
-        }
-    }
-
-    let cleaned: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
-    if cleaned.is_empty() {
-        return None;
-    }
-
-    let mut out = Vec::with_capacity((cleaned.len() * 3) / 4);
-    for chunk in cleaned.chunks(4) {
-        if chunk.len() < 2 {
-            break;
-        }
-        let a = val(chunk[0])?;
-        let b = val(chunk[1])?;
-        out.push((a << 2) | (b >> 4));
-
-        if chunk.len() > 2 && chunk[2] != b'=' {
-            let c = val(chunk[2])?;
-            out.push((b << 4) | (c >> 2));
-            if chunk.len() > 3 && chunk[3] != b'=' {
-                let d = val(chunk[3])?;
-                out.push((c << 6) | d);
-            }
-        }
-    }
-    Some(out)
-}
-
 fn extract_png_from_ico(ico: &[u8]) -> Option<Vec<u8>> {
     const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
     if ico.len() >= 6 && ico[0] == 0 && ico[1] == 0 && ico[2] == 1 && ico[3] == 0 {
@@ -246,7 +205,19 @@ pub fn decode_data_uri_icon(uri: &str) -> Option<(ImportedIconFormat, Vec<u8>)> 
         return None;
     }
     let mime = meta_lower.split(';').next().unwrap_or("");
-    let bytes = decode_base64(payload)?;
+    let bytes = {
+        use base64::Engine as _;
+        let cleaned: String = payload.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+        if cleaned.is_empty() {
+            return None;
+        }
+        base64::engine::general_purpose::STANDARD
+            .decode(&cleaned)
+            .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(&cleaned))
+            .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(&cleaned))
+            .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&cleaned))
+            .ok()?
+    };
 
     match mime {
         "image/png" => {

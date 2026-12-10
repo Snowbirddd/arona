@@ -27,7 +27,8 @@ use gpui::{
 use gpui_platform::application;
 use parking_lot::RwLock;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct PersistedWindowBounds {
     x: f32,
     y: f32,
@@ -86,64 +87,8 @@ impl PersistedWindowBounds {
 
     fn load(path: &Path) -> Option<Self> {
         let raw = fs::read_to_string(path).ok()?;
-        let inner = raw.trim().strip_prefix('{')?.strip_suffix('}')?;
-        let mut out = Self::default();
-        let mut saw_any = false;
-
-        for entry in split_top_level_entries(inner) {
-            let Some((key, raw_val)) = split_key_value(entry) else {
-                continue;
-            };
-            let val = raw_val.trim();
-            match key {
-                "x" => {
-                    if let Ok(v) = val.parse::<f32>()
-                        && v.is_finite()
-                    {
-                        out.x = v;
-                        saw_any = true;
-                    }
-                }
-                "y" => {
-                    if let Ok(v) = val.parse::<f32>()
-                        && v.is_finite()
-                    {
-                        out.y = v;
-                        saw_any = true;
-                    }
-                }
-                "width" => {
-                    if let Ok(v) = val.parse::<f32>()
-                        && v.is_finite()
-                    {
-                        out.width = v;
-                        saw_any = true;
-                    }
-                }
-                "height" => {
-                    if let Ok(v) = val.parse::<f32>()
-                        && v.is_finite()
-                    {
-                        out.height = v;
-                        saw_any = true;
-                    }
-                }
-                "maximized" => match val {
-                    "true" => {
-                        out.maximized = true;
-                        saw_any = true;
-                    }
-                    "false" => {
-                        out.maximized = false;
-                        saw_any = true;
-                    }
-                    _ => {}
-                },
-                _ => {}
-            }
-        }
-
-        (saw_any && out.is_valid()).then_some(out)
+        let out: Self = serde_json::from_str(&raw).ok()?;
+        out.is_valid().then_some(out)
     }
 
     fn save(self, path: &Path) {
@@ -153,73 +98,16 @@ impl PersistedWindowBounds {
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let json = format!(
-            "{{\n  \"x\": {},\n  \"y\": {},\n  \"width\": {},\n  \"height\": {},\n  \"maximized\": {}\n}}\n",
-            self.x, self.y, self.width, self.height, self.maximized
-        );
-        let tmp_path = path.with_extension("json.tmp");
-        if fs::write(&tmp_path, json).is_ok() {
-            if path.exists() {
-                let _ = fs::remove_file(path);
+        if let Ok(json) = serde_json::to_string_pretty(&self) {
+            let tmp_path = path.with_extension("json.tmp");
+            if fs::write(&tmp_path, json).is_ok() {
+                if path.exists() {
+                    let _ = fs::remove_file(path);
+                }
+                let _ = fs::rename(&tmp_path, path);
             }
-            let _ = fs::rename(&tmp_path, path);
         }
     }
-}
-
-fn split_top_level_entries(s: &str) -> Vec<&str> {
-    let mut entries = Vec::new();
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut start = 0usize;
-
-    for (idx, b) in s.bytes().enumerate() {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match b {
-            b'"' => in_string = true,
-            b'{' | b'[' => depth += 1,
-            b'}' | b']' => depth = depth.saturating_sub(1),
-            b',' if depth == 0 => {
-                entries.push(&s[start..idx]);
-                start = idx + 1;
-            }
-            _ => {}
-        }
-    }
-    if start < s.len() {
-        entries.push(&s[start..]);
-    }
-    entries
-}
-
-fn split_key_value(entry: &str) -> Option<(&str, &str)> {
-    let rest = entry.trim().strip_prefix('"')?;
-    let mut escaped = false;
-    let mut end_quote = None;
-    for (idx, b) in rest.bytes().enumerate() {
-        if escaped {
-            escaped = false;
-        } else if b == b'\\' {
-            escaped = true;
-        } else if b == b'"' {
-            end_quote = Some(idx);
-            break;
-        }
-    }
-    let end_quote = end_quote?;
-    let key = &rest[..end_quote];
-    let val = rest[end_quote + 1..].trim_start().strip_prefix(':')?;
-    Some((key, val))
 }
 
 #[derive(Debug, Clone)]

@@ -17,8 +17,8 @@ use gpui::{
 
 use crate::state::{BrowserController, hwnd_from_window};
 use crate::theme_util::{
-    CLOSE_X_SVG, MAXIMIZE_SVG, PAUSE_SVG, PLAY_SVG, ROTATE_CCW_SVG, ROTATE_CW_SVG, VOLUME_OFF_SVG,
-    VOLUME_ON_SVG, hex_rgba, subtle_white,
+    CTRL_CLOSE_WINDOW_SVG, CTRL_FULL_SCREEN_SVG, PAUSE_SVG, PLAY_SVG, ROTATE_CCW_SVG,
+    ROTATE_CW_SVG, VOLUME_OFF_SVG, VOLUME_ON_SVG, hex_rgba, subtle_white,
 };
 
 const BAR_H: f32 = 28.0;
@@ -685,12 +685,12 @@ impl Render for PipWindow {
                                     .update(cx, |c, cx| c.toggle_mute_tab(tab_id, cx));
                             })),
                     )
-                    .child(btn("pip-back", MAXIMIZE_SVG).on_click(cx.listener(
+                    .child(btn("pip-back", CTRL_FULL_SCREEN_SVG).on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| {
                             this.controller.update(cx, |c, cx| c.pip_back_to_tab(cx));
                         },
                     )))
-                    .child(btn("pip-close", CLOSE_X_SVG).on_click(cx.listener(
+                    .child(btn("pip-close", CTRL_CLOSE_WINDOW_SVG).on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
                             this.controller.update(cx, |c, cx| {
                                 if c.is_pip_tab(tab_id) {

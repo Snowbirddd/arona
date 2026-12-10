@@ -28,73 +28,7 @@ fn arona_app_icon() -> Arc<Image> {
     }))
 }
 
-fn host_badge_color(host: &str) -> u32 {
-    const PALETTE: &[u32] = &[
-        0x4f46e5, // indigo
-        0x0891b2, // cyan
-        0x059669, // emerald
-        0xd97706, // amber
-        0xdb2777, // pink
-        0x7c3aed, // violet
-        0x2563eb, // blue
-        0xdc2626, // red
-    ];
-    let hash = host
-        .bytes()
-        .fold(5381u32, |acc, b| acc.wrapping_mul(33).wrapping_add(u32::from(b)));
-    PALETTE[(hash as usize) % PALETTE.len()]
-}
-
-fn site_monogram(url: &str, title: &str) -> String {
-    let host = display_host(url);
-    let source = if !host.is_empty() && !host.starts_with("about:") {
-        host.as_str()
-    } else {
-        title
-    };
-    source
-        .chars()
-        .find(|c| c.is_ascii_alphanumeric())
-        .or_else(|| title.chars().next())
-        .unwrap_or('•')
-        .to_uppercase()
-        .to_string()
-}
-
-fn render_site_glyph(favicon: Option<Arc<Image>>, url: &str, title: &str, size_px: f32) -> AnyElement {
-    let img_radius = (size_px * 0.1875).clamp(2.0, 4.0);
-    if let Some(img_arc) = favicon {
-        return img(img_arc)
-            .w(px(size_px))
-            .h(px(size_px))
-            .rounded(px(img_radius))
-            .object_fit(ObjectFit::Contain)
-            .flex_shrink_0()
-            .into_any_element();
-    }
-
-    let host = display_host(url);
-    let badge_bg = host_badge_color(&host);
-    let badge_radius = (size_px * 0.25).max(3.0);
-    let badge_font_px = (size_px * 0.625).round();
-    let ch = site_monogram(url, title);
-
-    div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .w(px(size_px))
-        .h(px(size_px))
-        .rounded(px(badge_radius))
-        .bg(hex_rgba(badge_bg, 0.85))
-        .text_size(px(badge_font_px))
-        .line_height(px(size_px))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(hex_rgba(0xffffff, 0.96))
-        .child(ch)
-        .into_any_element()
-}
+use crate::theme_util::render_site_glyph;
 
 /// Renders the minimalist Arona New Tab Page with clock, search pill, favorites, and recent history.
 pub fn render_new_tab_page(

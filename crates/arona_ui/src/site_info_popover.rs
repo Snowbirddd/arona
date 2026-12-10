@@ -9,21 +9,25 @@ use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity,
     FocusHandle, Focusable, FontWeight, InteractiveElement, KeyDownEvent, MouseButton,
     ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions, div, point, prelude::*, px, size, transparent_black,
+    Subscription, Window, WindowHandle, div, point, prelude::*, px, size, transparent_black,
 };
 
 use crate::state::BrowserController;
-use crate::theme_util::{hairline, hex_rgba, orbit_floating_glass, subtle_white};
+use crate::theme_util::{
+    CTRL_SECURE_SVG, CTRL_SETTINGS_SVG, ctrl_svg, hairline, hex_rgba, orbit_floating_glass,
+    subtle_white,
+};
 
 const POPOVER_OUTER_PAD: f32 = 10.0;
 const POPOVER_WIDTH: f32 = 356.0;
 const POPOVER_WEB_HEIGHT: f32 = 572.0;
 const POPOVER_INTERNAL_HEIGHT: f32 = 184.0;
 
-const LINEAR_RAIL_BG: u32 = 0x111216;
-const LINEAR_CARD_BG: u32 = 0x15171C;
-const LINEAR_CTRL_BG: u32 = 0x1C1E26;
+use crate::theme_util::{
+    LINEAR_CARD as LINEAR_CARD_BG, LINEAR_CTRL as LINEAR_CTRL_BG, LINEAR_RAIL as LINEAR_RAIL_BG,
+    clamp_bounds_to_display, popup_window_options,
+};
+
 const EMERALD: u32 = 0x34D399;
 const AMBER: u32 = 0xFBBF24;
 const ROSE: u32 = 0xF87171;
@@ -57,21 +61,6 @@ fn popover_dimensions(url: &str) -> (f32, f32) {
         POPOVER_INTERNAL_HEIGHT
     };
     (w, h)
-}
-
-fn clamp_bounds_to_display(
-    mut bounds: Bounds<Pixels>,
-    display: Option<Bounds<Pixels>>,
-) -> Bounds<Pixels> {
-    if let Some(d) = display {
-        let min_x = d.origin.x + px(8.0);
-        let min_y = d.origin.y + px(8.0);
-        let max_x = (d.origin.x + d.size.width - bounds.size.width - px(8.0)).max(min_x);
-        let max_y = (d.origin.y + d.size.height - bounds.size.height - px(8.0)).max(min_y);
-        bounds.origin.x = bounds.origin.x.clamp(min_x, max_x);
-        bounds.origin.y = bounds.origin.y.clamp(min_y, max_y);
-    }
-    bounds
 }
 
 /// Opens the floating Site Info & Permissions popover (`WindowKind::PopUp`) anchored near
@@ -109,19 +98,7 @@ pub fn open_site_info_popover(
         Bounds::centered(display_id, size(px(win_w), px(win_h)), cx)
     };
 
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: None,
-        focus: true,
-        show: true,
-        kind: WindowKind::PopUp,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        display_id,
-        window_background: WindowBackgroundAppearance::Transparent,
-        ..Default::default()
-    };
+    let options = popup_window_options(bounds, display_id);
 
     cx.open_window(options, move |window, cx| {
         crate::popup_frame::strip_popup_window_frame(window);
@@ -227,10 +204,10 @@ impl SiteInfoWindow {
 
     fn render_security_header(&self, theme: &SpaceTheme) -> AnyElement {
         let sec = classify_security(&self.url);
-        let (badge_label, badge_color) = match sec {
-            SecurityState::Secure => ("🔒 Connection is secure", EMERALD),
-            SecurityState::Internal => ("⚙ Arona internal page", theme.accent),
-            SecurityState::Insecure => ("⚠ Connection is not secure", AMBER),
+        let (badge_icon, badge_label, badge_color) = match sec {
+            SecurityState::Secure => (Some(CTRL_SECURE_SVG), "Connection is secure", EMERALD),
+            SecurityState::Internal => (Some(CTRL_SETTINGS_SVG), "Arona internal page", theme.accent),
+            SecurityState::Insecure => (None, "⚠ Connection is not secure", AMBER),
         };
         let host_label = display_host(&self.url);
         let full_url = if self.url.trim().is_empty() {
@@ -249,6 +226,9 @@ impl SiteInfoWindow {
                     .items_center()
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
                             .px(px(8.0))
                             .py(px(3.0))
                             .rounded_md()
@@ -258,6 +238,9 @@ impl SiteInfoWindow {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(hex_rgba(badge_color, 1.0))
+                            .when_some(badge_icon, |d, icon| {
+                                d.child(ctrl_svg(icon, 14.0, hex_rgba(badge_color, 1.0)))
+                            })
                             .child(badge_label),
                     ),
             )

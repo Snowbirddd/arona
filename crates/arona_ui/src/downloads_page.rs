@@ -5,7 +5,7 @@ use std::path::Path;
 use arona_core::url_util::display_host;
 use arona_core::{DownloadEntry, DownloadStatus, SpaceTheme};
 use arona_motion::ColorRgba;
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Utc};
 use gpui::{
     AnyElement, ClickEvent, Context, Div, ElementId, Entity, InteractiveElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px,
@@ -14,13 +14,11 @@ use gpui::{
 use crate::browser_window::BrowserWindow;
 use crate::state::BrowserController;
 use crate::text_field::{TextField, TextFieldEvent};
-use crate::theme_util::{hex_rgba, icon_btn, obsidian_or, subtle_white};
+use crate::theme_util::{
+    LINEAR_CTRL, LINEAR_RAIL, format_bytes, hex_rgba, icon_btn, obsidian_or, subtle_white,
+};
 
-// Matches the Linear-inspired neutral dark palette used in `settings_page.rs`.
-pub(crate) const LINEAR_CANVAS: u32 = 0x0E0F12;
-const LINEAR_RAIL: u32 = 0x111216;
-pub(crate) const LINEAR_CARD: u32 = 0x15171C;
-const LINEAR_CTRL: u32 = 0x1C1E26;
+pub(crate) use crate::theme_util::{LINEAR_CANVAS, LINEAR_CARD};
 
 /// Filter category in the left rail of `arona://downloads`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -109,62 +107,11 @@ pub(crate) fn pill_btn(
     selected: bool,
     theme: &SpaceTheme,
 ) -> gpui::Stateful<Div> {
-    let hover_bg = subtle_white(0.09);
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .h(px(26.))
-        .px(px(10.))
-        .rounded_md()
-        .text_xs()
-        .cursor_pointer()
-        .when(selected, |d| {
-            d.bg(hex_rgba(theme.accent, 0.18))
-                .border_1()
-                .border_color(hex_rgba(theme.accent, 0.55))
-                .text_color(hex_rgba(0xF5F6FA, 1.0))
-        })
-        .when(!selected, |d| {
-            d.bg(hex_rgba(LINEAR_CTRL, 0.9))
-                .border_1()
-                .border_color(subtle_white(0.08))
-                .text_color(hex_rgba(0xC8CDD8, 0.92))
-                .hover(move |s| s.bg(hover_bg))
-        })
-        .child(label.to_owned())
-}
-
-fn format_bytes(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = 1024.0 * 1024.0;
-    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
-    let b = bytes as f64;
-    if b >= GB {
-        format!("{:.2} GB", b / GB)
-    } else if b >= MB {
-        format!("{:.1} MB", b / MB)
-    } else if b >= KB {
-        format!("{:.0} KB", b / KB)
-    } else {
-        format!("{bytes} B")
-    }
+    crate::theme_util::pill_btn(id, label, selected, 26., 10., theme)
 }
 
 fn format_timestamp(dt: DateTime<Utc>) -> String {
-    let now = Utc::now();
-    let mins = (now - dt).num_minutes();
-    if mins < 1 {
-        "Just now".to_owned()
-    } else if mins < 60 {
-        format!("{mins}m ago")
-    } else if mins < 24 * 60 {
-        format!("{}h ago", mins / 60)
-    } else {
-        let local: DateTime<Local> = dt.into();
-        local.format("%b %d, %H:%M").to_string()
-    }
+    crate::theme_util::format_relative_timestamp(dt)
 }
 
 fn file_badge_glyph(filename: &str) -> &'static str {

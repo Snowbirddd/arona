@@ -398,8 +398,7 @@ impl BrowserController {
         }
         if self.data.active_space_id != prev_space {
             self.sync_adblock_to_engine();
-            self.sync_active_semantic_theme(cx);
-        }
+            }
         self.mark_dirty(cx);
         self.ensure_visible_views_created();
         if !arona_core::url_util::is_internal_page_url(&active_url) {
@@ -452,7 +451,12 @@ impl BrowserController {
         c: arona_engine::SetupChoices,
         cx: &mut Context<Self>,
     ) {
-        if self.setup_tab != Some(tab_id) {
+        let expected_url = first_run_setup_url();
+        let current_url = self.data.tabs.get(&tab_id).map(|t| t.url.as_str());
+        if self.setup_tab != Some(tab_id)
+            || expected_url.is_none()
+            || current_url != expected_url.as_deref()
+        {
             return;
         }
         self.setup_tab = None;
@@ -710,6 +714,7 @@ impl BrowserController {
     }
 
     pub fn switch_space(&mut self, space_id: SpaceId, cx: &mut Context<Self>) {
+        self.close_inline_peek(cx);
         self.zap_mode_active = false;
         self.zoom_badge_visible = false;
         self.data.switch_space(space_id);
@@ -724,13 +729,13 @@ impl BrowserController {
         self.settings_page_open = arona_core::url_util::is_settings_url(&active_url);
         self.downloads_page_open = arona_core::url_util::is_downloads_url(&active_url);
         self.sync_adblock_to_engine();
-        self.sync_active_semantic_theme(cx);
         self.mark_dirty(cx);
         self.ensure_visible_views_created();
         cx.notify();
     }
 
     pub fn cycle_space(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.close_inline_peek(cx);
         self.zap_mode_active = false;
         self.zoom_badge_visible = false;
         self.data.cycle_space(delta);
@@ -745,7 +750,6 @@ impl BrowserController {
         self.settings_page_open = arona_core::url_util::is_settings_url(&active_url);
         self.downloads_page_open = arona_core::url_util::is_downloads_url(&active_url);
         self.sync_adblock_to_engine();
-        self.sync_active_semantic_theme(cx);
         self.mark_dirty(cx);
         self.ensure_visible_views_created();
         cx.notify();
@@ -756,7 +760,6 @@ impl BrowserController {
         let theme = presets[self.data.spaces.len() % presets.len()].clone();
         let pid = self.data.active_profile().id;
         self.data.create_space(name, icon, pid, theme);
-        self.sync_active_semantic_theme(cx);
         self.mark_dirty(cx);
         self.ensure_visible_views_created();
         cx.notify();
@@ -785,8 +788,7 @@ impl BrowserController {
                 if active_space_changed {
                     self.zap_mode_active = false;
                     self.sync_adblock_to_engine();
-                    self.sync_active_semantic_theme(cx);
-                }
+                            }
                 self.ensure_visible_views_created();
                 self.push_autofill_candidates_all_visible();
                 self.save_now();
@@ -796,6 +798,31 @@ impl BrowserController {
                 self.show_toast("Cannot remove the last Space", cx);
             }
             DeleteSpaceOutcome::NotFound => {}
+        }
+    }
+
+    /// Removes `profile_id` if another Profile remains, reassigning Spaces/Tabs to a fallback Profile.
+    pub fn delete_profile(&mut self, profile_id: ProfileId, cx: &mut Context<Self>) {
+        match self.data.delete_profile(profile_id) {
+            DeleteProfileOutcome::Deleted {
+                name,
+                reassigned_tabs,
+                ..
+            } => {
+                for tid in &reassigned_tabs {
+                    self.clear_tab_runtime_stats(*tid);
+                    self.engine.close_view(*tid);
+                }
+                self.sync_adblock_to_engine();
+                self.ensure_visible_views_created();
+                self.push_autofill_candidates_all_visible();
+                self.save_now();
+                self.show_toast(format!("Removed Profile \"{name}\""), cx);
+            }
+            DeleteProfileOutcome::CannotDeleteLastProfile => {
+                self.show_toast("Cannot remove the last Profile", cx);
+            }
+            DeleteProfileOutcome::NotFound => {}
         }
     }
 
@@ -1285,8 +1312,7 @@ impl BrowserController {
         }
         if self.data.active_space_id != prev_space {
             self.sync_adblock_to_engine();
-            self.sync_active_semantic_theme(cx);
-        }
+            }
         self.mark_dirty(cx);
         self.ensure_visible_views_created();
         if !arona_core::url_util::is_internal_page_url(&active_url) {
@@ -1831,7 +1857,15 @@ impl BrowserController {
         )
     }
 
-    /// Opens a floating Peek (`Shift+Click`) or Mini Window (`Ctrl+Alt+N`) window.
+    /// Dismisses the active in-window Peek popview, if any, restoring the underlying tab.
+    pub fn close_inline_peek(&mut self, cx: &mut Context<Self>) {
+        if let Some(peek_tid) = self.inline_peek.as_ref().map(|p| p.tab_id) {
+            self.close_peek_session(peek_tid, cx);
+        }
+    }
+
+    /// Opens an in-window Peek popview (`PeekMode::Peek`) or a detached floating Mini Window /
+    /// Extension Popup (`PeekMode::MiniWindow` / `PeekMode::ExtensionPopup`).
     pub fn open_peek_window(&mut self, url: String, mode: PeekMode, cx: &mut Context<Self>) {
         let resolved = if url.trim().is_empty() {
             "https://duckduckgo.com".to_owned()
@@ -1839,8 +1873,45 @@ impl BrowserController {
             resolve_input(&url, &self.data.active_profile().search_engine)
         };
 
-        let (display_id, anchor_bounds, display_bounds) = self.cached_anchor_bounds();
         let peek_tab_id = TabId::new();
+
+        // Link Peek renders natively inside `BrowserWindow` over a frosted backdrop (0 secondary OS windows).
+        if mode == PeekMode::Peek {
+            self.close_inline_peek(cx);
+            let (backdrop, backdrop_page_rect) = {
+                let area = *crate::content_frame::PAGE_AREA.lock();
+                if let Some(page) = area {
+                    let img = crate::backdrop::blurred_snapshot(page.page_screen_px)
+                        .map(|bmp| Arc::new(Image::from_bytes(ImageFormat::Bmp, bmp)));
+                    (img, Some(page.page_rel_logical))
+                } else {
+                    (None, None)
+                }
+            };
+            self.inline_peek_seq = self.inline_peek_seq.wrapping_add(1);
+            self.peek_sessions.insert(
+                peek_tab_id,
+                PeekSession {
+                    window_handle: None,
+                    tab_id: peek_tab_id,
+                    url: resolved,
+                    title: "Loading...".to_owned(),
+                    is_loading: true,
+                    can_go_back: false,
+                    can_go_forward: false,
+                },
+            );
+            self.inline_peek = Some(InlinePeekState {
+                tab_id: peek_tab_id,
+                backdrop,
+                backdrop_page_rect,
+                seq: self.inline_peek_seq,
+            });
+            cx.notify();
+            return;
+        }
+
+        let (display_id, anchor_bounds, display_bounds) = self.cached_anchor_bounds();
 
         cx.spawn(async move |this, cx| {
             let _ = cx.update(|cx| {
@@ -1912,7 +1983,7 @@ impl BrowserController {
                         ctrl.peek_sessions.insert(
                             peek_tab_id,
                             PeekSession {
-                                window_handle: any_handle,
+                                window_handle: Some(any_handle),
                                 tab_id: peek_tab_id,
                                 url: resolved,
                                 title: "Loading...".to_owned(),
@@ -1930,9 +2001,20 @@ impl BrowserController {
     }
 
     pub fn close_peek_session(&mut self, peek_tab_id: TabId, cx: &mut Context<Self>) {
+        if self
+            .inline_peek
+            .as_ref()
+            .is_some_and(|p| p.tab_id == peek_tab_id)
+        {
+            self.inline_peek = None;
+        }
         self.engine.close_view(peek_tab_id);
         self.clear_tab_runtime_stats(peek_tab_id);
-        if let Some(handle) = self.peek_sessions.remove(&peek_tab_id).map(|s| s.window_handle) {
+        if let Some(handle) = self
+            .peek_sessions
+            .remove(&peek_tab_id)
+            .and_then(|s| s.window_handle)
+        {
             cx.spawn(async move |_, cx| {
                 let _ = cx.update(|cx| {
                     let _ = handle.update(cx, |_, window, _| {
@@ -1942,9 +2024,50 @@ impl BrowserController {
             })
             .detach();
         }
+        cx.notify();
     }
 
     pub fn expand_peek_to_tab(&mut self, peek_tab_id: TabId, in_split: bool, cx: &mut Context<Self>) {
+        // In-window Peek is already parented to the main window: adopt its live CEF view directly
+        // into the active Space with zero reload.
+        if self
+            .inline_peek
+            .as_ref()
+            .is_some_and(|p| p.tab_id == peek_tab_id)
+        {
+            self.inline_peek = None;
+            if let Some(session) = self.peek_sessions.remove(&peek_tab_id) {
+                let title = if session.title.trim().is_empty() || session.title == "Loading..." {
+                    display_host(&session.url)
+                } else {
+                    session.title
+                };
+                let profile_id = self.data.active_profile().id;
+                let mut tab = arona_core::Tab::new(profile_id, session.url, title);
+                tab.id = peek_tab_id;
+                tab.can_go_back = session.can_go_back;
+                tab.can_go_forward = session.can_go_forward;
+                tab.is_loading = session.is_loading;
+                self.data.tabs.insert(peek_tab_id, tab);
+                if let Some(space) = self.data.active_space_mut() {
+                    space.today.insert(0, peek_tab_id);
+                }
+                self.settings_page_open = false;
+                self.downloads_page_open = false;
+                self.revealed_password_ids.clear();
+                if in_split {
+                    self.data.toggle_split_with_tab(Some(peek_tab_id));
+                } else {
+                    self.data.activate_tab(peek_tab_id);
+                }
+                self.record_mru(peek_tab_id);
+                self.mark_dirty(cx);
+                self.ensure_visible_views_created();
+                cx.notify();
+            }
+            return;
+        }
+
         let url = self
             .peek_sessions
             .get(&peek_tab_id)

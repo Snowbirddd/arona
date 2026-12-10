@@ -221,6 +221,7 @@ fn render_browser_pref_cards(
                 theme,
             ))
             .into_any_element(),
+        render_playback_controls_card(win, theme, cx),
         section_card(theme)
             .child(card_title("Performance", theme))
             .child(setting_row(
@@ -269,15 +270,129 @@ fn render_browser_pref_cards(
     ]
 }
 
+/// Site exclusion list for the sidebar Mini Media Player playback controls.
+fn render_playback_controls_card(
+    win: &BrowserWindow,
+    theme: &SpaceTheme,
+    cx: &mut Context<BrowserWindow>,
+) -> AnyElement {
+    let excluded_hosts = win
+        .controller
+        .read(cx)
+        .data
+        .media_controls_excluded_hosts
+        .clone();
+
+    let input_row = win.settings_inputs.as_ref().map(|inputs| {
+        let input = inputs.media_exclude_host.clone();
+        let input_for_click = input.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(div().flex_1().min_w_0().child(input))
+            .child(
+                pill_btn("set-media-exclude-add", "Exclude", true, theme).on_click(cx.listener(
+                    move |this, _: &ClickEvent, window, cx| {
+                        let raw = input_for_click.read(cx).text().trim().to_owned();
+                        if raw.is_empty() {
+                            return;
+                        }
+                        input_for_click.update(cx, |tf, cx| tf.set_text("", window, cx));
+                        this.controller.update(cx, |c, cx| {
+                            if c.data.add_media_controls_excluded_host(&raw).is_some() {
+                                c.save_now();
+                                cx.notify();
+                            }
+                        });
+                    },
+                )),
+            )
+    });
+
+    let list_el: AnyElement = if excluded_hosts.is_empty() {
+        card_note("No excluded sites yet.", theme).into_any_element()
+    } else {
+        let rows: Vec<_> = excluded_hosts
+            .into_iter()
+            .enumerate()
+            .map(|(i, host)| {
+                let host_for_rm = host.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded_md()
+                    .bg(hex_rgba(LINEAR_CTRL, 0.6))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(hex_rgba(0xE8ECF4, 0.92))
+                            .child(host),
+                    )
+                    .child(
+                        pill_btn(
+                            SharedString::from(format!("set-media-exclude-rm-{i}")),
+                            "Remove",
+                            false,
+                            theme,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.controller.update(cx, |c, cx| {
+                                if c.data.remove_media_controls_excluded_host(&host_for_rm) {
+                                    c.save_now();
+                                    cx.notify();
+                                }
+                            });
+                        })),
+                    )
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .children(rows)
+            .into_any_element()
+    };
+
+    section_card(theme)
+        .child(card_title("Playback controls", theme))
+        .child(card_note(
+            "Excluded sites will not show the sidebar mini media player when playing in the background.",
+            theme,
+        ))
+        .children(input_row)
+        .child(list_el)
+        .into_any_element()
+}
+
 pub(super) fn render_appearance_section(
     win: &BrowserWindow,
     theme: &SpaceTheme,
     cx: &mut Context<BrowserWindow>,
 ) -> AnyElement {
-    let (space, hidden_items, sidebar_width, sidebar_collapsed, hide_top_bar, hide_folder_counts, favorites_per_row, app_icon) = {
+    let (
+        space,
+        spaces_count,
+        hidden_items,
+        sidebar_width,
+        sidebar_collapsed,
+        hide_top_bar,
+        hide_folder_counts,
+        favorites_per_row,
+        app_icon,
+    ) = {
         let ctrl = win.controller.read(cx);
         (
             ctrl.data.active_space().cloned(),
+            ctrl.data.spaces.len(),
             ctrl.data.hidden_top_bar_items.clone(),
             ctrl.data.sidebar_width,
             ctrl.data.sidebar_collapsed,
@@ -654,7 +769,39 @@ pub(super) fn render_appearance_section(
                             ),
                         )
                 })
-                .child(div().flex().flex_wrap().gap(px(6.)).children(icon_btns)),
+                .child(div().flex().flex_wrap().gap(px(6.)).children(icon_btns))
+                .when_some(space_id.filter(|_| spaces_count > 1), |d, sid| {
+                    d.child(
+                        setting_row(
+                            "Remove this Space",
+                            "Deletes this Space and its tabs. At least one Space must remain.",
+                            div()
+                                .id("set-app-sp-remove")
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .h(px(28.))
+                                .px(px(12.))
+                                .rounded_md()
+                                .bg(hex_rgba(0xef4444, 0.16))
+                                .border_1()
+                                .border_color(hex_rgba(0xef4444, 0.45))
+                                .text_xs()
+                                .text_color(hex_rgba(0xfca5a5, 1.0))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(hex_rgba(0xef4444, 0.28)))
+                                .child("Remove Space")
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.controller.update(cx, |c, cx| c.delete_space(sid, cx));
+                                })),
+                            theme,
+                        )
+                        .pt(px(10.))
+                        .border_t_1()
+                        .border_color(subtle_white(0.08)),
+                    )
+                }),
         )
         .child(
             section_card(theme)

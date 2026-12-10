@@ -401,271 +401,76 @@ fn collapse_whitespace(input: &str) -> String {
 }
 
 fn is_http_url(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://")
+    crate::url_util::is_web_url(url.trim())
 }
 
-#[cfg(windows)]
-struct WinHttpHandle(*mut core::ffi::c_void);
-
-#[cfg(windows)]
-impl Drop for WinHttpHandle {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                let _ = windows::Win32::Networking::WinHttp::WinHttpCloseHandle(self.0);
-            }
-        }
-    }
+#[cfg(any(windows, test))]
+fn is_local_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    let is_cgnat = o[0] == 100 && (o[1] & 0xc0) == 64;
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || is_cgnat
 }
 
-#[cfg(windows)]
-fn wide_null(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-/// Loopback, private-LAN, link-local or unspecified hosts (redirect targets a public feed must
-/// never reach).
-#[cfg(windows)]
+/// Loopback, private-LAN, link-local, CGNAT, or unspecified hosts (redirect targets a public feed
+/// must never reach).
+#[cfg(any(windows, test))]
 fn is_local_network_url(url: &Url) -> bool {
     match url.host() {
         Some(url::Host::Domain(d)) => {
             let d = d.trim_end_matches('.').to_ascii_lowercase();
             d == "localhost" || d.ends_with(".localhost")
         }
-        Some(url::Host::Ipv4(ip)) => {
-            ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
-        }
+        Some(url::Host::Ipv4(ip)) => is_local_ipv4(ip),
         Some(url::Host::Ipv6(ip)) => {
             let first = ip.segments()[0];
             ip.is_loopback()
                 || ip.is_unspecified()
                 || (first & 0xffc0) == 0xfe80
                 || (first & 0xfe00) == 0xfc00
-                || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback() || v4.is_private())
+                || ip.to_ipv4_mapped().is_some_and(is_local_ipv4)
         }
         None => false,
     }
 }
 
-/// Plain HTTP(S) GET with redirects, a per-phase timeout, and a 4 MiB body cap.
+/// Plain HTTP(S) GET with redirects, a per-phase timeout, and a 24 MiB body cap.
 #[cfg(windows)]
 pub(crate) fn http_get_text(initial_url: &str, timeout_ms: i32) -> Result<String, String> {
-    use windows::Win32::Networking::WinHttp::{
-        INTERNET_DEFAULT_HTTP_PORT, INTERNET_DEFAULT_HTTPS_PORT,
-        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-        WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_REDIRECT_POLICY,
-        WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION,
-        WINHTTP_QUERY_STATUS_CODE, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
-        WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-        WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+    let spec = crate::winhttp::HttpRequest {
+        agent: "Arona-Browser/1.0",
+        method: "GET",
+        url: initial_url,
+        headers: "",
+        body: &[],
+        timeouts: [timeout_ms, timeout_ms, timeout_ms, timeout_ms],
+        max_redirects: 8,
+        max_bytes: MAX_FEED_BYTES,
+        limit_label: "Feed response exceeds 24 MiB limit",
     };
-    use windows_core::PCWSTR;
-
-    let agent_w = wide_null("Arona-Browser/1.0");
-    let mut raw_session = unsafe {
-        WinHttpOpen(
-            PCWSTR(agent_w.as_ptr()),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        )
-    };
-    if raw_session.is_null() {
-        raw_session = unsafe {
-            WinHttpOpen(
-                PCWSTR(agent_w.as_ptr()),
-                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                PCWSTR::null(),
-                PCWSTR::null(),
-                0,
-            )
-        };
-    }
-    if raw_session.is_null() {
-        return Err(format!(
-            "WinHttpOpen failed: {}",
-            windows_core::Error::from_thread()
-        ));
-    }
-    let session = WinHttpHandle(raw_session);
-    unsafe {
-        let _ = WinHttpSetTimeouts(session.0, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
-    }
-
-    let mut current_url =
-        Url::parse(initial_url).map_err(|e| format!("Invalid feed URL: {e}"))?;
-
-    for _hop in 0..8 {
-        let is_https = match current_url.scheme() {
-            "https" => true,
-            "http" => false,
-            other => return Err(format!("Unsupported redirect URL scheme: {other}")),
-        };
-        let host = current_url
-            .host_str()
-            .ok_or_else(|| "Feed URL missing host".to_owned())?;
-        let port = current_url.port().unwrap_or(if is_https {
-            INTERNET_DEFAULT_HTTPS_PORT
-        } else {
-            INTERNET_DEFAULT_HTTP_PORT
-        });
-        let path_and_query = match current_url.query() {
-            Some(q) => format!("{}?{q}", current_url.path()),
-            None => current_url.path().to_owned(),
-        };
-
-        let host_w = wide_null(host);
-        let raw_connect = unsafe { WinHttpConnect(session.0, PCWSTR(host_w.as_ptr()), port, 0) };
-        if raw_connect.is_null() {
-            return Err(format!(
-                "WinHttpConnect({host}) failed: {}",
-                windows_core::Error::from_thread()
-            ));
-        }
-        let connect = WinHttpHandle(raw_connect);
-
-        let verb_w = wide_null("GET");
-        let path_w = wide_null(&path_and_query);
-        let flags = if is_https {
-            WINHTTP_FLAG_SECURE
-        } else {
-            WINHTTP_OPEN_REQUEST_FLAGS(0)
-        };
-        let raw_req = unsafe {
-            WinHttpOpenRequest(
-                connect.0,
-                PCWSTR(verb_w.as_ptr()),
-                PCWSTR(path_w.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                std::ptr::null(),
-                flags,
-            )
-        };
-        if raw_req.is_null() {
-            return Err(format!(
-                "WinHttpOpenRequest failed: {}",
-                windows_core::Error::from_thread()
-            ));
-        }
-        let req = WinHttpHandle(raw_req);
-
-        let redirect_never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
-        unsafe {
-            let _ = WinHttpSetOption(
-                Some(req.0.cast_const()),
-                WINHTTP_OPTION_REDIRECT_POLICY,
-                Some(&redirect_never),
-            );
-        }
-
-        unsafe { WinHttpSendRequest(req.0, None, None, 0, 0, 0) }
-            .map_err(|e| format!("WinHttpSendRequest failed: {e}"))?;
-        unsafe { WinHttpReceiveResponse(req.0, std::ptr::null_mut()) }
-            .map_err(|e| format!("WinHttpReceiveResponse failed: {e}"))?;
-
-        let mut status_code = 0_u32;
-        let mut status_len = std::mem::size_of::<u32>() as u32;
-        let mut hdr_index = 0_u32;
-        unsafe {
-            WinHttpQueryHeaders(
-                req.0,
-                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                PCWSTR::null(),
-                Some((&mut status_code as *mut u32).cast()),
-                &mut status_len,
-                &mut hdr_index,
-            )
-        }
-        .map_err(|e| format!("WinHttpQueryHeaders(status) failed: {e}"))?;
-
-        if matches!(status_code, 301 | 302 | 303 | 307 | 308) {
-            let mut loc_bytes = 0_u32;
-            let mut loc_idx = 0_u32;
-            let _ = unsafe {
-                WinHttpQueryHeaders(
-                    req.0,
-                    WINHTTP_QUERY_LOCATION,
-                    PCWSTR::null(),
-                    None,
-                    &mut loc_bytes,
-                    &mut loc_idx,
-                )
-            };
-            if loc_bytes == 0 {
-                return Err(format!("HTTP {status_code} redirect missing Location header"));
-            }
-            let mut buf = vec![0_u16; (loc_bytes as usize / 2) + 2];
-            let mut actual_bytes = (buf.len() * 2) as u32;
-            let mut loc_idx2 = 0_u32;
-            unsafe {
-                WinHttpQueryHeaders(
-                    req.0,
-                    WINHTTP_QUERY_LOCATION,
-                    PCWSTR::null(),
-                    Some(buf.as_mut_ptr().cast()),
-                    &mut actual_bytes,
-                    &mut loc_idx2,
-                )
-            }
-            .map_err(|e| format!("WinHttpQueryHeaders(Location) failed: {e}"))?;
-            let chars_len = (actual_bytes as usize / 2).min(buf.len());
-            let loc = String::from_utf16_lossy(&buf[..chars_len])
-                .trim_end_matches('\0')
-                .trim()
-                .to_owned();
-            let next = current_url
-                .join(&loc)
-                .map_err(|e| format!("Invalid redirect URL '{loc}': {e}"))?;
-            if current_url.scheme() == "https" && next.scheme() != "https" {
+    let (status_code, out) = crate::winhttp::request(&spec, |prev, next| {
+        if let Some(prev) = prev {
+            if prev.scheme() == "https" && next.scheme() != "https" {
                 return Err(format!("Refusing HTTPS -> HTTP feed redirect to {next}"));
             }
-            if !is_local_network_url(&current_url) && is_local_network_url(&next) {
+            if !is_local_network_url(prev) && is_local_network_url(next) {
                 return Err(format!("Refusing redirect from a public feed to local host {next}"));
             }
-            current_url = next;
-            continue;
         }
-
-        if !(200..300).contains(&status_code) {
-            return Err(format!("Feed fetch failed with HTTP {status_code}"));
-        }
-
-        let mut out = Vec::new();
-        loop {
-            let mut avail = 0_u32;
-            unsafe { WinHttpQueryDataAvailable(req.0, &mut avail) }
-                .map_err(|e| format!("WinHttpQueryDataAvailable failed: {e}"))?;
-            if avail == 0 {
-                break;
-            }
-            let remaining = MAX_FEED_BYTES.saturating_sub(out.len());
-            if remaining == 0 {
-                return Err("Feed response exceeds 24 MiB limit".to_owned());
-            }
-            let chunk_len = (avail as usize).min(64 * 1024).min(remaining + 1);
-            let mut buf = vec![0_u8; chunk_len];
-            let mut read = 0_u32;
-            unsafe { WinHttpReadData(req.0, buf.as_mut_ptr().cast(), chunk_len as u32, &mut read) }
-                .map_err(|e| format!("WinHttpReadData failed: {e}"))?;
-            if read == 0 {
-                break;
-            }
-            if out.len().saturating_add(read as usize) > MAX_FEED_BYTES {
-                return Err("Feed response exceeds 24 MiB limit".to_owned());
-            }
-            out.extend_from_slice(&buf[..read as usize]);
-        }
-
-        if out.is_empty() {
-            return Err("Feed returned an empty response".to_owned());
-        }
-        return Ok(String::from_utf8_lossy(&out).into_owned());
+        Ok(())
+    })?;
+    if !(200..300).contains(&status_code) {
+        return Err(format!("Feed fetch failed with HTTP {status_code}"));
     }
-
-    Err("Too many redirects while fetching feed".to_owned())
+    if out.is_empty() {
+        return Err("Feed returned an empty response".to_owned());
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 #[cfg(not(windows))]
@@ -723,5 +528,18 @@ mod tests {
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].title, "Release Notes & Fixes");
         assert_eq!(parsed[0].url, "https://example.org/releases/1");
+    }
+
+    #[test]
+    fn blocks_ipv4_mapped_link_local_and_cgnat_ssrf_targets() {
+        assert!(is_local_network_url(
+            &Url::parse("https://[::ffff:169.254.169.254]/latest/meta-data/").unwrap()
+        ));
+        assert!(is_local_network_url(
+            &Url::parse("http://100.64.0.1/internal").unwrap()
+        ));
+        assert!(!is_local_network_url(
+            &Url::parse("https://93.184.216.34/feed.xml").unwrap()
+        ));
     }
 }

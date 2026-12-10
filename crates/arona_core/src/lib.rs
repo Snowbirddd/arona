@@ -18,6 +18,8 @@ pub mod site_controls;
 pub mod store;
 pub mod sync;
 pub mod url_util;
+#[cfg(windows)]
+pub(crate) mod winhttp;
 pub mod zen_import;
 
 pub use adblock::{AdblockEngine, RequestKind};

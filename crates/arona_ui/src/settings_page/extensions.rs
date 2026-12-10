@@ -156,6 +156,7 @@ pub(super) fn render_profiles_section(
         collect_folders_in_nodes(&active_sp.pinned, &mut active_folders);
     }
 
+    let can_delete_profiles = profiles.len() > 1;
     let profile_rows: Vec<_> = profiles
         .iter()
         .enumerate()
@@ -163,30 +164,54 @@ pub(super) fn render_profiles_section(
             let pid = prof.id;
             let is_cur = pid == active_profile_id;
             item_row(SharedString::from(format!("set-pr-row-{i}")), is_cur, theme)
-                .cursor_pointer()
                 .when(!is_cur, |d| d.hover(|s| s.bg(subtle_white(0.08))))
                 .child(
                     div()
+                        .id(SharedString::from(format!("set-pr-switch-{i}")))
+                        .flex()
+                        .items_center()
+                        .justify_between()
                         .flex_1()
-                        .overflow_hidden()
-                        .truncate()
-                        .text_color(hex_rgba(theme.text_primary, 0.96))
-                        .child(SharedString::from(prof.name.clone())),
+                        .min_w_0()
+                        .gap(px(8.))
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .flex_1()
+                                .overflow_hidden()
+                                .truncate()
+                                .text_color(hex_rgba(theme.text_primary, 0.96))
+                                .child(SharedString::from(prof.name.clone())),
+                        )
+                        .child(badge(
+                            if prof.incognito { "Private" } else { "Standard" },
+                            theme,
+                        ))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.controller.update(cx, |c, cx| {
+                                if let Some(sp) = c.data.active_space_mut() {
+                                    sp.profile_id = pid;
+                                }
+                                c.sync_adblock_to_engine();
+                                c.save_now();
+                                cx.notify();
+                            });
+                        })),
                 )
-                .child(badge(
-                    if prof.incognito { "Private" } else { "Standard" },
-                    theme,
-                ))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.controller.update(cx, |c, cx| {
-                        if let Some(sp) = c.data.active_space_mut() {
-                            sp.profile_id = pid;
-                        }
-                        c.sync_adblock_to_engine();
-                        c.save_now();
-                        cx.notify();
-                    });
-                }))
+                .when(can_delete_profiles, |d| {
+                    d.child(
+                        danger_btn(SharedString::from(format!("set-pr-del-{i}")), "Remove")
+                            .flex_none()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.controller
+                                    .update(cx, |c, cx| c.delete_profile(pid, cx));
+                            })),
+                    )
+                })
         })
         .collect();
 
@@ -199,44 +224,52 @@ pub(super) fn render_profiles_section(
             let is_cur = sid == active_space_id;
             let items = count_label(sp.pinned.len() + sp.today.len(), "item");
             item_row(SharedString::from(format!("set-sp-row-{i}")), is_cur, theme)
-                .cursor_pointer()
                 .when(!is_cur, |d| d.hover(|s| s.bg(subtle_white(0.08))))
                 .child(
                     div()
+                        .id(SharedString::from(format!("set-sp-switch-{i}")))
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .justify_between()
+                        .flex_1()
                         .min_w_0()
-                        .overflow_hidden()
-                        .text_color(hex_rgba(theme.text_primary, 0.96))
-                        .child(SharedString::from(sp.icon.clone()))
-                        .child(div().truncate().child(SharedString::from(sp.name.clone()))),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_none()
                         .gap(px(8.))
+                        .cursor_pointer()
                         .child(
                             div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_color(hex_rgba(theme.text_primary, 0.96))
+                                .child(SharedString::from(sp.icon.clone()))
+                                .child(div().truncate().child(SharedString::from(sp.name.clone()))),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
                                 .text_color(hex_rgba(theme.text_muted, 0.9))
                                 .child(if is_cur { format!("Current · {items}") } else { items }),
                         )
-                        .when(can_delete_spaces, |d| {
-                            d.child(
-                                danger_btn(SharedString::from(format!("set-sp-del-{i}")), "Delete")
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        this.controller
-                                            .update(cx, |c, cx| c.delete_space(sid, cx));
-                                    })),
-                            )
-                        }),
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.controller.update(cx, |c, cx| c.switch_space(sid, cx));
+                        })),
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.controller.update(cx, |c, cx| c.switch_space(sid, cx));
-                }))
+                .when(can_delete_spaces, |d| {
+                    d.child(
+                        danger_btn(SharedString::from(format!("set-sp-del-{i}")), "Remove")
+                            .flex_none()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.controller
+                                    .update(cx, |c, cx| c.delete_space(sid, cx));
+                            })),
+                    )
+                })
         })
         .collect();
 
@@ -253,7 +286,7 @@ pub(super) fn render_profiles_section(
             section_card(theme)
                 .child(card_header(
                     "Profile for this Space",
-                    "Click a profile to use it in the current Space. Private profiles work like an incognito window.",
+                    "Click a profile to use it in the current Space, or remove profiles you no longer need. At least one profile must remain.",
                     theme,
                 ))
                 .child(div().flex().flex_col().gap(px(6.)).children(profile_rows))
@@ -307,7 +340,7 @@ pub(super) fn render_profiles_section(
             section_card(theme)
                 .child(card_header_with(
                     "Spaces",
-                    "Click a Space to switch to it.",
+                    "Click a Space to switch to it, or remove Spaces you no longer need. At least one Space must remain.",
                     pill_btn("set-sp-create", "New Space", true, theme).on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| {
                             this.controller.update(cx, |c, cx| {

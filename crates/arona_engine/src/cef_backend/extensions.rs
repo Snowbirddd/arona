@@ -730,12 +730,11 @@ wrap_scheme_handler_factory! {
                 && let Ok(bytes) = std::fs::read(&asset)
             {
                 let mime = mime_type_for_path(&asset).to_owned();
-                let is_html = asset
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| {
-                        e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm")
-                    });
+                let ext = asset.extension().and_then(|e| e.to_str());
+                let is_html = ext.is_some_and(|e| {
+                    e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm")
+                });
+                let is_svg = ext.is_some_and(|e| e.eq_ignore_ascii_case("svg"));
                 let payload = if is_html {
                     inject_arona_ext_html_shim(bytes, &ext_id)
                 } else {
@@ -746,7 +745,7 @@ wrap_scheme_handler_factory! {
                     mime,
                     200,
                     Arc::new(Mutex::new(0)),
-                    is_html,
+                    is_html || is_svg,
                 ));
             }
 

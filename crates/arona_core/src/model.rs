@@ -1195,6 +1195,19 @@ pub enum DeleteSpaceOutcome {
     NotFound,
 }
 
+/// Outcome returned when deleting a Profile so UI/WebEngine layers can recycle views and sync state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteProfileOutcome {
+    Deleted {
+        name: String,
+        fallback_profile_id: ProfileId,
+        reassigned_tabs: Vec<TabId>,
+        active_profile_changed: bool,
+    },
+    CannotDeleteLastProfile,
+    NotFound,
+}
+
 const fn default_game_mode() -> bool {
     true
 }
@@ -1370,6 +1383,9 @@ pub struct BrowserData {
     /// Names the user gave themes, keyed by the theme's original name.
     #[serde(default)]
     pub theme_names: HashMap<String, String>,
+    /// Normalized hostnames excluded from the sidebar Mini Media Player controls.
+    #[serde(default)]
+    pub media_controls_excluded_hosts: Vec<String>,
 }
 
 /// Bundled Arona desktop icon presets: `(id, display_label)`.
@@ -1516,7 +1532,121 @@ impl BrowserData {
             app_icon: "default".to_owned(),
             custom_theme: None,
             theme_names: HashMap::new(),
+            media_controls_excluded_hosts: Vec::new(),
         }
+    }
+
+    /// Normalizes a user-supplied hostname or URL for the Mini Media Player exclusion list.
+    pub fn normalize_excluded_host(raw: &str) -> Option<String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+
+        let raw_host = if let Some(host) = crate::url_util::extract_host(trimmed) {
+            host
+        } else {
+            if trimmed.contains("://") || trimmed.chars().any(char::is_whitespace) {
+                return None;
+            }
+            let authority = trimmed.split(['/', '?', '#']).next().unwrap_or("");
+            let host_port = authority
+                .rsplit_once('@')
+                .map(|(_, h)| h)
+                .unwrap_or(authority);
+            let host_only = match host_port.split_once(':') {
+                Some((h, port)) => {
+                    if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+                        return None;
+                    }
+                    h
+                }
+                None => host_port,
+            };
+            host_only.to_ascii_lowercase()
+        };
+
+        let normalized = raw_host
+            .strip_prefix("www.")
+            .unwrap_or(&raw_host)
+            .trim_end_matches('.');
+        if normalized.is_empty()
+            || normalized.starts_with('.')
+            || normalized.contains("..")
+            || !normalized
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+        {
+            return None;
+        }
+        Some(normalized.to_owned())
+    }
+
+    /// Adds a host or URL to the Mini Media Player exclusion list, returning the normalized
+    /// host if it was newly inserted.
+    pub fn add_media_controls_excluded_host(&mut self, raw: &str) -> Option<String> {
+        let normalized = Self::normalize_excluded_host(raw)?;
+        if self
+            .media_controls_excluded_hosts
+            .iter()
+            .any(|existing| existing == &normalized)
+        {
+            return None;
+        }
+        self.media_controls_excluded_hosts.push(normalized.clone());
+        Some(normalized)
+    }
+
+    /// Removes a host from the Mini Media Player exclusion list, returning `true` if removed.
+    pub fn remove_media_controls_excluded_host(&mut self, host: &str) -> bool {
+        let target = Self::normalize_excluded_host(host);
+        let before = self.media_controls_excluded_hosts.len();
+        self.media_controls_excluded_hosts.retain(|entry| {
+            if entry == host {
+                return false;
+            }
+            if let Some(ref norm) = target {
+                if entry == norm
+                    || Self::normalize_excluded_host(entry).as_deref() == Some(norm.as_str())
+                {
+                    return false;
+                }
+            }
+            true
+        });
+        self.media_controls_excluded_hosts.len() != before
+    }
+
+    /// Returns `true` if `url`'s host matches an excluded host or any dot-bounded subdomain of one.
+    pub fn is_media_controls_excluded(&self, url: &str) -> bool {
+        if self.media_controls_excluded_hosts.is_empty() {
+            return false;
+        }
+        let Some(raw_host) = crate::url_util::extract_host(url) else {
+            return false;
+        };
+        let lower = raw_host.to_ascii_lowercase();
+        let host = lower
+            .strip_prefix("www.")
+            .unwrap_or(&lower)
+            .trim_end_matches('.');
+        if host.is_empty() {
+            return false;
+        }
+        self.media_controls_excluded_hosts.iter().any(|raw_entry| {
+            let entry_lower = raw_entry.trim().to_ascii_lowercase();
+            let entry = entry_lower
+                .strip_prefix("www.")
+                .unwrap_or(&entry_lower)
+                .trim_end_matches('.');
+            if entry.is_empty() {
+                return false;
+            }
+            host == entry
+                || (host.len() > entry.len()
+                    && host.ends_with(entry)
+                    && host.as_bytes()[host.len() - entry.len() - 1] == b'.')
+        })
     }
 
     /// Returns the normalized selected app icon preset ID (`"default"` fallback).
@@ -2647,6 +2777,56 @@ impl BrowserData {
         let id = profile.id;
         self.profiles.push(profile);
         id
+    }
+
+    /// Deletes `profile_id` if another Profile remains, reassigning Spaces, Tabs, Favorites,
+    /// and archived tabs to a remaining Profile and dropping extensions tied to the removed one.
+    pub fn delete_profile(&mut self, profile_id: ProfileId) -> DeleteProfileOutcome {
+        if self.profiles.len() <= 1 {
+            return DeleteProfileOutcome::CannotDeleteLastProfile;
+        }
+        let Some(idx) = self.profiles.iter().position(|p| p.id == profile_id) else {
+            return DeleteProfileOutcome::NotFound;
+        };
+
+        let active_profile_changed = self.active_profile().id == profile_id;
+        let removed = self.profiles.remove(idx);
+        let fallback_profile_id = self.profiles[idx.min(self.profiles.len() - 1)].id;
+
+        for space in &mut self.spaces {
+            if space.profile_id == profile_id {
+                space.profile_id = fallback_profile_id;
+            }
+        }
+
+        let mut reassigned_tabs = Vec::new();
+        for (&tid, tab) in &mut self.tabs {
+            if tab.profile_id == profile_id {
+                tab.profile_id = fallback_profile_id;
+                reassigned_tabs.push(tid);
+            }
+        }
+
+        for fav in &mut self.favorites {
+            if fav.profile_id == profile_id {
+                fav.profile_id = fallback_profile_id;
+            }
+        }
+
+        for entry in &mut self.archived {
+            if entry.profile_id == profile_id {
+                entry.profile_id = fallback_profile_id;
+            }
+        }
+
+        self.extensions.retain(|e| e.profile_id != profile_id);
+
+        DeleteProfileOutcome::Deleted {
+            name: removed.name,
+            fallback_profile_id,
+            reassigned_tabs,
+            active_profile_changed,
+        }
     }
 
     pub fn record_history(&mut self, url: &str, title: &str) {
@@ -4469,5 +4649,118 @@ mod tests {
         data.tabs.get_mut(&first).unwrap().last_active_at = Utc::now() - Duration::minutes(30);
         data.activate_tab(second);
         assert!(!data.idle_sleep_candidates(Utc::now(), 1).contains(&first));
+    }
+
+    #[test]
+    fn media_controls_excluded_host_normalization() {
+        assert_eq!(
+            BrowserData::normalize_excluded_host("https://www.Twitch.tv/channel?a=1#live")
+                .as_deref(),
+            Some("twitch.tv")
+        );
+        assert_eq!(
+            BrowserData::normalize_excluded_host("  http://WWW.Discord.COM:8443/channels/1  ")
+                .as_deref(),
+            Some("discord.com")
+        );
+        assert_eq!(
+            BrowserData::normalize_excluded_host("twitch.tv.").as_deref(),
+            Some("twitch.tv")
+        );
+        assert_eq!(
+            BrowserData::normalize_excluded_host("WWW.Example.org:443/path?x=1").as_deref(),
+            Some("example.org")
+        );
+        assert_eq!(
+            BrowserData::normalize_excluded_host("music.youtube.com").as_deref(),
+            Some("music.youtube.com")
+        );
+        assert_eq!(BrowserData::normalize_excluded_host(""), None);
+        assert_eq!(BrowserData::normalize_excluded_host("   "), None);
+        assert_eq!(BrowserData::normalize_excluded_host("www."), None);
+        assert_eq!(BrowserData::normalize_excluded_host("https://"), None);
+        assert_eq!(BrowserData::normalize_excluded_host("not a host"), None);
+        assert_eq!(BrowserData::normalize_excluded_host(".twitch.tv"), None);
+        assert_eq!(BrowserData::normalize_excluded_host("twitch..tv"), None);
+        assert_eq!(BrowserData::normalize_excluded_host("bad_host.tv"), None);
+    }
+
+    #[test]
+    fn media_controls_exclusion_matching_dedup_and_removal() {
+        let mut data = BrowserData::default_workspace();
+        assert!(data.media_controls_excluded_hosts.is_empty());
+
+        // Deduplication across URL and bare host forms.
+        assert_eq!(
+            data.add_media_controls_excluded_host("https://www.Twitch.tv/channel")
+                .as_deref(),
+            Some("twitch.tv")
+        );
+        assert_eq!(data.add_media_controls_excluded_host("twitch.tv"), None);
+        assert_eq!(data.add_media_controls_excluded_host("WWW.TWITCH.TV."), None);
+        assert_eq!(data.media_controls_excluded_hosts, vec!["twitch.tv"]);
+
+        // Exact, www., and dot-bounded subdomain matches.
+        assert!(data.is_media_controls_excluded("https://twitch.tv/streamer"));
+        assert!(data.is_media_controls_excluded("https://www.twitch.tv/streamer"));
+        assert!(data.is_media_controls_excluded("https://clips.twitch.tv/AwesomeClip"));
+        assert!(data.is_media_controls_excluded("https://a.b.twitch.tv/"));
+
+        // Non-matching suffixes and unrelated URLs.
+        assert!(!data.is_media_controls_excluded("https://notwitch.tv/live"));
+        assert!(!data.is_media_controls_excluded("https://youtube.com/watch?v=123"));
+        assert!(!data.is_media_controls_excluded("about:blank"));
+
+        // Removal returns true when present and false when absent.
+        assert!(data.remove_media_controls_excluded_host("twitch.tv"));
+        assert!(!data.remove_media_controls_excluded_host("twitch.tv"));
+        assert!(data.media_controls_excluded_hosts.is_empty());
+        assert!(!data.is_media_controls_excluded("https://twitch.tv/streamer"));
+    }
+
+    #[test]
+    fn delete_profile_reassigns_references_and_refuses_last_profile() {
+        let mut data = BrowserData::default_workspace();
+        assert!(data.profiles.len() >= 2);
+        assert_eq!(
+            data.delete_profile(ProfileId::new()),
+            DeleteProfileOutcome::NotFound
+        );
+        let doomed = data.profiles[1].id;
+        let doomed_name = data.profiles[1].name.clone();
+        let fallback = data.profiles[0].id;
+
+        match data.delete_profile(doomed) {
+            DeleteProfileOutcome::Deleted {
+                name,
+                fallback_profile_id,
+                ..
+            } => {
+                assert_eq!(name, doomed_name);
+                assert_eq!(fallback_profile_id, fallback);
+            }
+            other => panic!("expected Deleted, got {other:?}"),
+        }
+
+        assert!(data.profile(doomed).is_none());
+        assert!(data.spaces.iter().all(|s| s.profile_id != doomed));
+        assert!(data.tabs.values().all(|t| t.profile_id != doomed));
+        assert!(data.favorites.iter().all(|f| f.profile_id != doomed));
+        assert!(data.archived.iter().all(|a| a.profile_id != doomed));
+        assert!(data.extensions.iter().all(|e| e.profile_id != doomed));
+
+        // Remove any extra profiles down to 1, then verify the last profile cannot be deleted.
+        while data.profiles.len() > 1 {
+            let pid = data.profiles.last().unwrap().id;
+            assert!(matches!(
+                data.delete_profile(pid),
+                DeleteProfileOutcome::Deleted { .. }
+            ));
+        }
+        let last = data.profiles[0].id;
+        assert_eq!(
+            data.delete_profile(last),
+            DeleteProfileOutcome::CannotDeleteLastProfile
+        );
     }
 }

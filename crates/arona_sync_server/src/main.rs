@@ -170,7 +170,7 @@ fn is_valid_collection(c: &str) -> bool {
 fn write_json(stream: &mut TcpStream, status: &str, body: &impl Serialize) {
     let json = serde_json::to_string(body).unwrap_or_else(|_| "{}".to_owned());
     let resp = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{json}",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
         json.len()
     );
     let _ = stream.write_all(resp.as_bytes());
@@ -229,9 +229,16 @@ fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
     let raw_target = parts.next().unwrap_or("/");
     let path = raw_target.split('?').next().unwrap_or("/");
 
+    let header_deadline = std::time::Instant::now() + IO_TIMEOUT;
     let mut headers = HashMap::new();
     let mut content_len = 0usize;
+    let mut saw_content_len = false;
     loop {
+        let Some(remaining_time) = header_deadline.checked_duration_since(std::time::Instant::now())
+        else {
+            return;
+        };
+        let _ = reader.get_ref().set_read_timeout(Some(remaining_time));
         let line = match read_bounded_line(&mut reader, &mut header_remaining) {
             Ok(Some(line)) => line,
             Ok(None) => break,
@@ -252,6 +259,14 @@ fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
         if let Some((k, v)) = trimmed.split_once(':') {
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim().to_owned();
+            if key == "transfer-encoding" {
+                write_json(
+                    &mut stream,
+                    "501 Not Implemented",
+                    &serde_json::json!({ "error": "Transfer-Encoding is not supported" }),
+                );
+                return;
+            }
             if key == "content-length" {
                 let Ok(parsed) = val.parse::<usize>() else {
                     write_json(
@@ -261,15 +276,25 @@ fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
                     );
                     return;
                 };
+                if saw_content_len && content_len != parsed {
+                    write_json(
+                        &mut stream,
+                        "400 Bad Request",
+                        &serde_json::json!({ "error": "conflicting Content-Length headers" }),
+                    );
+                    return;
+                }
+                saw_content_len = true;
                 content_len = parsed;
             }
             headers.insert(key, val);
         }
     }
+    let _ = reader.get_ref().set_read_timeout(Some(IO_TIMEOUT));
 
     if method == "OPTIONS" {
         let _ = stream.write_all(
-            b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, PUT, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Authorization, Content-Type\r\nConnection: close\r\n\r\n",
+            b"HTTP/1.1 204 No Content\r\nAllow: GET, PUT, POST, OPTIONS\r\nConnection: close\r\n\r\n",
         );
         return;
     }
@@ -399,20 +424,38 @@ fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
     }
 
     if method == "GET" && path == "/v1/sync/events" {
-        let _ = stream.write_all(
-            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n: connected\n\n",
-        );
-        let _ = stream.flush();
+        if stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n: connected\n\n",
+            )
+            .is_err()
+            || stream.flush().is_err()
+        {
+            return;
+        }
         let _ = stream.set_read_timeout(None);
         let (tx, rx) = flume::bounded::<String>(SSE_CHANNEL_CAPACITY);
-        state
-            .sse_subscribers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(tx);
-        while let Ok(msg) = rx.recv() {
-            if stream.write_all(msg.as_bytes()).is_err() || stream.flush().is_err() {
-                break;
+        {
+            let mut subs = state
+                .sse_subscribers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            subs.retain(|s| !s.is_disconnected());
+            subs.push(tx);
+        }
+        loop {
+            match rx.recv_timeout(Duration::from_secs(15)) {
+                Ok(msg) => {
+                    if stream.write_all(msg.as_bytes()).is_err() || stream.flush().is_err() {
+                        break;
+                    }
+                }
+                Err(flume::RecvTimeoutError::Timeout) => {
+                    if stream.write_all(b": ping\n\n").is_err() || stream.flush().is_err() {
+                        break;
+                    }
+                }
+                Err(flume::RecvTimeoutError::Disconnected) => break,
             }
         }
         return;

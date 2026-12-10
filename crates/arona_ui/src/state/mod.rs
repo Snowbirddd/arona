@@ -38,7 +38,8 @@ use arona_core::zen_import::{
 };
 use arona_core::{
     AdblockEngine, AirTrafficRuleId, BoostTint, BrowserAction, BrowserData, CloseTabOutcome,
-    CommandKind, DeleteSpaceOutcome, DownloadEntry, DownloadStatus, EaselCard, EaselCardId,
+    CommandKind, DeleteProfileOutcome, DeleteSpaceOutcome, DownloadEntry, DownloadStatus, EaselCard,
+    EaselCardId,
     EaselCardKind, EaselId, FolderId, LiveFeedItem, PermissionDecision, ProfileId, SidebarNode,
     SitePermissionKind, SpaceId, SpaceTheme, Tab, TabId, TopBarItem, Userscript, UserscriptId,
     fetch_live_feed, store,
@@ -46,7 +47,7 @@ use arona_core::{
 use arona_engine::{ParentWindowHandle, ShortcutKey, WebEngine, WebEvent, WebViewConfig};
 use chrono::{Local, Utc};
 use gpui::{
-    AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context, DisplayId, Entity, Global,
+    AnyWindowHandle, AppContext, Bounds, ClipboardItem, Context, DisplayId, Entity, Global,
     Image, ImageFormat, Pixels, Point, TitlebarOptions, Window, WindowBackgroundAppearance,
     WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions, point, px, size,
 };
@@ -246,15 +247,25 @@ pub struct SharedBrowser(pub Entity<BrowserController>);
 
 impl Global for SharedBrowser {}
 
-/// Tracks live popup windows backed by temporary WebView2 instances (Peek & Mini Window).
+/// Tracks live Peek / Mini Window / Extension Popup sessions backed by temporary WebView2/CEF views.
 pub struct PeekSession {
-    pub window_handle: AnyWindowHandle,
+    /// `None` for in-window Peek overlays; `Some` for detached Mini Windows / Extension Popups.
+    pub window_handle: Option<AnyWindowHandle>,
     pub tab_id: TabId,
     pub url: String,
     pub title: String,
     pub is_loading: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
+}
+
+/// Active in-window Peek popview rendered inside `BrowserWindow` over a frosted backdrop.
+pub struct InlinePeekState {
+    pub tab_id: TabId,
+    pub backdrop: Option<Arc<Image>>,
+    /// Logical `[left, top, width, height]` of the captured page area relative to the window.
+    pub backdrop_page_rect: Option<[f32; 4]>,
+    pub seq: u64,
 }
 
 /// Credential captured on form submit awaiting user confirmation to save or update.
@@ -338,6 +349,9 @@ pub struct BrowserController {
     /// One token per Element Zapper session; zapped selectors are accepted only with it.
     pub zap_armed: Option<(TabId, String)>,
     pub peek_sessions: HashMap<TabId, PeekSession>,
+    /// Active in-window link Peek popview (never spawns a secondary OS window).
+    pub inline_peek: Option<InlinePeekState>,
+    pub(super) inline_peek_seq: u64,
     /// Tab floated in the detached Picture-in-Picture window (see `pip_window.rs`).
     pub pip: Option<crate::pip_window::PipSession>,
     pub pip_last_bounds: Option<Bounds<Pixels>>,
@@ -554,6 +568,8 @@ impl BrowserController {
             pending_sync_pairing: None,
             zap_armed: None,
             peek_sessions: HashMap::new(),
+            inline_peek: None,
+            inline_peek_seq: 0,
             pip: None,
             pip_last_bounds: None,
             favicons,
@@ -706,8 +722,6 @@ impl BrowserController {
         .detach();
     }
 
-    pub fn sync_active_semantic_theme(&self, _cx: &mut App) {}
-
     pub fn set_active_space_theme(&mut self, theme: SpaceTheme, cx: &mut Context<Self>) {
         if let Some(sp) = self.data.active_space_mut() {
             sp.theme = theme.clone();
@@ -715,7 +729,6 @@ impl BrowserController {
         if theme.name == arona_core::model::CUSTOM_THEME_NAME {
             self.data.custom_theme = Some(theme.clone());
         }
-        self.sync_active_semantic_theme(cx);
         self.save_now();
         let label = self.data.theme_label(&theme.name);
         self.show_toast(format!("Space color saved: {label}"), cx);
@@ -740,7 +753,6 @@ impl BrowserController {
             sp.theme.name = arona_core::model::CUSTOM_THEME_NAME.to_owned();
             self.data.custom_theme = Some(sp.theme.clone());
         }
-        self.sync_active_semantic_theme(cx);
         self.mark_dirty(cx);
         cx.notify();
     }
@@ -843,14 +855,4 @@ fn find_folder_children_mut(
     None
 }
 
-fn clamp_bounds_to_display(mut bounds: Bounds<Pixels>, display: Option<Bounds<Pixels>>) -> Bounds<Pixels> {
-    if let Some(d) = display {
-        let min_x = d.origin.x + px(8.);
-        let min_y = d.origin.y + px(8.);
-        let max_x = (d.origin.x + d.size.width - bounds.size.width - px(8.)).max(min_x);
-        let max_y = (d.origin.y + d.size.height - bounds.size.height - px(8.)).max(min_y);
-        bounds.origin.x = bounds.origin.x.clamp(min_x, max_x);
-        bounds.origin.y = bounds.origin.y.clamp(min_y, max_y);
-    }
-    bounds
-}
+pub(super) use crate::theme_util::clamp_bounds_to_display;

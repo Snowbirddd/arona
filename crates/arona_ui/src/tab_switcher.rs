@@ -9,8 +9,7 @@ use gpui::{
     Animation, AnimationExt, App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle,
     Focusable, FontWeight, Image, InteractiveElement, KeyDownEvent, MouseButton, ObjectFit,
     ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions, div, img, point, prelude::*, px, size, transparent_black,
+    Subscription, Window, WindowHandle, div, img, point, prelude::*, px, size, transparent_black,
 };
 
 use crate::state::BrowserController;
@@ -492,41 +491,17 @@ pub fn open_tab_switcher(
             origin: point(x, y),
             size: size(width, height),
         };
-        clamp_bounds_to_display(raw, display_bounds)
+        crate::theme_util::clamp_bounds_to_display(raw, display_bounds)
     } else {
         Bounds::centered(display_id, size(width, height), cx)
     };
 
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: None,
-        focus: true,
-        show: true,
-        kind: WindowKind::PopUp,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        display_id,
-        window_background: WindowBackgroundAppearance::Transparent,
-        ..Default::default()
-    };
+    let options = crate::theme_util::popup_window_options(bounds, display_id);
 
     cx.open_window(options, move |window, cx| {
         crate::popup_frame::strip_popup_window_frame(window);
         cx.new(|cx| TabSwitcherWindow::new(controller, items, initial_index, window, cx))
     })
-}
-
-fn clamp_bounds_to_display(mut bounds: Bounds<Pixels>, display: Option<Bounds<Pixels>>) -> Bounds<Pixels> {
-    if let Some(d) = display {
-        let min_x = d.origin.x + px(8.);
-        let min_y = d.origin.y + px(8.);
-        let max_x = (d.origin.x + d.size.width - bounds.size.width - px(8.)).max(min_x);
-        let max_y = (d.origin.y + d.size.height - bounds.size.height - px(8.)).max(min_y);
-        bounds.origin.x = bounds.origin.x.clamp(min_x, max_x);
-        bounds.origin.y = bounds.origin.y.clamp(min_y, max_y);
-    }
-    bounds
 }
 
 fn fallback_monogram(title: &str, host: &str) -> String {

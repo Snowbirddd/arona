@@ -10,9 +10,9 @@ use arona_core::{BrowserAction, DownloadEntry, DownloadStatus, FolderId, Sidebar
 use arona_motion::{ColorRgba, ease_out_cubic};
 use gpui::{
     Animation, AnimationExt, AnyElement, ClickEvent, Context, Div, ElementId, Entity, FontWeight,
-    Image, InteractiveElement, MouseButton, MouseDownEvent, ObjectFit, ParentElement, Render, Rgba,
+    Image, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Render, Rgba,
     SharedString, SpringAnimation, SpringConfig, Stateful, StatefulInteractiveElement, Styled, Svg,
-    Transformation, Window, WindowControlArea, div, ease_out_quint, img, linear_color_stop,
+    Transformation, Window, WindowControlArea, div, ease_out_quint, linear_color_stop,
     linear_gradient, prelude::*, px, radians, relative, svg, transparent_black,
 };
 
@@ -22,8 +22,8 @@ use crate::context_menu::{ContextMenuAction, ContextMenuItem, build_space_contex
 use crate::state::{DrawerTab, SettingsSection, SidebarRename};
 use crate::text_field::TextField;
 use crate::theme_util::{
-    FOLDER_SVG, PUZZLE_SVG, hex_rgba, icon_btn, orbit_glass, subtle_white, text_tooltip,
-    text_tooltip_gated, to_gpui_rgba,
+    FOLDER_SVG, hex_rgba, icon_btn, orbit_glass, subtle_white, text_tooltip, text_tooltip_gated,
+    to_gpui_rgba,
 };
 
 /// Height of a pinned/Today/folder row, and the vertical gap between rows.
@@ -32,11 +32,11 @@ const ROW_GAP: f32 = 2.0;
 /// Space between the sidebar's blocks (design: 12px padding and 12px gap).
 const BLOCK_GAP: f32 = 12.0;
 
-/// 24x24 stroke icon (stroke-width 1.8, round caps); tinted with `.text_color()`.
+/// 24x24 stroke icon (stroke-width 1.5, round caps); tinted with `.text_color()`.
 macro_rules! icon_svg {
     ($body:literal) => {
         concat!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">"##,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">"##,
             $body,
             "</svg>"
         )
@@ -44,32 +44,25 @@ macro_rules! icon_svg {
     };
 }
 
-const ICON_SIDEBAR: &[u8] = icon_svg!(r#"<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>"#);
-const ICON_BACK: &[u8] = icon_svg!(r#"<path d="M19 12H5M11 6l-6 6 6 6"/>"#);
-const ICON_FORWARD: &[u8] = icon_svg!(r#"<path d="M5 12h14M13 6l6 6-6 6"/>"#);
-const ICON_RELOAD: &[u8] = icon_svg!(r#"<path d="M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7"/>"#);
+use crate::theme_util::{
+    CTRL_BACK_SVG as ICON_BACK, CTRL_CLOSE_TAB_SVG as ICON_CLOSE,
+    CTRL_DOWNLOADS_SVG as ICON_DOWNLOAD, CTRL_EXTENSIONS_SVG as PUZZLE_SVG,
+    CTRL_FORWARD_SVG as ICON_FORWARD, CTRL_NEW_TAB_SVG as ICON_PLUS, CTRL_PIP_SVG as ICON_PIP,
+    CTRL_RELOAD_SVG as ICON_RELOAD, CTRL_SEARCH_SVG as ICON_SEARCH, CTRL_SECURE_SVG as ICON_LOCK,
+    CTRL_SETTINGS_SVG as ICON_SLIDERS, CTRL_SIDEBAR_SVG as ICON_SIDEBAR,
+    CTRL_SPLIT_VIEW_SVG as ICON_SPLIT, FOLDER_SVG as ICON_FOLDER, PAUSE_SVG as ICON_PAUSE,
+    PLAY_SVG as ICON_PLAY, SKIP_BACK_SVG as ICON_SKIP_BACK, SKIP_FORWARD_SVG as ICON_SKIP_FORWARD,
+    VOLUME_OFF_SVG as ICON_VOLUME_OFF, VOLUME_ON_SVG as ICON_VOLUME_ON,
+    format_bytes as format_dl_bytes, render_site_glyph,
+};
+
 const ICON_SERVER: &[u8] = icon_svg!(r#"<rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5h.01M8 16.5h.01"/>"#);
-const ICON_LOCK: &[u8] = icon_svg!(r#"<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>"#);
 const ICON_ALERT: &[u8] = icon_svg!(r#"<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/>"#);
 const ICON_GLOBE: &[u8] = icon_svg!(r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>"#);
-const ICON_SEARCH: &[u8] = icon_svg!(r#"<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>"#);
 const ICON_FILE: &[u8] = icon_svg!(r#"<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>"#);
-const ICON_PLUS: &[u8] = icon_svg!(r#"<path d="M12 5v14M5 12h14"/>"#);
 const ICON_CHEVRON_RIGHT: &[u8] = icon_svg!(r#"<path d="M9 6l6 6-6 6"/>"#);
 const ICON_CHEVRON_DOWN: &[u8] = icon_svg!(r#"<path d="M6 9l6 6 6-6"/>"#);
-const ICON_FOLDER: &[u8] = icon_svg!(r#"<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"#);
-const ICON_CLOSE: &[u8] = icon_svg!(r#"<path d="M6 6l12 12M18 6L6 18"/>"#);
-const ICON_PLAY: &[u8] = icon_svg!(r#"<path d="M8 5l11 7-11 7z"/>"#);
-const ICON_PAUSE: &[u8] = icon_svg!(r#"<path d="M9 5v14M15 5v14"/>"#);
-const ICON_VOLUME_ON: &[u8] = icon_svg!(r#"<path d="M4 9v6h4l5 4V5L8 9zM16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12"/>"#);
-const ICON_VOLUME_OFF: &[u8] = icon_svg!(r#"<path d="M4 9v6h4l5 4V5L8 9zM17 9l5 6M22 9l-5 6"/>"#);
-const ICON_SKIP_BACK: &[u8] = icon_svg!(r#"<path d="M18 6l-8 6 8 6zM6 6v12"/>"#);
-const ICON_SKIP_FORWARD: &[u8] = icon_svg!(r#"<path d="M6 6l8 6-8 6zM18 6v12"/>"#);
-const ICON_PIP: &[u8] = icon_svg!(r#"<rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="12" width="6" height="4" rx="1"/>"#);
-const ICON_SPLIT: &[u8] = icon_svg!(r#"<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M12 4v16"/>"#);
 const ICON_PIN: &[u8] = icon_svg!(r#"<path d="M12 16v5M9 3h6l-1 6 3 3H7l3-3z"/>"#);
-const ICON_SLIDERS: &[u8] = icon_svg!(r#"<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>"#);
-const ICON_DOWNLOAD: &[u8] = icon_svg!(r#"<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>"#);
 const ICON_LIBRARY: &[u8] = icon_svg!(r#"<path d="M5 4h4v16H5zM13 4l4 1-3 15-4-1z"/>"#);
 const ICON_EASELS: &[u8] = icon_svg!(r#"<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M12 4v16M3 12h9"/>"#);
 
@@ -536,39 +529,6 @@ fn build_favorite_context_menu(tab: &arona_core::Tab) -> Vec<ContextMenuItem> {
     ]
 }
 
-fn host_badge_color(host: &str) -> u32 {
-    const PALETTE: &[u32] = &[
-        0x4f46e5, // indigo
-        0x0891b2, // cyan
-        0x059669, // emerald
-        0xd97706, // amber
-        0xdb2777, // pink
-        0x7c3aed, // violet
-        0x2563eb, // blue
-        0xdc2626, // red
-    ];
-    let hash = host
-        .bytes()
-        .fold(5381u32, |acc, b| acc.wrapping_mul(33).wrapping_add(u32::from(b)));
-    PALETTE[(hash as usize) % PALETTE.len()]
-}
-
-fn site_monogram(url: &str, title: &str) -> String {
-    let host = display_host(url);
-    let source = if !host.is_empty() && !host.starts_with("about:") {
-        host.as_str()
-    } else {
-        title
-    };
-    source
-        .chars()
-        .find(|c| c.is_ascii_alphanumeric())
-        .or_else(|| title.chars().next())
-        .unwrap_or('•')
-        .to_uppercase()
-        .to_string()
-}
-
 const SPINNER_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12"><path fill="none" stroke="#000" stroke-width="1.6" stroke-linecap="round" d="M6 1.5a4.5 4.5 0 1 1-3.18 1.32"/></svg>"##;
 
 fn render_site_icon(
@@ -581,8 +541,6 @@ fn render_site_icon(
     theme: &arona_core::SpaceTheme,
 ) -> AnyElement {
     let badge_radius = (size_px * 0.25).max(3.0);
-    let img_radius = (size_px * 0.1875).clamp(2.0, 4.0);
-    let badge_font_px = (size_px * 0.625).round();
     if is_loading {
         return div()
             .flex()
@@ -610,33 +568,7 @@ fn render_site_icon(
             )
             .into_any_element();
     }
-    if let Some(img_arc) = favicon {
-        return img(img_arc)
-            .w(px(size_px))
-            .h(px(size_px))
-            .rounded(px(img_radius))
-            .object_fit(ObjectFit::Contain)
-            .flex_shrink_0()
-            .into_any_element();
-    }
-    let host = display_host(url);
-    let badge_bg = host_badge_color(&host);
-    let ch = site_monogram(url, title);
-    div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .w(px(size_px))
-        .h(px(size_px))
-        .rounded(px(badge_radius))
-        .bg(hex_rgba(badge_bg, 0.88))
-        .text_size(px(badge_font_px))
-        .line_height(px(size_px))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(hex_rgba(0xffffff, 0.96))
-        .child(SharedString::from(ch))
-        .into_any_element()
+    render_site_glyph(favicon, url, title, size_px)
 }
 
 /// Recursively collects `(FolderId, name)` pairs from a pinned `SidebarNode` tree.
@@ -684,22 +616,6 @@ fn calculate_nodes_height(
         .sum()
 }
 
-fn format_dl_bytes(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = KB * 1024.0;
-    const GB: f64 = MB * 1024.0;
-    let b = bytes as f64;
-    if b >= GB {
-        format!("{:.2} GB", b / GB)
-    } else if b >= MB {
-        format!("{:.1} MB", b / MB)
-    } else if b >= KB {
-        format!("{:.0} KB", b / KB)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
 pub fn render_sidebar(
     win: &mut BrowserWindow,
     sidebar_width: f32,
@@ -725,6 +641,7 @@ pub fn render_sidebar(
         space,
         theme,
         profile,
+        has_multiple_profiles,
         active_tab,
         active_tab_id,
         visible_ids,
@@ -757,6 +674,7 @@ pub fn render_sidebar(
             .map(|s| s.theme.clone())
             .unwrap_or_else(|| arona_core::SpaceTheme::presets()[0].clone());
         let profile = data.active_profile().clone();
+        let has_multiple_profiles = data.profiles.len() > 1;
         let active_tab = data.active_tab().cloned();
         let active_tab_id = active_tab.as_ref().map(|t| t.id);
         let visible_ids = data.visible_tab_ids();
@@ -819,12 +737,21 @@ pub fn render_sidebar(
             })
             .collect();
 
-        // Mini player only for a playing tab that is not on screen; while you are in the
-        // playing tab itself the page's own controls are enough.
-        let media_tab_opt = data.background_playing_tab().cloned().map(|t| {
-            let icon = ctrl.favicon_for_url(&t.url);
-            (t, icon)
-        });
+        // Mini player only for a playing tab that is not on screen and not excluded by host;
+        // while you are in the playing tab itself the page's own controls are enough.
+        let media_tab_opt = data
+            .tabs
+            .values()
+            .find(|t| {
+                t.is_playing_audio
+                    && !visible_ids.contains(&t.id)
+                    && !data.is_media_controls_excluded(&t.url)
+            })
+            .cloned()
+            .map(|t| {
+                let icon = ctrl.favicon_for_url(&t.url);
+                (t, icon)
+            });
         let toast_msg = ctrl.toast.as_ref().map(|(m, _)| m.clone());
         let mut downloads_snapshot: Vec<DownloadEntry> = data.downloads.iter().rev().cloned().collect();
         downloads_snapshot.sort_by_key(|d| if d.status == DownloadStatus::InProgress { 0 } else { 1 });
@@ -839,6 +766,7 @@ pub fn render_sidebar(
             space,
             theme,
             profile,
+            has_multiple_profiles,
             active_tab,
             active_tab_id,
             visible_ids,
@@ -1276,7 +1204,7 @@ pub fn render_sidebar(
 
     // Bring the active row into view when the active tab changes (never on plain re-renders,
     // so manual scrolling is left alone). Child order of `sb-scroll-tabs`: pinned header,
-    // top-level pinned rows, spacer, Open Tabs header, New Tab row, Today rows.
+    // top-level pinned rows, divider, New Tab row, Today rows.
     if win.last_scrolled_tab != active_tab_id {
         win.last_scrolled_tab = active_tab_id;
         if let Some(active) = active_tab_id {
@@ -1298,7 +1226,7 @@ pub fn render_sidebar(
                 target = today_tabs
                     .iter()
                     .position(|(t, _, _)| t.id == active)
-                    .map(|i| 1 + rendered_pinned + 3 + i);
+                    .map(|i| 1 + rendered_pinned + 2 + i);
             }
             if let Some(ix) = target {
                 win.tabs_scroll.scroll_to_item(ix);
@@ -1308,6 +1236,9 @@ pub fn render_sidebar(
 
     let space_name_for_ctx = active_space_name.clone();
     let space_rename_input = rename_input_for(&rename, SidebarRename::Space(active_space_id));
+    let has_space_rename = space_rename_input.is_some();
+    let show_space_header = can_delete_space || has_space_rename;
+    let show_remove_space_btn = can_delete_space && win.hovered_pinned_hdr;
     let pinned_header = div()
         .id("sb-pinned-hdr")
         .flex()
@@ -1317,6 +1248,12 @@ pub fn render_sidebar(
         .h(px(28.))
         .pl(px(8.))
         .rounded(px(8.))
+        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            if this.hovered_pinned_hdr != *hovered {
+                this.hovered_pinned_hdr = *hovered;
+                cx.notify();
+            }
+        }))
         .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface_hover))
         .on_drop::<DraggedTab>(cx.listener(|this, dragged: &DraggedTab, _, cx| {
             this.controller.update(cx, |c, cx| {
@@ -1349,27 +1286,46 @@ pub fn render_sidebar(
             ),
         })
         .child(
-            square_btn("sb-new-folder", 28.0, pal)
-                .tooltip(tip("New Folder"))
-                .child(icon(ICON_PLUS, 16.0, pal.icon))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    if let Some(sid) = space_id {
-                        this.controller.update(cx, |c, cx| {
-                            let count = c
-                                .data
-                                .active_space()
-                                .map(|s| s.pinned.len() + 1)
-                                .unwrap_or(1);
-                            c.data.create_folder(sid, format!("Folder {count}"), None);
-                            c.save_now();
-                            cx.notify();
-                        });
-                    }
-                })),
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(2.))
+                .when(show_remove_space_btn, |d| {
+                    d.child(
+                        square_btn("sb-remove-space", 28.0, pal)
+                            .tooltip(tip("Remove Space"))
+                            .child(icon(ICON_CLOSE, 14.0, pal.icon))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.controller
+                                    .update(cx, |c, cx| c.delete_space(active_space_id, cx));
+                            })),
+                    )
+                })
+                .child(
+                    square_btn("sb-new-folder", 28.0, pal)
+                        .tooltip(tip("New Folder"))
+                        .child(icon(ICON_PLUS, 16.0, pal.icon))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(sid) = space_id {
+                                this.controller.update(cx, |c, cx| {
+                                    let count = c
+                                        .data
+                                        .active_space()
+                                        .map(|s| s.pinned.len() + 1)
+                                        .unwrap_or(1);
+                                    c.data.create_folder(sid, format!("Folder {count}"), None);
+                                    c.save_now();
+                                    cx.notify();
+                                });
+                            }
+                        })),
+                ),
         );
 
-    // 5. Open Tabs block: header with `Clear`, `New tab` row, and the Today tabs.
+    // 5. Hairline divider with inline `Clear`, `New Tab` row, and the Today tabs.
     let has_today_tabs = !today_tabs.is_empty();
     let today_rows: Vec<_> = today_tabs
         .iter()
@@ -1399,18 +1355,15 @@ pub fn render_sidebar(
         })
         .collect();
 
-    let open_tabs_header = div()
+    let divider_clear_row = div()
         .id("sb-today-divider")
         .flex()
         .flex_none()
         .items_center()
-        .justify_between()
-        .h(px(28.0 + 9.0))
-        .pt(px(8.))
-        .pl(px(8.))
-        .mb(px(4.))
-        .border_t_1()
-        .border_color(pal.chip)
+        .gap(px(8.))
+        .px(px(4.))
+        .py(px(4.))
+        .rounded(px(6.))
         .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface_hover))
         .on_drop::<DraggedTab>(cx.listener(|this, dragged: &DraggedTab, _, cx| {
             this.controller.update(cx, |c, cx| {
@@ -1418,16 +1371,7 @@ pub fn render_sidebar(
             });
             this.clear_tab_drag(cx);
         }))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(pal.label)
-                .child("OPEN TABS"),
-        )
+        .child(div().flex_1().h(px(1.)).bg(pal.chip))
         .when(has_today_tabs, |d| {
             d.child(
                 div()
@@ -1435,12 +1379,12 @@ pub fn render_sidebar(
                     .flex()
                     .flex_none()
                     .items_center()
-                    .px(px(8.))
-                    .h(px(28.))
+                    .px(px(6.))
+                    .h(px(20.))
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .text_size(px(12.))
-                    .text_color(pal.icon)
+                    .text_size(px(11.))
+                    .text_color(pal.label)
                     .hover(move |s| s.bg(pal.row_hover).text_color(pal.text))
                     .tooltip(tip("Clear All Unpinned Today Tabs"))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1478,7 +1422,7 @@ pub fn render_sidebar(
                 .update(cx, |c, cx| c.open_new_tab_page(cx));
         }))
         .child(icon(ICON_PLUS, 16.0, pal.icon))
-        .child(div().flex_1().min_w_0().truncate().child("New tab"))
+        .child(div().flex_1().min_w_0().truncate().child("New Tab"))
         .when(!compact && !new_tab_hint.is_empty(), |d| {
             d.child(
                 div()
@@ -2308,8 +2252,8 @@ pub fn render_sidebar(
         .flex_none()
         .items_center()
         .gap(px(2.))
-        .child(profile_btn)
-        .child(div().flex_1())
+        .when(has_multiple_profiles, |d| d.child(profile_btn))
+        .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
         .child(downloads_btn)
         .child(
             square_btn("dock-easels", tool_size, pal)
@@ -2355,8 +2299,6 @@ pub fn render_sidebar(
         .when(can_delete_space, |d| d.child(spaces_row))
         .child(footer_row);
 
-    let show_open_tabs = !today_tabs.is_empty() || win.dragging_tab_id.is_some();
-
     let tabs_scroll = div()
         .id("sb-scroll-tabs")
         .flex()
@@ -2372,14 +2314,17 @@ pub fn render_sidebar(
                 });
             }
         }))
-        .child(pinned_header)
+        .when(show_space_header, |d| d.child(pinned_header))
         .children(pinned_rows)
-        // Pushes the Open Tabs block to the bottom while everything fits; collapses to
-        // `BLOCK_GAP` once the list scrolls.
-        .child(div().flex_1().min_h(px(BLOCK_GAP)))
-        // Only with tabs open, or while dragging a tab (the header is where it is unpinned).
-        .when(show_open_tabs, |d| d.child(open_tabs_header).child(new_tab_row))
-        .children(today_rows);
+        .child(divider_clear_row)
+        .child(new_tab_row)
+        .children(today_rows)
+        .child(
+            div()
+                .flex_1()
+                .min_h(px(12.))
+                .window_control_area(WindowControlArea::Drag),
+        );
 
     let tabs_section: AnyElement = if win.space_switch_seq > 0 {
         let dir = f32::from(win.space_switch_dir);

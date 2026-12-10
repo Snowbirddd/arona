@@ -19,7 +19,9 @@ use crate::color_picker::{format_hex_color, render_color_picker, rgb_to_hsv};
 use crate::state::{BrowserController, DrawerTab};
 use crate::text_field::TextField;
 use crate::theme_util::{
-    card_surface, hairline, hex_rgba, icon_btn, subtle_white, text_tooltip, theme_color_for_target,
+    CTRL_CLOSE_TAB_SVG, CTRL_CLOSE_WINDOW_SVG, CTRL_SETTINGS_SVG, card_surface, ctrl_svg,
+    hairline, hex_rgba, icon_btn, subtle_white, svg_icon_btn, text_tooltip,
+    theme_color_for_target,
 };
 
 /// Persistent GPUI text inputs used inside the Inspector Drawer.
@@ -181,13 +183,18 @@ pub fn render_drawer(
     let tab_boost = make_tab_btn("dr-tab-boost", "Boost", "Boost Studio (Ctrl+B)", DrawerTab::BoostStudio, cx);
     let tab_shield = make_tab_btn("dr-tab-shield", "Shield", "Adblock Shield", DrawerTab::Adblock, cx);
     let tab_lib = make_tab_btn("dr-tab-lib", "Library", "History & Downloads", DrawerTab::Library, cx);
-    let tab_settings = icon_btn("dr-open-settings", "⚙", hover_bg)
-        .text_color(hex_rgba(theme.text_muted, 1.0))
-        .tooltip(tip("Open Settings Page (Ctrl+,)"))
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.controller
-                .update(cx, |c, cx| c.open_settings_page(None, cx));
-        }));
+    let tab_settings = svg_icon_btn(
+        "dr-open-settings",
+        CTRL_SETTINGS_SVG,
+        14.0,
+        hex_rgba(theme.text_muted, 1.0),
+        hover_bg,
+    )
+    .tooltip(tip("Open Settings Page (Ctrl+,)"))
+    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+        this.controller
+            .update(cx, |c, cx| c.open_settings_page(None, cx));
+    }));
 
     let body = match active_tab {
         DrawerTab::BoostStudio => render_boost_panel(win, &theme, cx),
@@ -233,15 +240,20 @@ pub fn render_drawer(
                                 .child(tab_settings),
                         )
                         .child(
-                            icon_btn("dr-close", "✕", hover_bg)
-                                .text_color(hex_rgba(theme.text_muted, 1.0))
-                                .tooltip(tip("Close Panel (Esc)"))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.controller.update(cx, |c, cx| {
-                                        c.active_drawer = None;
-                                        cx.notify();
-                                    });
-                                })),
+                            svg_icon_btn(
+                                "dr-close",
+                                CTRL_CLOSE_WINDOW_SVG,
+                                14.0,
+                                hex_rgba(theme.text_muted, 1.0),
+                                hover_bg,
+                            )
+                            .tooltip(tip("Close Panel (Esc)"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.controller.update(cx, |c, cx| {
+                                    c.active_drawer = None;
+                                    cx.notify();
+                                });
+                            })),
                         ),
                 )
                 .child(
@@ -1154,7 +1166,9 @@ fn render_space_panel(
                         .text_xs()
                         .text_color(hex_rgba(0xfca5a5, 1.0))
                         .hover(|s| s.bg(hex_rgba(0xef4444, 0.26)))
-                        .child("✕ Remove Space")
+                        .gap(px(6.))
+                        .child(ctrl_svg(CTRL_CLOSE_TAB_SVG, 12.0, hex_rgba(0xfca5a5, 1.0)))
+                        .child("Remove Space")
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.controller.update(cx, |c, cx| c.delete_space(sid, cx));
                         })),

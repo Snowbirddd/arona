@@ -39,12 +39,6 @@ fn renderer_pending_scriptlets() -> &'static Mutex<HashMap<i32, (String, String)
     RENDERER_PENDING_SCRIPTLETS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-static SENT_DOC_START_URLS: OnceLock<Mutex<HashMap<i32, String>>> = OnceLock::new();
-
-fn sent_doc_start_urls() -> &'static Mutex<HashMap<i32, String>> {
-    SENT_DOC_START_URLS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
 static PENDING_COLLAPSE_URLS: OnceLock<Mutex<HashMap<i32, Vec<String>>>> = OnceLock::new();
 
 fn pending_collapse_urls() -> &'static Mutex<HashMap<i32, Vec<String>>> {
@@ -67,7 +61,7 @@ const BLOCKED_ELEMENT_COLLAPSER_JS: &str = r#"(() => {
     try { return new URL(u, location.href).href; } catch (_) { return String(u || ''); }
   };
   const normNoQuery = (u) => u.split('#')[0].split('?')[0];
-  const SEL = 'iframe[src], img[src], object[data], embed[src], video[src], audio[src]';
+  const SEL = 'iframe[src], img[src], object[data], embed[src], script[src]';
   const WRAPPER_TAGS = new Set(['DIV', 'ASIDE', 'SECTION', 'INS', 'A', 'SPAN', 'FIGURE', 'HEADER', 'FOOTER']);
   const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT', 'TEMPLATE']);
   const hideEl = (el) => {
@@ -197,6 +191,9 @@ const BLOCKED_ELEMENT_COLLAPSER_JS: &str = r#"(() => {
   window.__aronaCollapseUrl = (u) => {
     if (u) window.__aronaCollapseUrls([u]);
   };
+  if (Array.isArray(window.__aronaPendingCollapse) && window.__aronaPendingCollapse.length) {
+    window.__aronaCollapseUrls(window.__aronaPendingCollapse.splice(0));
+  }
 })();"#;
 
 /// Lightweight on-demand generic cosmetic injector (~1.5 KB): collects unseen DOM
@@ -251,10 +248,16 @@ const ON_DEMAND_GENERIC_COSMETICS_JS: &str = r#"(() => {
       for (const el of root.querySelectorAll('[id],[class]')) scanEl(el);
     }
   };
+  let initFlushDone = false;
   const sched = () => {
     if (scheduled || document.hidden) return;
     scheduled = true;
-    rIC(flush);
+    if (!initFlushDone) {
+      initFlushDone = true;
+      queueMicrotask(flush);
+    } else {
+      rIC(flush);
+    }
   };
   const flush = () => {
     scheduled = false;
@@ -270,8 +273,8 @@ const ON_DEMAND_GENERIC_COSMETICS_JS: &str = r#"(() => {
         if (r.isConnected) scanRoot(r);
       }
     }
-    const classes = qC.splice(0, 256);
-    const ids = qI.splice(0, 256);
+    const classes = qC.splice(0, 2048);
+    const ids = qI.splice(0, 2048);
     if (classes.length || ids.length) {
       try {
         window.chrome && window.chrome.webview && window.chrome.webview.postMessage(
@@ -698,6 +701,38 @@ wrap_download_image_callback! {
 }
 
 wrap_task! {
+    struct FlushCollapseUrlsTask {
+        browser: Browser,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let bid = self.browser.identifier();
+            let Some(urls) = pending_collapse_urls().lock().remove(&bid) else {
+                return;
+            };
+            if urls.is_empty() {
+                return;
+            }
+            if let Some(frame) = self.browser.main_frame()
+                && let Ok(urls_json) = serde_json::to_string(&urls)
+            {
+                let frame_url = cef_userfree_to_string(&frame.url());
+                let js = format!(
+                    "if (window.__aronaCollapseUrls) {{ window.__aronaCollapseUrls({urls_json}); }} \
+                     else {{ (window.__aronaPendingCollapse = window.__aronaPendingCollapse || []).push(...{urls_json}); }}"
+                );
+                frame.execute_java_script(
+                    Some(&CefString::from(js.as_str())),
+                    Some(&CefString::from(frame_url.as_str())),
+                    0,
+                );
+            }
+        }
+    }
+}
+
+wrap_task! {
     struct DestroyBrowserHwndTask {
         hwnd: isize,
     }
@@ -1109,9 +1144,7 @@ wrap_life_span_handler! {
 
         fn on_before_close(&self, browser: Option<&mut Browser>) {
             if let Some(b) = browser.as_ref() {
-                let bid = b.identifier();
-                sent_doc_start_urls().lock().remove(&bid);
-                pending_collapse_urls().lock().remove(&bid);
+                pending_collapse_urls().lock().remove(&b.identifier());
             }
             let stale: Vec<PendingPageContextMenu> = {
                 let mut guard = self.shared.pending_context_menus.lock();
@@ -1320,33 +1353,18 @@ wrap_load_handler! {
                 url: url.clone(),
             });
 
-            // Skip rebuilding/re-executing when `on_before_browse` already sent this URL's
-            // document_start bundle via `SCRIPTLET_MSG_NAME` to `on_context_created`.
-            let already_sent = browser.as_ref().is_some_and(|b| {
-                let bid = b.identifier();
-                let mut map = sent_doc_start_urls().lock();
-                if map
-                    .get(&bid)
-                    .is_some_and(|sent| strip_url_fragment(sent) == strip_url_fragment(&url))
-                {
-                    map.remove(&bid);
-                    true
-                } else {
-                    false
-                }
-            });
-            if !already_sent {
-                // Fallback document_start injection (guarded by `window.__aronaScriptletsRan` so it
-                // is a no-op when `on_context_created` already ran synchronously in the renderer).
-                let adblock = Arc::clone(&*self.shared.adblock.read());
-                let bundle = build_document_start_bundle(&adblock, &url);
-                if !bundle.is_empty() {
-                    frame.execute_java_script(
-                        Some(&CefString::from(bundle.as_str())),
-                        Some(&CefString::from(url.as_str())),
-                        0,
-                    );
-                }
+            // Fallback document_start injection (guarded by `window.__aronaScriptletsRan` and
+            // per-module guards so it is a no-op when `on_context_created` already ran in
+            // same-process navigations, while guaranteeing injection on cross-origin first loads
+            // where `on_before_browse`'s renderer IPC predates the new renderer process).
+            let adblock = Arc::clone(&*self.shared.adblock.read());
+            let bundle = build_document_start_bundle(&adblock, &url);
+            if !bundle.is_empty() {
+                frame.execute_java_script(
+                    Some(&CefString::from(bundle.as_str())),
+                    Some(&CefString::from(url.as_str())),
+                    0,
+                );
             }
 
             // Inject Arona's page bridge / Boosts / Autofill init script.
@@ -1380,7 +1398,8 @@ wrap_load_handler! {
                 && let Ok(urls_json) = serde_json::to_string(&urls)
             {
                 let js = format!(
-                    "window.__aronaCollapseUrls && window.__aronaCollapseUrls({urls_json});"
+                    "if (window.__aronaCollapseUrls) {{ window.__aronaCollapseUrls({urls_json}); }} \
+                     else {{ (window.__aronaPendingCollapse = window.__aronaPendingCollapse || []).push(...{urls_json}); }}"
                 );
                 frame.execute_java_script(
                     Some(&CefString::from(js.as_str())),
@@ -1442,13 +1461,15 @@ wrap_resource_request_handler! {
             let page_host = self.current_host.read().clone();
             let engine = Arc::clone(&*self.adblock.read());
             use cef::sys::cef_resource_type_t as Rt;
-            let (kind, kind_label) = match cef::sys::cef_resource_type_t::from(req.resource_type()) {
+            let rt = cef::sys::cef_resource_type_t::from(req.resource_type());
+            let (kind, kind_label) = match rt {
                 Rt::RT_SCRIPT | Rt::RT_WORKER | Rt::RT_SHARED_WORKER | Rt::RT_SERVICE_WORKER => {
                     (RequestKind::Script, "script")
                 }
                 Rt::RT_IMAGE | Rt::RT_FAVICON => (RequestKind::Image, "image"),
                 Rt::RT_STYLESHEET => (RequestKind::Stylesheet, "stylesheet"),
                 Rt::RT_XHR => (RequestKind::Xhr, "xhr"),
+                Rt::RT_MEDIA => (RequestKind::Media, "media"),
                 Rt::RT_SUB_FRAME => (RequestKind::Subdocument, "frame"),
                 _ => (RequestKind::Other, "other"),
             };
@@ -1460,13 +1481,27 @@ wrap_resource_request_handler! {
             };
             match decision {
                 NetworkDecision::Block => {
-                    if matches!(kind, RequestKind::Image | RequestKind::Subdocument)
-                        && let Some(b) = browser.as_ref()
+                    if matches!(
+                        rt,
+                        Rt::RT_IMAGE
+                            | Rt::RT_FAVICON
+                            | Rt::RT_SUB_FRAME
+                            | Rt::RT_OBJECT
+                            | Rt::RT_SCRIPT
+                    ) && let Some(b) = browser
                     {
-                        let mut map = pending_collapse_urls().lock();
-                        let urls = map.entry(b.identifier()).or_default();
-                        if urls.len() < 128 && !urls.contains(&url) {
-                            urls.push(url.clone());
+                        let should_schedule = {
+                            let mut map = pending_collapse_urls().lock();
+                            let urls = map.entry(b.identifier()).or_default();
+                            let was_empty = urls.is_empty();
+                            if urls.len() < 128 && !urls.contains(&url) {
+                                urls.push(url.clone());
+                            }
+                            was_empty && !urls.is_empty()
+                        };
+                        if should_schedule {
+                            let mut task = FlushCollapseUrlsTask::new((*b).clone());
+                            let _ = post_delayed_task(ThreadId::UI, Some(&mut task), 100);
                         }
                     }
                     if log_net {
@@ -1659,11 +1694,6 @@ wrap_request_handler! {
                     list.set_string(1, Some(&CefString::from(bundle.as_str())));
                 }
                 frame.send_process_message(ProcessId::RENDERER, Some(&mut msg));
-                if let Some(b) = browser.as_ref() {
-                    sent_doc_start_urls()
-                        .lock()
-                        .insert(b.identifier(), url.clone());
-                }
             }
             0
         }
@@ -1683,37 +1713,37 @@ wrap_request_handler! {
                     | WindowOpenDisposition::NEW_WINDOW
             ) {
                 let url = target_url.map(cef_str_to_string).unwrap_or_default();
-                if !url.is_empty() && !url.eq_ignore_ascii_case("about:blank") {
-                    let page_host = self.current_host.read().clone();
-                    if self.adblock.read().should_block_popup(
-                        &url,
-                        &page_host,
-                        user_gesture != 0,
-                        target_disposition == WindowOpenDisposition::NEW_WINDOW,
-                    ) {
-                        if self.network_logging.load(Ordering::Acquire) {
-                            let _ = self.tx.send(WebEvent::AdBlocked {
-                                tab_id: self.tab_id,
-                                url: url.clone(),
-                                host: page_host.clone(),
-                            });
-                            let _ = self.tx.send(WebEvent::NetworkLogged {
-                                tab_id: self.tab_id,
-                                url,
-                                host: page_host,
-                                kind: "popup".to_owned(),
-                                action: AdblockLogAction::Blocked,
-                                matched_rule: None,
-                            });
-                        } else {
-                            let _ = self.tx.send(WebEvent::AdBlocked {
-                                tab_id: self.tab_id,
-                                url,
-                                host: page_host,
-                            });
-                        }
-                        return 1;
+                let page_host = self.current_host.read().clone();
+                if self.adblock.read().should_block_popup(
+                    &url,
+                    &page_host,
+                    user_gesture != 0,
+                    target_disposition == WindowOpenDisposition::NEW_WINDOW,
+                ) {
+                    if self.network_logging.load(Ordering::Acquire) {
+                        let _ = self.tx.send(WebEvent::AdBlocked {
+                            tab_id: self.tab_id,
+                            url: url.clone(),
+                            host: page_host.clone(),
+                        });
+                        let _ = self.tx.send(WebEvent::NetworkLogged {
+                            tab_id: self.tab_id,
+                            url,
+                            host: page_host,
+                            kind: "popup".to_owned(),
+                            action: AdblockLogAction::Blocked,
+                            matched_rule: None,
+                        });
+                    } else {
+                        let _ = self.tx.send(WebEvent::AdBlocked {
+                            tab_id: self.tab_id,
+                            url,
+                            host: page_host,
+                        });
                     }
+                    return 1;
+                }
+                if !url.is_empty() && !url.eq_ignore_ascii_case("about:blank") {
                     let _ = self.tx.send(WebEvent::NewWindowRequested {
                         tab_id: self.tab_id,
                         url,
@@ -2305,8 +2335,8 @@ wrap_client! {
                         mut classes,
                         mut ids,
                     } => {
-                        classes.truncate(512);
-                        ids.truncate(512);
+                        classes.truncate(2048);
+                        ids.truncate(2048);
                         if !classes.is_empty() || !ids.is_empty() {
                             let frame_url = cef_userfree_to_string(&frame.url());
                             let css = self

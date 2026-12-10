@@ -10,13 +10,12 @@ use arona_core::{BrowserAction, SpaceTheme, TopBarItem};
 use arona_motion::ColorRgba;
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, Image, InteractiveElement, MouseButton,
-    MouseDownEvent, ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    Window, WindowControlArea, div, img, prelude::*, px, svg,
+    MouseDownEvent, ObjectFit, ParentElement, Rgba, SharedString, StatefulInteractiveElement,
+    Styled, Window, WindowControlArea, div, img, prelude::*, px, rgba, svg,
 };
 
 const SHIELD_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>"##;
 const SHIELD_OFF_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m2 2 20 20"/></svg>"##;
-const LOCK_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12"><rect x="2.25" y="5.25" width="7.5" height="5.25" rx="1.25" fill="none" stroke="#000" stroke-width="1.3"/><path fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round" d="M3.75 5.25V3.75a2.25 2.25 0 0 1 4.5 0v1.5"/></svg>"##;
 
 use crate::browser_window::BrowserWindow;
 use crate::command_bar::CommandBarMode;
@@ -26,8 +25,12 @@ use crate::settings_page::render_settings_page;
 use crate::sidebar::DraggedTab;
 use crate::state::{SettingsSection, hwnd_from_window};
 use crate::theme_util::{
-    ORBIT_STROKE, PUZZLE_SVG, hex_rgba, icon_btn, orbit_edge_highlight, subtle_white,
-    text_tooltip, to_gpui_rgba,
+    CTRL_BACK_SVG, CTRL_BOOKMARK_SVG, CTRL_CLOSE_TAB_SVG, CTRL_CLOSE_WINDOW_SVG,
+    CTRL_EXTENSIONS_SVG, CTRL_FORWARD_SVG, CTRL_MAXIMIZE_SVG, CTRL_MINIMIZE_SVG, CTRL_PIP_SVG,
+    CTRL_READER_SVG, CTRL_RELOAD_SVG, CTRL_RESTORE_SVG, CTRL_SEARCH_SVG, CTRL_SECURE_SVG,
+    CTRL_SETTINGS_SVG, CTRL_SIDEBAR_SVG, CTRL_SPLIT_VIEW_SVG, ORBIT_GLASS_ACTIVE, ORBIT_STROKE,
+    ctrl_svg, hex_rgba, icon_btn, orbit_edge_highlight, subtle_white, svg_icon_btn, text_tooltip,
+    to_gpui_rgba,
 };
 
 fn attach_top_bar_ctx<E: InteractiveElement>(
@@ -160,8 +163,11 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
     let drawer_w = win.drawer_width_spring.target();
     let find_h = win.find_bar_height_spring.target();
     let top_bar_h = win.top_bar_height_spring.target();
+    let inline_peek_open = win.controller.read(cx).inline_peek.is_some();
     #[cfg(windows)]
-    record_page_area(win, sidebar_w, drawer_w, find_h, top_bar_h, window, cx);
+    if !inline_peek_open {
+        record_page_area(win, sidebar_w, drawer_w, find_h, top_bar_h, window, cx);
+    }
     let ctrl = win.controller.read(cx);
     // The floated PiP view is positioned by its own window.
     let set_bounds = |tid, rect, visible| {
@@ -186,6 +192,43 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
             height: (f32::from(vp.height) * scale).round().max(1.0) as i32,
         };
         set_bounds(setup, rect, true);
+        return;
+    }
+    // In-window Peek owns the foreground over a frosted backdrop of the underlying tab.
+    if let Some(peek) = ctrl.inline_peek.as_ref() {
+        for &tab_id in data.tabs.keys() {
+            if ctrl.engine.has_view(tab_id) {
+                set_bounds(tab_id, arona_engine::WebRect::default(), false);
+            }
+        }
+        let vp = window.viewport_size();
+        let scale = window.scale_factor();
+        let card = crate::peek_window::compute_inline_peek_rect(
+            f32::from(vp.width),
+            f32::from(vp.height),
+        );
+        let rect = crate::peek_window::inline_peek_webview_rect(card, scale);
+        if !ctrl.engine.has_view(peek.tab_id)
+            && let Some(hwnd) = hwnd_from_window(window)
+            && let Some(session) = ctrl.peek_sessions.get(&peek.tab_id)
+        {
+            let profile = data.active_profile().clone();
+            let bg_rgb = data
+                .active_space()
+                .map(|s| s.theme.frame_bg)
+                .unwrap_or(0x101324);
+            let init_script = ctrl.build_init_script_for_url(&session.url);
+            let cfg = arona_engine::WebViewConfig {
+                tab_id: peek.tab_id,
+                profile_name: profile.webview_profile,
+                incognito: profile.incognito,
+                initial_url: session.url.clone(),
+                bg_rgb,
+                init_script,
+            };
+            let _ = ctrl.engine.create_view(hwnd, cfg);
+        }
+        ctrl.engine.set_bounds(peek.tab_id, rect, true);
         return;
     }
     let active_is_easels = data
@@ -408,25 +451,30 @@ pub fn render_top_bar(
             .map(|t| t.url.clone())
             .unwrap_or_else(|| "arona://newtab".to_owned())
     };
-    let (site_is_https, site_icon, site_color, site_tip) = {
+    let (site_svg, site_fallback, site_color, site_tip): (
+        Option<&'static [u8]>,
+        &'static str,
+        Rgba,
+        &'static str,
+    ) = {
         let lower = site_info_url.trim().to_ascii_lowercase();
         if lower.starts_with("https://") {
             (
-                true,
+                Some(CTRL_SECURE_SVG),
                 "",
                 hex_rgba(theme.text_muted, 0.88),
                 "Site Info & Permissions (HTTPS)",
             )
         } else if lower.starts_with("arona://") || lower.starts_with("about:") {
             (
-                false,
-                "⚙",
+                Some(CTRL_SETTINGS_SVG),
+                "",
                 hex_rgba(theme.text_muted, 0.9),
                 "Arona Internal Page · Site Info",
             )
         } else {
             (
-                false,
+                None,
                 "⚠",
                 hex_rgba(theme.text_muted, 0.9),
                 "Not Secure (HTTP) · Site Info & Permissions",
@@ -571,58 +619,78 @@ pub fn render_top_bar(
                         .unwrap_or_else(|| "Command Bar (Ctrl+T)".to_owned());
 
                     d.child(
-                        icon_btn("top-expand-sb", "◧", hover_bg)
-                            .text_color(hex_rgba(theme.text_primary, 0.9))
-                            .tooltip(tip("Show Sidebar (Ctrl+S)"))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.controller.update(cx, |c, cx| c.toggle_sidebar(cx));
-                            })),
+                        svg_icon_btn(
+                            "top-expand-sb",
+                            CTRL_SIDEBAR_SVG,
+                            15.0,
+                            hex_rgba(theme.text_primary, 0.9),
+                            hover_bg,
+                        )
+                        .tooltip(tip("Show Sidebar (Ctrl+S)"))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.controller.update(cx, |c, cx| c.toggle_sidebar(cx));
+                        })),
                     )
                     .when(nav_vis, |d| {
                         d.child(attach_top_bar_ctx(
-                            icon_btn("top-back", "←", hover_bg)
-                                .text_color(hex_rgba(
+                            svg_icon_btn(
+                                "top-back",
+                                CTRL_BACK_SVG,
+                                15.0,
+                                hex_rgba(
                                     theme.text_primary,
                                     if can_back { 1.0 } else { 0.35 },
-                                ))
-                                .tooltip(tip("Back (Alt+Left)"))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.controller.update(cx, |c, cx| {
-                                        if let Some(id) = c.data.active_tab_id() {
-                                            c.go_back(id, cx);
-                                        }
-                                    });
-                                })),
+                                ),
+                                hover_bg,
+                            )
+                            .tooltip(tip("Back (Alt+Left)"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.controller.update(cx, |c, cx| {
+                                    if let Some(id) = c.data.active_tab_id() {
+                                        c.go_back(id, cx);
+                                    }
+                                });
+                            })),
                             Some(TopBarItem::Navigation),
                             cx,
                         ))
                         .child(attach_top_bar_ctx(
-                            icon_btn("top-fwd", "→", hover_bg)
-                                .text_color(hex_rgba(
+                            svg_icon_btn(
+                                "top-fwd",
+                                CTRL_FORWARD_SVG,
+                                15.0,
+                                hex_rgba(
                                     theme.text_primary,
                                     if can_fwd { 1.0 } else { 0.35 },
-                                ))
-                                .tooltip(tip("Forward (Alt+Right)"))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.controller.update(cx, |c, cx| {
-                                        if let Some(id) = c.data.active_tab_id() {
-                                            c.go_forward(id, cx);
-                                        }
-                                    });
-                                })),
+                                ),
+                                hover_bg,
+                            )
+                            .tooltip(tip("Forward (Alt+Right)"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.controller.update(cx, |c, cx| {
+                                    if let Some(id) = c.data.active_tab_id() {
+                                        c.go_forward(id, cx);
+                                    }
+                                });
+                            })),
                             Some(TopBarItem::Navigation),
                             cx,
                         ))
                         .child(attach_top_bar_ctx(
-                            icon_btn("top-reload", "↻", hover_bg)
-                                .text_color(hex_rgba(theme.text_muted, 1.0))
-                                .tooltip(tip("Reload (Ctrl+R)"))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    let c = this.controller.read(cx);
-                                    if let Some(id) = c.data.active_tab_id() {
-                                        c.engine.reload(id);
-                                    }
-                                })),
+                            svg_icon_btn(
+                                "top-reload",
+                                CTRL_RELOAD_SVG,
+                                15.0,
+                                hex_rgba(theme.text_muted, 1.0),
+                                hover_bg,
+                            )
+                            .tooltip(tip("Reload (Ctrl+R)"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                let c = this.controller.read(cx);
+                                if let Some(id) = c.data.active_tab_id() {
+                                    c.engine.reload(id);
+                                }
+                            })),
                             Some(TopBarItem::Navigation),
                             cx,
                         ))
@@ -651,15 +719,10 @@ pub fn render_top_bar(
                                 }),
                             )
                             .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation());
-                        if site_is_https {
-                            btn = btn.child(
-                                svg()
-                                    .data(LOCK_SVG)
-                                    .size(px(12.))
-                                    .text_color(site_color),
-                            );
+                        if let Some(icon_svg) = site_svg {
+                            btn = btn.child(ctrl_svg(icon_svg, 14.0, site_color));
                         } else {
-                            btn = btn.child(site_icon);
+                            btn = btn.child(site_fallback);
                         }
                         btn
                     })
@@ -691,10 +754,25 @@ pub fn render_top_bar(
                     })
                     .when(settings_page_open || downloads_page_open, |d| {
                         let is_dl = downloads_page_open;
+                        let back_color = hex_rgba(theme.text_primary, 0.92);
                         d.child(
-                            icon_btn("top-settings-back-col", "← Back", hover_bg)
-                                .text_color(hex_rgba(theme.text_primary, 0.92))
+                            div()
+                                .id("top-settings-back-col")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(4.))
+                                .px_2()
+                                .h(px(26.))
+                                .rounded_md()
+                                .text_xs()
+                                .text_color(back_color)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(hover_bg))
+                                .active(|s| s.bg(rgba(ORBIT_GLASS_ACTIVE)))
                                 .tooltip(tip("Return to Page (Esc)"))
+                                .child(ctrl_svg(CTRL_BACK_SVG, 14.0, back_color))
+                                .child("Back")
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.controller.update(cx, |c, cx| {
                                         if is_dl {
@@ -720,10 +798,25 @@ pub fn render_top_bar(
                     };
                     d.when(settings_page_open || downloads_page_open, |d| {
                         let is_dl = downloads_page_open;
+                        let back_color = hex_rgba(theme.text_primary, 0.92);
                         d.child(
-                            icon_btn("top-settings-back", "← Back", hover_bg)
-                                .text_color(hex_rgba(theme.text_primary, 0.92))
+                            div()
+                                .id("top-settings-back")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(4.))
+                                .px_2()
+                                .h(px(26.))
+                                .rounded_md()
+                                .text_xs()
+                                .text_color(back_color)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(hover_bg))
+                                .active(|s| s.bg(rgba(ORBIT_GLASS_ACTIVE)))
                                 .tooltip(tip("Return to Page (Esc)"))
+                                .child(ctrl_svg(CTRL_BACK_SVG, 14.0, back_color))
+                                .child("Back")
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.controller.update(cx, |c, cx| {
                                         if is_dl {
@@ -760,15 +853,10 @@ pub fn render_top_bar(
                                 }),
                             )
                             .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation());
-                        if site_is_https {
-                            btn = btn.child(
-                                svg()
-                                    .data(LOCK_SVG)
-                                    .size(px(12.))
-                                    .text_color(site_color),
-                            );
+                        if let Some(icon_svg) = site_svg {
+                            btn = btn.child(ctrl_svg(icon_svg, 14.0, site_color));
                         } else {
-                            btn = btn.child(site_icon);
+                            btn = btn.child(site_fallback);
                         }
                         btn
                     })
@@ -839,16 +927,17 @@ pub fn render_top_bar(
                         let tid = tab.id;
                         let is_fav = active_is_fav;
                         d.child(attach_top_bar_ctx(
-                            icon_btn(
+                            svg_icon_btn(
                                 "top-fav-btn",
-                                if is_fav { "★" } else { "☆" },
+                                CTRL_BOOKMARK_SVG,
+                                15.0,
+                                if is_fav {
+                                    accent_gpui
+                                } else {
+                                    hex_rgba(theme.text_muted, 1.0)
+                                },
                                 hover_bg,
                             )
-                            .text_color(if is_fav {
-                                accent_gpui
-                            } else {
-                                hex_rgba(theme.text_muted, 1.0)
-                            })
                             .tooltip(tip(if is_fav {
                                 "Remove from Favorites"
                             } else {
@@ -870,28 +959,38 @@ pub fn render_top_bar(
                 })
                 .when(split_vis, |d| {
                     d.child(attach_top_bar_ctx(
-                        icon_btn("top-split-btn", "◫", hover_bg)
-                            .text_color(hex_rgba(theme.text_muted, 1.0))
-                            .tooltip(tip("Toggle Split View (Ctrl+\\)"))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.controller.update(cx, |c, cx| {
-                                    c.execute_action(BrowserAction::ToggleSplitView, cx);
-                                });
-                            })),
+                        svg_icon_btn(
+                            "top-split-btn",
+                            CTRL_SPLIT_VIEW_SVG,
+                            15.0,
+                            hex_rgba(theme.text_muted, 1.0),
+                            hover_bg,
+                        )
+                        .tooltip(tip("Toggle Split View (Ctrl+\\)"))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.controller.update(cx, |c, cx| {
+                                c.execute_action(BrowserAction::ToggleSplitView, cx);
+                            });
+                        })),
                         Some(TopBarItem::SplitView),
                         cx,
                     ))
                 })
                 .when(find_vis, |d| {
                     d.child(attach_top_bar_ctx(
-                        icon_btn("top-find-btn", "⌕", hover_bg)
-                            .text_color(hex_rgba(theme.text_muted, 1.0))
-                            .tooltip(tip("Find in Page (Ctrl+F)"))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.controller.update(cx, |c, cx| {
-                                    c.execute_action(BrowserAction::ToggleFindInPage, cx);
-                                });
-                            })),
+                        svg_icon_btn(
+                            "top-find-btn",
+                            CTRL_SEARCH_SVG,
+                            15.0,
+                            hex_rgba(theme.text_muted, 1.0),
+                            hover_bg,
+                        )
+                        .tooltip(tip("Find in Page (Ctrl+F)"))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.controller.update(cx, |c, cx| {
+                                c.execute_action(BrowserAction::ToggleFindInPage, cx);
+                            });
+                        })),
                         Some(TopBarItem::FindInPage),
                         cx,
                     ))
@@ -912,13 +1011,18 @@ pub fn render_top_bar(
                 })
                 .when(active_is_web && show_reader, |d| {
                     d.child(attach_top_bar_ctx(
-                        icon_btn("top-reader-btn", "📖", hover_bg)
-                            .text_color(hex_rgba(theme.text_muted, 1.0))
-                            .tooltip(tip("Reader Mode (Alt+R)"))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.controller
-                                    .update(cx, |c, cx| c.toggle_reader_mode(cx));
-                            })),
+                        svg_icon_btn(
+                            "top-reader-btn",
+                            CTRL_READER_SVG,
+                            15.0,
+                            hex_rgba(theme.text_muted, 1.0),
+                            hover_bg,
+                        )
+                        .tooltip(tip("Reader Mode (Alt+R)"))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.controller
+                                .update(cx, |c, cx| c.toggle_reader_mode(cx));
+                        })),
                         Some(TopBarItem::ReaderMode),
                         cx,
                     ))
@@ -944,14 +1048,19 @@ pub fn render_top_bar(
                         let tid = active_tab.as_ref().map(|t| t.id);
                         d.when_some(tid, |d, tid| {
                             d.child(
-                                icon_btn("top-pip-btn", "⧉", hover_bg)
-                                    .text_color(accent_gpui)
-                                    .tooltip(tip("Picture-in-Picture (Alt+P)"))
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        this.controller.update(cx, |c, cx| {
-                                            c.toggle_picture_in_picture(tid, cx);
-                                        });
-                                    })),
+                                svg_icon_btn(
+                                    "top-pip-btn",
+                                    CTRL_PIP_SVG,
+                                    15.0,
+                                    accent_gpui,
+                                    hover_bg,
+                                )
+                                .tooltip(tip("Picture-in-Picture (Alt+P)"))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.controller.update(cx, |c, cx| {
+                                        c.toggle_picture_in_picture(tid, cx);
+                                    });
+                                })),
                             )
                         })
                     },
@@ -1003,7 +1112,12 @@ pub fn render_top_bar(
                                     .rounded(px(3.))
                                     .object_fit(ObjectFit::Contain)
                                     .into_any_element(),
-                                None => div().child("🧩").into_any_element(),
+                                None => ctrl_svg(
+                                    CTRL_EXTENSIONS_SVG,
+                                    15.0,
+                                    hex_rgba(theme.text_primary, 0.94),
+                                )
+                                .into_any_element(),
                             })
                             .when_some(badge, |d, (b_text, b_color)| {
                                 d.child(
@@ -1068,7 +1182,12 @@ pub fn render_top_bar(
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(hex_rgba(theme.accent, 0.34)))
                                 .tooltip(tip("Install this extension into Arona"))
-                                .child("🧩 Install")
+                                .child(ctrl_svg(
+                                    CTRL_EXTENSIONS_SVG,
+                                    14.0,
+                                    hex_rgba(theme.text_primary, 0.98),
+                                ))
+                                .child("Install")
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     let url = store_url.clone();
                                     this.controller.update(cx, |c, cx| {
@@ -1091,12 +1210,11 @@ pub fn render_top_bar(
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
                             .tooltip(tip("Extensions"))
-                            .child(
-                                svg()
-                                    .data(PUZZLE_SVG)
-                                    .size(px(13.))
-                                    .text_color(hex_rgba(theme.text_muted, 1.0)),
-                            )
+                            .child(ctrl_svg(
+                                CTRL_EXTENSIONS_SVG,
+                                15.0,
+                                hex_rgba(theme.text_muted, 1.0),
+                            ))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -1113,35 +1231,50 @@ pub fn render_top_bar(
                 })
                 .when(settings_vis, |d| {
                     d.child(attach_top_bar_ctx(
-                        icon_btn("top-settings-btn", "⚙", hover_bg)
-                            .when(settings_page_open, |d| {
-                                d.bg(hex_rgba(theme.accent, 0.25))
-                            })
-                            .text_color(hex_rgba(theme.text_muted, 1.0))
-                            .tooltip(tip("Settings Page (Ctrl+,)"))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.controller.update(cx, |c, cx| {
-                                    c.toggle_settings_page(None, cx);
-                                });
-                            })),
+                        svg_icon_btn(
+                            "top-settings-btn",
+                            CTRL_SETTINGS_SVG,
+                            15.0,
+                            hex_rgba(theme.text_muted, 1.0),
+                            hover_bg,
+                        )
+                        .when(settings_page_open, |d| {
+                            d.bg(hex_rgba(theme.accent, 0.25))
+                        })
+                        .tooltip(tip("Settings Page (Ctrl+,)"))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.controller.update(cx, |c, cx| {
+                                c.toggle_settings_page(None, cx);
+                            });
+                        })),
                         Some(TopBarItem::Settings),
                         cx,
                     ))
                 })
                 .child(div().w(px(6.)))
                 .child(
-                    icon_btn("win-min", "─", hover_bg)
-                        .text_color(hex_rgba(theme.text_muted, 1.0))
-                        .tooltip(tip("Minimize"))
-                        .on_click(|_, window, _| window.minimize_window()),
-                )
-                .child(
-                    icon_btn(
-                        "win-max",
-                        if window.is_maximized() { "❐" } else { "□" },
+                    svg_icon_btn(
+                        "win-min",
+                        CTRL_MINIMIZE_SVG,
+                        14.0,
+                        hex_rgba(theme.text_muted, 1.0),
                         hover_bg,
                     )
-                    .text_color(hex_rgba(theme.text_muted, 1.0))
+                    .tooltip(tip("Minimize"))
+                    .on_click(|_, window, _| window.minimize_window()),
+                )
+                .child(
+                    svg_icon_btn(
+                        "win-max",
+                        if window.is_maximized() {
+                            CTRL_RESTORE_SVG
+                        } else {
+                            CTRL_MAXIMIZE_SVG
+                        },
+                        14.0,
+                        hex_rgba(theme.text_muted, 1.0),
+                        hover_bg,
+                    )
                     .tooltip(tip(if window.is_maximized() {
                         "Restore"
                     } else {
@@ -1156,13 +1289,18 @@ pub fn render_top_bar(
                     })),
                 )
                 .child(
-                    icon_btn("win-close", "✕", hex_rgba(0xef4444, 0.78))
-                        .text_color(hex_rgba(theme.text_primary, 0.9))
-                        .tooltip(tip("Close Window"))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.controller.update(cx, |c, _| c.force_save());
-                            window.remove_window();
-                        })),
+                    svg_icon_btn(
+                        "win-close",
+                        CTRL_CLOSE_WINDOW_SVG,
+                        14.0,
+                        hex_rgba(theme.text_primary, 0.9),
+                        hex_rgba(0xef4444, 0.78),
+                    )
+                    .tooltip(tip("Close Window"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.controller.update(cx, |c, _| c.force_save());
+                        window.remove_window();
+                    })),
                 ),
         );
 
@@ -1329,17 +1467,23 @@ pub fn render_content_body(
                                 })),
                         )
                         .child(
-                            icon_btn("find-close", "✕", hover_bg)
-                                .tooltip(tip("Close Find Bar (Esc)"))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.controller.update(cx, |c, cx| {
-                                        c.find_bar_open = false;
-                                        if let Some(tid) = c.data.active_tab_id() {
-                                            c.engine.clear_find(tid);
-                                        }
-                                        cx.notify();
-                                    });
-                                })),
+                            svg_icon_btn(
+                                "find-close",
+                                CTRL_CLOSE_TAB_SVG,
+                                14.0,
+                                hex_rgba(theme.text_muted, 0.95),
+                                hover_bg,
+                            )
+                            .tooltip(tip("Close Find Bar (Esc)"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.controller.update(cx, |c, cx| {
+                                    c.find_bar_open = false;
+                                    if let Some(tid) = c.data.active_tab_id() {
+                                        c.engine.clear_find(tid);
+                                    }
+                                    cx.notify();
+                                });
+                            })),
                         ),
                 ),
         )
@@ -1445,9 +1589,11 @@ pub fn render_content_body(
                                 )
                             })
                             .child(
-                                icon_btn(
+                                svg_icon_btn(
                                     SharedString::from(format!("split-close-{idx}")),
-                                    "×",
+                                    CTRL_CLOSE_TAB_SVG,
+                                    14.0,
+                                    hex_rgba(theme.text_muted, 0.95),
                                     hover_bg,
                                 )
                                 .tooltip(tip("Close Split Pane"))
@@ -1843,9 +1989,11 @@ pub fn render_content_body(
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_sm()
-                                .text_color(hex_rgba(text_primary, 0.96))
-                                .child("◫"),
+                                .child(ctrl_svg(
+                                    CTRL_SPLIT_VIEW_SVG,
+                                    18.0,
+                                    hex_rgba(text_primary, 0.96),
+                                )),
                         )
                         .child(
                             div()

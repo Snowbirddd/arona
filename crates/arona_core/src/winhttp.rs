@@ -1,0 +1,265 @@
+//! Shared Windows WinHTTP client used by extension downloads, live feeds, and sync.
+
+use url::Url;
+use windows::Win32::Networking::WinHttp::{
+    INTERNET_DEFAULT_HTTP_PORT, INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
+    WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle,
+    WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
+    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+    WinHttpSetOption, WinHttpSetTimeouts,
+};
+use windows_core::PCWSTR;
+
+struct WinHttpHandle(*mut core::ffi::c_void);
+
+impl Drop for WinHttpHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                let _ = WinHttpCloseHandle(self.0);
+            }
+        }
+    }
+}
+
+fn wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub(crate) struct HttpRequest<'a> {
+    pub agent: &'a str,
+    pub method: &'a str,
+    pub url: &'a str,
+    pub headers: &'a str,
+    pub body: &'a [u8],
+    pub timeouts: [i32; 4],
+    pub max_redirects: usize,
+    pub max_bytes: usize,
+    pub limit_label: &'a str,
+}
+
+pub(crate) fn request(
+    spec: &HttpRequest<'_>,
+    mut validate_url: impl FnMut(Option<&Url>, &Url) -> Result<(), String>,
+) -> Result<(u32, Vec<u8>), String> {
+    let agent_w = wide_null(spec.agent);
+    let mut raw_session = unsafe {
+        WinHttpOpen(
+            PCWSTR(agent_w.as_ptr()),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        )
+    };
+    if raw_session.is_null() {
+        raw_session = unsafe {
+            WinHttpOpen(
+                PCWSTR(agent_w.as_ptr()),
+                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            )
+        };
+    }
+    if raw_session.is_null() {
+        return Err(format!(
+            "WinHttpOpen failed: {}",
+            windows_core::Error::from_thread()
+        ));
+    }
+    let session = WinHttpHandle(raw_session);
+    unsafe {
+        let _ = WinHttpSetTimeouts(
+            session.0,
+            spec.timeouts[0],
+            spec.timeouts[1],
+            spec.timeouts[2],
+            spec.timeouts[3],
+        );
+    }
+
+    let mut current_url = Url::parse(spec.url).map_err(|e| format!("Invalid URL: {e}"))?;
+    validate_url(None, &current_url)?;
+
+    let hdr_u16: Vec<u16> = if spec.headers.is_empty() {
+        Vec::new()
+    } else {
+        spec.headers.encode_utf16().collect()
+    };
+    let body_len =
+        u32::try_from(spec.body.len()).map_err(|_| "Payload too large".to_owned())?;
+    let body_ptr = (!spec.body.is_empty()).then_some(spec.body.as_ptr().cast());
+
+    let total_hops = spec.max_redirects.max(1);
+    for _hop in 0..total_hops {
+        let is_https = match current_url.scheme() {
+            "https" => true,
+            "http" => false,
+            other => return Err(format!("Unsupported URL scheme: {other}")),
+        };
+        let host = current_url
+            .host_str()
+            .ok_or_else(|| "URL missing host".to_owned())?;
+        let port = current_url.port().unwrap_or(if is_https {
+            INTERNET_DEFAULT_HTTPS_PORT
+        } else {
+            INTERNET_DEFAULT_HTTP_PORT
+        });
+        let path_and_query = match current_url.query() {
+            Some(q) => format!("{}?{q}", current_url.path()),
+            None => current_url.path().to_owned(),
+        };
+
+        let host_w = wide_null(host);
+        let raw_connect = unsafe { WinHttpConnect(session.0, PCWSTR(host_w.as_ptr()), port, 0) };
+        if raw_connect.is_null() {
+            return Err(format!(
+                "WinHttpConnect({host}) failed: {}",
+                windows_core::Error::from_thread()
+            ));
+        }
+        let connect = WinHttpHandle(raw_connect);
+
+        let verb_w = wide_null(spec.method);
+        let path_w = wide_null(&path_and_query);
+        let flags = if is_https {
+            WINHTTP_FLAG_SECURE
+        } else {
+            WINHTTP_OPEN_REQUEST_FLAGS(0)
+        };
+        let raw_req = unsafe {
+            WinHttpOpenRequest(
+                connect.0,
+                PCWSTR(verb_w.as_ptr()),
+                PCWSTR(path_w.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null(),
+                flags,
+            )
+        };
+        if raw_req.is_null() {
+            return Err(format!(
+                "WinHttpOpenRequest failed: {}",
+                windows_core::Error::from_thread()
+            ));
+        }
+        let req = WinHttpHandle(raw_req);
+
+        let redirect_never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
+        unsafe {
+            WinHttpSetOption(
+                Some(req.0.cast_const()),
+                WINHTTP_OPTION_REDIRECT_POLICY,
+                Some(&redirect_never),
+            )
+        }
+        .map_err(|e| format!("WinHttpSetOption(redirect policy) failed: {e}"))?;
+
+        unsafe {
+            WinHttpSendRequest(
+                req.0,
+                (!hdr_u16.is_empty()).then_some(hdr_u16.as_slice()),
+                body_ptr,
+                body_len,
+                body_len,
+                0,
+            )
+        }
+        .map_err(|e| format!("WinHttpSendRequest failed: {e}"))?;
+        unsafe { WinHttpReceiveResponse(req.0, std::ptr::null_mut()) }
+            .map_err(|e| format!("WinHttpReceiveResponse failed: {e}"))?;
+
+        let mut status_code = 0_u32;
+        let mut status_len = std::mem::size_of::<u32>() as u32;
+        let mut hdr_index = 0_u32;
+        unsafe {
+            WinHttpQueryHeaders(
+                req.0,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some((&mut status_code as *mut u32).cast()),
+                &mut status_len,
+                &mut hdr_index,
+            )
+        }
+        .map_err(|e| format!("WinHttpQueryHeaders(status) failed: {e}"))?;
+
+        if spec.max_redirects > 0 && matches!(status_code, 301 | 302 | 303 | 307 | 308) {
+            let mut loc_bytes = 0_u32;
+            let mut loc_idx = 0_u32;
+            let _ = unsafe {
+                WinHttpQueryHeaders(
+                    req.0,
+                    WINHTTP_QUERY_LOCATION,
+                    PCWSTR::null(),
+                    None,
+                    &mut loc_bytes,
+                    &mut loc_idx,
+                )
+            };
+            if loc_bytes == 0 {
+                return Err(format!("HTTP {status_code} redirect missing Location header"));
+            }
+            let mut buf = vec![0_u16; (loc_bytes as usize / 2) + 2];
+            let mut actual_bytes = (buf.len() * 2) as u32;
+            let mut loc_idx2 = 0_u32;
+            unsafe {
+                WinHttpQueryHeaders(
+                    req.0,
+                    WINHTTP_QUERY_LOCATION,
+                    PCWSTR::null(),
+                    Some(buf.as_mut_ptr().cast()),
+                    &mut actual_bytes,
+                    &mut loc_idx2,
+                )
+            }
+            .map_err(|e| format!("WinHttpQueryHeaders(Location) failed: {e}"))?;
+            let chars_len = (actual_bytes as usize / 2).min(buf.len());
+            let loc = String::from_utf16_lossy(&buf[..chars_len])
+                .trim_end_matches('\0')
+                .trim()
+                .to_owned();
+            let next = current_url
+                .join(&loc)
+                .map_err(|e| format!("Invalid redirect URL '{loc}': {e}"))?;
+            validate_url(Some(&current_url), &next)?;
+            current_url = next;
+            continue;
+        }
+
+        let mut out = Vec::new();
+        loop {
+            let mut avail = 0_u32;
+            unsafe { WinHttpQueryDataAvailable(req.0, &mut avail) }
+                .map_err(|e| format!("WinHttpQueryDataAvailable failed: {e}"))?;
+            if avail == 0 {
+                break;
+            }
+            let remaining = spec.max_bytes.saturating_sub(out.len());
+            if remaining == 0 {
+                return Err(spec.limit_label.to_owned());
+            }
+            let chunk_len = (avail as usize).min(64 * 1024).min(remaining.saturating_add(1));
+            let mut buf = vec![0_u8; chunk_len];
+            let mut read = 0_u32;
+            unsafe { WinHttpReadData(req.0, buf.as_mut_ptr().cast(), chunk_len as u32, &mut read) }
+                .map_err(|e| format!("WinHttpReadData failed: {e}"))?;
+            if read == 0 {
+                break;
+            }
+            if out.len().saturating_add(read as usize) > spec.max_bytes {
+                return Err(spec.limit_label.to_owned());
+            }
+            out.extend_from_slice(&buf[..read as usize]);
+        }
+
+        return Ok((status_code, out));
+    }
+
+    Err("Too many redirects".to_owned())
+}

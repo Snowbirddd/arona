@@ -265,6 +265,92 @@ pub fn save(path: &Path, data: &BrowserData) -> Result<(), String> {
     atomic_write_bytes(path, json.as_bytes()).map_err(|e| format!("save state file failed: {e}"))
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DpapiEnvelope {
+    version: u32,
+    encoding: String,
+    ciphertext: String,
+}
+
+/// Loads a DPAPI-encrypted JSON payload from `path`, backing up corrupt files to `<path>.corrupt`.
+pub(crate) fn load_dpapi_json<T: serde::de::DeserializeOwned + Default>(
+    path: &Path,
+    label: &str,
+    allow_plain: bool,
+) -> Result<T, String> {
+    use base64::Engine as _;
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(e) => return Err(format!("read {label} failed: {e}")),
+    };
+    let env = match serde_json::from_str::<DpapiEnvelope>(&raw) {
+        Ok(env) => env,
+        Err(e) => {
+            backup_corrupt_file(path);
+            return Err(format!("parse {label} envelope failed: {e}"));
+        }
+    };
+    let cipher = match base64::engine::general_purpose::STANDARD.decode(env.ciphertext.trim()) {
+        Ok(cipher) => cipher,
+        Err(e) => {
+            backup_corrupt_file(path);
+            return Err(format!("decode {label} ciphertext failed: {e}"));
+        }
+    };
+    let plain = if env.encoding == "dpapi-base64" {
+        match crate::password_vault::dpapi_unprotect(&cipher) {
+            Ok(p) => p,
+            Err(e) => {
+                backup_corrupt_file(path);
+                return Err(format!("decrypt {label} failed: {e}"));
+            }
+        }
+    } else if cfg!(not(windows)) && allow_plain && env.encoding == "plain-json" {
+        cipher
+    } else {
+        backup_corrupt_file(path);
+        return Err(format!("unsupported {label} encoding: {}", env.encoding));
+    };
+    match serde_json::from_slice::<T>(&plain) {
+        Ok(val) => Ok(val),
+        Err(e) => {
+            backup_corrupt_file(path);
+            Err(format!("parse {label} payload failed: {e}"))
+        }
+    }
+}
+
+/// Encrypts `value` with DPAPI and atomically persists it as a JSON envelope to `path`.
+pub(crate) fn save_dpapi_json<T: serde::Serialize>(
+    path: &Path,
+    value: &T,
+    label: &str,
+    allow_plain_non_windows: bool,
+    pretty: bool,
+) -> Result<(), String> {
+    use base64::Engine as _;
+    let plain =
+        serde_json::to_vec(value).map_err(|e| format!("serialize {label} failed: {e}"))?;
+    let (encoding, blob) = if cfg!(windows) || !allow_plain_non_windows {
+        ("dpapi-base64", crate::password_vault::dpapi_protect(&plain)?)
+    } else {
+        ("plain-json", plain)
+    };
+    let env = DpapiEnvelope {
+        version: 1,
+        encoding: encoding.to_owned(),
+        ciphertext: base64::engine::general_purpose::STANDARD.encode(&blob),
+    };
+    let json = if pretty {
+        serde_json::to_string_pretty(&env)
+    } else {
+        serde_json::to_string(&env)
+    }
+    .map_err(|e| format!("serialize {label} envelope failed: {e}"))?;
+    atomic_write_bytes(path, json.as_bytes()).map_err(|e| format!("save {label} failed: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -260,6 +260,8 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "parking_lot 0.13.0",
+ "serde",
+ "serde_json",
  "tracing",
  "uuid",
  "windows 0.62.2",

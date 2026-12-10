@@ -546,76 +546,48 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> &mut DrawerInputs {
-        if self.drawer_inputs.is_none() {
-            self.drawer_inputs = Some(DrawerInputs::new(window, cx));
-        }
         self.drawer_inputs
-            .as_mut()
-            .expect("drawer_inputs initialized")
+            .get_or_insert_with(|| DrawerInputs::new(window, cx))
     }
 
     /// Lazily initializes and returns the Settings page text inputs.
-    pub fn ensure_settings_inputs(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> &mut SettingsInputs {
-        if self.settings_inputs.is_none() {
-            let (inputs, subs) = SettingsInputs::new(window, cx);
-            self._subscriptions.extend(subs);
-            self.settings_inputs = Some(inputs);
-        }
-        self.settings_inputs
-            .as_mut()
-            .expect("settings_inputs initialized")
+    pub fn ensure_settings_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> &mut SettingsInputs {
+        let subs = &mut self._subscriptions;
+        self.settings_inputs.get_or_insert_with(|| {
+            let (inputs, s) = SettingsInputs::new(window, cx);
+            subs.extend(s);
+            inputs
+        })
     }
 
     /// Lazily initializes and returns the Downloads page search input.
-    pub fn ensure_downloads_inputs(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> &mut DownloadsInputs {
-        if self.downloads_inputs.is_none() {
-            let (inputs, subs) = DownloadsInputs::new(window, cx);
-            self._subscriptions.extend(subs);
-            self.downloads_inputs = Some(inputs);
-        }
-        self.downloads_inputs
-            .as_mut()
-            .expect("downloads_inputs initialized")
+    pub fn ensure_downloads_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> &mut DownloadsInputs {
+        let subs = &mut self._subscriptions;
+        self.downloads_inputs.get_or_insert_with(|| {
+            let (inputs, s) = DownloadsInputs::new(window, cx);
+            subs.extend(s);
+            inputs
+        })
     }
 
     /// Lazily initializes and returns the History page search input.
-    pub fn ensure_history_inputs(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> &mut HistoryInputs {
-        if self.history_inputs.is_none() {
-            let (inputs, subs) = HistoryInputs::new(window, cx);
-            self._subscriptions.extend(subs);
-            self.history_inputs = Some(inputs);
-        }
-        self.history_inputs
-            .as_mut()
-            .expect("history_inputs initialized")
+    pub fn ensure_history_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> &mut HistoryInputs {
+        let subs = &mut self._subscriptions;
+        self.history_inputs.get_or_insert_with(|| {
+            let (inputs, s) = HistoryInputs::new(window, cx);
+            subs.extend(s);
+            inputs
+        })
     }
 
     /// Lazily initializes and returns the Easels page text inputs.
-    pub fn ensure_easels_inputs(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> &mut EaselsInputs {
-        if self.easels_inputs.is_none() {
-            let (inputs, subs) = EaselsInputs::new(window, cx);
-            self._subscriptions.extend(subs);
-            self.easels_inputs = Some(inputs);
-        }
-        self.easels_inputs
-            .as_mut()
-            .expect("easels_inputs initialized")
+    pub fn ensure_easels_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> &mut EaselsInputs {
+        let subs = &mut self._subscriptions;
+        self.easels_inputs.get_or_insert_with(|| {
+            let (inputs, s) = EaselsInputs::new(window, cx);
+            subs.extend(s);
+            inputs
+        })
     }
 
     /// Clears any active tab drag-and-drop state and hover highlights.
@@ -1071,6 +1043,8 @@ impl Render for BrowserWindow {
         let top_bar_el = render_top_bar(self, top_bar_h, frame_bg, accent, window, cx);
         let content_el = render_content_body(self, find_h, frame_bg, accent, window, cx);
         let drawer_el = render_drawer(self, dr_w, window, cx);
+        let inline_peek_el =
+            crate::peek_window::render_inline_peek_overlay(self, frame_bg, accent, &theme, window, cx);
 
         let collapsed_toast = if sb_w <= 2.0 && toast_alpha > 0.02 {
             let toast_a = toast_alpha.clamp(0.0, 1.0);
@@ -1255,6 +1229,7 @@ impl Render for BrowserWindow {
                     ),
             )
             .children(collapsed_toast)
+            .children(inline_peek_el)
             .into_any_element()
     }
 }

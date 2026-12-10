@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use arona_core::url_util::display_host;
 use arona_core::{EaselBoard, EaselCard, EaselCardKind, SpaceTheme};
 use arona_motion::ColorRgba;
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Utc};
 use gpui::{
     AnyElement, ClickEvent, Context, Div, ElementId, Entity, FontWeight, InteractiveElement,
     ObjectFit, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
@@ -16,13 +16,10 @@ use uuid::Uuid;
 use crate::browser_window::BrowserWindow;
 use crate::state::BrowserController;
 use crate::text_field::{TextField, TextFieldEvent};
-use crate::theme_util::{hex_rgba, icon_btn, subtle_white};
-
-// Matches the Linear-inspired neutral dark palette used in `settings_page.rs` and `downloads_page.rs`.
-const LINEAR_CANVAS: u32 = 0x0E0F12;
-const LINEAR_RAIL: u32 = 0x111216;
-const LINEAR_CARD: u32 = 0x15171C;
-const LINEAR_CTRL: u32 = 0x1C1E26;
+use crate::theme_util::{
+    LINEAR_CANVAS, LINEAR_CARD, LINEAR_CTRL, LINEAR_RAIL, format_relative_timestamp, hex_rgba,
+    icon_btn, subtle_white,
+};
 
 const ALL_CARD_KINDS: &[EaselCardKind] = &[
     EaselCardKind::Text,
@@ -124,46 +121,11 @@ fn pill_btn(
     selected: bool,
     theme: &SpaceTheme,
 ) -> Stateful<Div> {
-    let hover_bg = subtle_white(0.09);
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .h(px(26.))
-        .px(px(10.))
-        .rounded_md()
-        .text_xs()
-        .cursor_pointer()
-        .when(selected, |d| {
-            d.bg(hex_rgba(theme.accent, 0.18))
-                .border_1()
-                .border_color(hex_rgba(theme.accent, 0.55))
-                .text_color(hex_rgba(0xF5F6FA, 1.0))
-        })
-        .when(!selected, |d| {
-            d.bg(hex_rgba(LINEAR_CTRL, 0.9))
-                .border_1()
-                .border_color(subtle_white(0.08))
-                .text_color(hex_rgba(0xC8CDD8, 0.92))
-                .hover(move |s| s.bg(hover_bg))
-        })
-        .child(label.to_owned())
+    crate::theme_util::pill_btn(id, label, selected, 26., 10., theme)
 }
 
 fn format_timestamp(dt: DateTime<Utc>) -> String {
-    let now = Utc::now();
-    let mins = (now - dt).num_minutes();
-    if mins < 1 {
-        "Just now".to_owned()
-    } else if mins < 60 {
-        format!("{mins}m ago")
-    } else if mins < 24 * 60 {
-        format!("{}h ago", mins / 60)
-    } else {
-        let local: DateTime<Local> = dt.into();
-        local.format("%b %d, %H:%M").to_string()
-    }
+    format_relative_timestamp(dt)
 }
 
 const fn kind_selector_label(kind: EaselCardKind) -> &'static str {

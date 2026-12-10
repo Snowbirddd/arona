@@ -1,7 +1,6 @@
 //! Self-hosted zero-knowledge end-to-end encrypted sync protocol, key derivation, and merge.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -19,7 +18,7 @@ use crate::model::{
     AirTrafficRule, ArchivedTab, Boost, BrowserData, EaselBoard, Favorite, HistoryEntry,
     LiveFolderFeed, Profile, SidebarNode, Space, Tab, TabId, TopBarItem, Userscript,
 };
-use crate::password_vault::{PasswordEntry, PasswordVault, dpapi_protect, dpapi_unprotect};
+use crate::password_vault::{PasswordEntry, PasswordVault};
 
 const PBKDF2_ROUNDS: u32 = 100_000;
 
@@ -105,13 +104,6 @@ impl Default for SyncConfig {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct SyncVaultEnvelope {
-    version: u32,
-    encoding: String,
-    ciphertext: String,
-}
-
 impl SyncConfig {
     pub fn vault_path_for_state(state_path: &Path) -> PathBuf {
         state_path
@@ -132,46 +124,7 @@ impl SyncConfig {
     /// Returns `Ok(Self::default())` when `path` does not exist; returns `Err` (and backs up
     /// the corrupt file to `<path>.corrupt`) if an existing file cannot be parsed or decrypted.
     pub fn load_checked(path: &Path) -> Result<Self, String> {
-        let raw = match fs::read_to_string(path) {
-            Ok(raw) => raw,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(format!("read sync config failed: {e}")),
-        };
-        let env = match serde_json::from_str::<SyncVaultEnvelope>(&raw) {
-            Ok(env) => env,
-            Err(e) => {
-                crate::store::backup_corrupt_file(path);
-                return Err(format!("parse sync envelope failed: {e}"));
-            }
-        };
-        let cipher = match BASE64_STANDARD.decode(env.ciphertext.trim()) {
-            Ok(cipher) => cipher,
-            Err(e) => {
-                crate::store::backup_corrupt_file(path);
-                return Err(format!("decode sync ciphertext failed: {e}"));
-            }
-        };
-        let plain = if env.encoding == "dpapi-base64" {
-            match dpapi_unprotect(&cipher) {
-                Ok(p) => p,
-                Err(e) => {
-                    crate::store::backup_corrupt_file(path);
-                    return Err(format!("decrypt sync config failed: {e}"));
-                }
-            }
-        } else if env.encoding == "plain-json" {
-            cipher
-        } else {
-            crate::store::backup_corrupt_file(path);
-            return Err(format!("unsupported sync encoding: {}", env.encoding));
-        };
-        let mut cfg: Self = match serde_json::from_slice(&plain) {
-            Ok(cfg) => cfg,
-            Err(e) => {
-                crate::store::backup_corrupt_file(path);
-                return Err(format!("parse sync config payload failed: {e}"));
-            }
-        };
+        let mut cfg: Self = crate::store::load_dpapi_json(path, "sync config", true)?;
         if cfg.device_id.is_empty() {
             cfg.device_id = Uuid::new_v4().to_string();
         }
@@ -195,20 +148,7 @@ impl SyncConfig {
 
     /// Persists sync credentials atomically via `.tmp` rename (DPAPI on Windows).
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        let plain = serde_json::to_vec(self).map_err(|e| format!("serialize sync failed: {e}"))?;
-        let (encoding, blob) = if cfg!(windows) {
-            ("dpapi-base64", dpapi_protect(&plain)?)
-        } else {
-            ("plain-json", plain)
-        };
-        let env = SyncVaultEnvelope {
-            version: 1,
-            encoding: encoding.to_owned(),
-            ciphertext: BASE64_STANDARD.encode(&blob),
-        };
-        let json = serde_json::to_string(&env).map_err(|e| format!("encode sync envelope: {e}"))?;
-        crate::store::atomic_write_bytes(path, json.as_bytes())
-            .map_err(|e| format!("save sync file failed: {e}"))
+        crate::store::save_dpapi_json(path, self, "sync config", true, false)
     }
 
     pub fn generate_recovery_key(&mut self) -> String {
@@ -280,6 +220,13 @@ pub fn build_sync_pairing_uri(pairing: &SyncServerPairing) -> String {
     url.into()
 }
 
+fn validate_auth_token(token: &str) -> Result<(), String> {
+    if token.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err("auth_token contains invalid control characters".to_owned());
+    }
+    Ok(())
+}
+
 /// Parses an `arona://sync?...` URI or JSON [`SyncServerPairing`] payload.
 pub fn parse_sync_pairing_input(raw: &str) -> Result<SyncServerPairing, String> {
     let trimmed = raw.trim();
@@ -290,6 +237,7 @@ pub fn parse_sync_pairing_input(raw: &str) -> Result<SyncServerPairing, String> 
         if parsed.server_url.is_empty() {
             return Err("server_url is required".to_owned());
         }
+        validate_auth_token(&parsed.auth_token)?;
         return Ok(parsed);
     }
     if let Ok(parsed_url) = url::Url::parse(trimmed)
@@ -316,6 +264,7 @@ pub fn parse_sync_pairing_input(raw: &str) -> Result<SyncServerPairing, String> 
         if server_url.is_empty() {
             return Err("missing server parameter in arona://sync link".to_owned());
         }
+        validate_auth_token(&auth_token)?;
         return Ok(SyncServerPairing {
             server_url,
             auth_token,
@@ -747,25 +696,6 @@ pub struct SyncHttpResponse {
     pub body: String,
 }
 
-#[cfg(windows)]
-fn wide_null(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-#[cfg(windows)]
-struct WinHttpHandle(*mut core::ffi::c_void);
-
-#[cfg(windows)]
-impl Drop for WinHttpHandle {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                let _ = windows::Win32::Networking::WinHttp::WinHttpCloseHandle(self.0);
-            }
-        }
-    }
-}
-
 /// Performs an HTTP/HTTPS JSON request against the self-hosted sync server via Windows WinHttp.
 #[cfg(windows)]
 pub fn sync_http_request(
@@ -774,166 +704,28 @@ pub fn sync_http_request(
     auth_token: &str,
     body_json: Option<&str>,
 ) -> Result<SyncHttpResponse, String> {
-    use url::Url;
-    use windows::Win32::Networking::WinHttp::{
-        INTERNET_DEFAULT_HTTP_PORT, INTERNET_DEFAULT_HTTPS_PORT,
-        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-        WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_QUERY_FLAG_NUMBER,
-        WINHTTP_QUERY_STATUS_CODE, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
-        WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-        WinHttpSendRequest, WinHttpSetTimeouts,
-    };
-    use windows_core::PCWSTR;
-
     const MAX_SYNC_BYTES: usize = 32 * 1024 * 1024;
-
-    let parsed = Url::parse(raw_url).map_err(|e| format!("Invalid sync URL: {e}"))?;
-    let is_https = match parsed.scheme() {
-        "https" => true,
-        "http" => false,
-        other => return Err(format!("Unsupported URL scheme: {other}")),
-    };
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| "Sync URL missing host".to_owned())?;
-    let port = parsed.port().unwrap_or(if is_https {
-        INTERNET_DEFAULT_HTTPS_PORT
-    } else {
-        INTERNET_DEFAULT_HTTP_PORT
-    });
-    let path_and_query = match parsed.query() {
-        Some(q) => format!("{}?{q}", parsed.path()),
-        None => parsed.path().to_owned(),
-    };
-
-    let agent_w = wide_null("Arona-Sync/1.0");
-    let mut raw_session = unsafe {
-        WinHttpOpen(
-            PCWSTR(agent_w.as_ptr()),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        )
-    };
-    if raw_session.is_null() {
-        raw_session = unsafe {
-            WinHttpOpen(
-                PCWSTR(agent_w.as_ptr()),
-                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                PCWSTR::null(),
-                PCWSTR::null(),
-                0,
-            )
-        };
-    }
-    if raw_session.is_null() {
-        return Err("WinHttpOpen failed".to_owned());
-    }
-    let session = WinHttpHandle(raw_session);
-    unsafe {
-        let _ = WinHttpSetTimeouts(session.0, 5_000, 5_000, 10_000, 15_000);
-    }
-
-    let host_w = wide_null(host);
-    let raw_connect = unsafe { WinHttpConnect(session.0, PCWSTR(host_w.as_ptr()), port, 0) };
-    if raw_connect.is_null() {
-        return Err(format!("Failed to connect to {host}:{port}"));
-    }
-    let connect = WinHttpHandle(raw_connect);
-
-    let verb_w = wide_null(method);
-    let path_w = wide_null(&path_and_query);
-    let flags = if is_https {
-        WINHTTP_FLAG_SECURE
-    } else {
-        WINHTTP_OPEN_REQUEST_FLAGS(0)
-    };
-    let raw_req = unsafe {
-        WinHttpOpenRequest(
-            connect.0,
-            PCWSTR(verb_w.as_ptr()),
-            PCWSTR(path_w.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            std::ptr::null(),
-            flags,
-        )
-    };
-    if raw_req.is_null() {
-        return Err("WinHttpOpenRequest failed".to_owned());
-    }
-    let req = WinHttpHandle(raw_req);
-
+    let trimmed_token = auth_token.trim();
+    validate_auth_token(trimmed_token)?;
     let mut hdr_str = String::new();
     if body_json.is_some() {
         hdr_str.push_str("Content-Type: application/json\r\n");
     }
-    if !auth_token.trim().is_empty() {
-        hdr_str.push_str(&format!("Authorization: Bearer {}\r\n", auth_token.trim()));
+    if !trimmed_token.is_empty() {
+        hdr_str.push_str(&format!("Authorization: Bearer {trimmed_token}\r\n"));
     }
-    let hdr_u16: Vec<u16> = if hdr_str.is_empty() {
-        Vec::new()
-    } else {
-        hdr_str.encode_utf16().collect()
+    let spec = crate::winhttp::HttpRequest {
+        agent: "Arona-Sync/1.0",
+        method,
+        url: raw_url,
+        headers: &hdr_str,
+        body: body_json.map(str::as_bytes).unwrap_or(&[]),
+        timeouts: [5_000, 5_000, 10_000, 15_000],
+        max_redirects: 0,
+        max_bytes: MAX_SYNC_BYTES,
+        limit_label: "Sync response exceeds 32 MiB limit",
     };
-    let body_bytes = body_json.map(str::as_bytes).unwrap_or(&[]);
-    let body_len = u32::try_from(body_bytes.len()).map_err(|_| "Payload too large".to_owned())?;
-    let body_ptr = (!body_bytes.is_empty()).then_some(body_bytes.as_ptr().cast());
-
-    unsafe {
-        WinHttpSendRequest(
-            req.0,
-            (!hdr_u16.is_empty()).then_some(hdr_u16.as_slice()),
-            body_ptr,
-            body_len,
-            body_len,
-            0,
-        )
-    }
-    .map_err(|e| format!("Sync request failed: {e}"))?;
-
-    unsafe { WinHttpReceiveResponse(req.0, std::ptr::null_mut()) }
-        .map_err(|e| format!("Sync response failed: {e}"))?;
-
-    let mut status = 0_u32;
-    let mut status_len = std::mem::size_of::<u32>() as u32;
-    let mut hdr_index = 0_u32;
-    unsafe {
-        WinHttpQueryHeaders(
-            req.0,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            PCWSTR::null(),
-            Some((&mut status as *mut u32).cast()),
-            &mut status_len,
-            &mut hdr_index,
-        )
-    }
-    .map_err(|e| format!("Read status code failed: {e}"))?;
-
-    let mut out = Vec::new();
-    loop {
-        let mut avail = 0_u32;
-        unsafe { WinHttpQueryDataAvailable(req.0, &mut avail) }
-            .map_err(|e| format!("WinHttpQueryDataAvailable failed: {e}"))?;
-        if avail == 0 {
-            break;
-        }
-        let remaining = MAX_SYNC_BYTES.saturating_sub(out.len());
-        if remaining == 0 {
-            return Err("Sync response exceeds 32 MiB limit".to_owned());
-        }
-        let chunk_len = (avail as usize).min(64 * 1024).min(remaining + 1);
-        let mut buf = vec![0_u8; chunk_len];
-        let mut read = 0_u32;
-        unsafe { WinHttpReadData(req.0, buf.as_mut_ptr().cast(), chunk_len as u32, &mut read) }
-            .map_err(|e| format!("WinHttpReadData failed: {e}"))?;
-        if read == 0 {
-            break;
-        }
-        out.extend_from_slice(&buf[..read as usize]);
-    }
-
+    let (status, out) = crate::winhttp::request(&spec, |_, _| Ok(()))?;
     Ok(SyncHttpResponse {
         status,
         body: String::from_utf8_lossy(&out).into_owned(),
@@ -997,10 +789,9 @@ pub fn sync_register_server(
             passphrase: None,
             salt_b64: None,
         });
-    if confirmed.server_url.trim().is_empty() {
-        confirmed.server_url = base;
-    }
-    if confirmed.auth_token.trim().is_empty() {
+    // Never let an untrusted server response redirect or downgrade the persisted server URL.
+    confirmed.server_url = base;
+    if confirmed.auth_token.trim().is_empty() || validate_auth_token(confirmed.auth_token.trim()).is_err() {
         confirmed.auth_token = pairing.auth_token.clone();
     }
     confirmed.passphrase = pairing.passphrase.clone();
@@ -1037,12 +828,19 @@ where
     let col_name = col.as_str();
     let endpoint = format!("{base}/v1/sync/{col_name}");
     let mut merged = local.clone();
-    let mut base_rev = revisions.get(col_name).copied().unwrap_or(0);
+    let local_rev = revisions.get(col_name).copied().unwrap_or(0);
+    let mut base_rev = local_rev;
 
     let get_resp = sync_http_request("GET", &endpoint, auth_token, None)?;
     if (200..300).contains(&get_resp.status) {
         let blob: EncryptedSyncBlob = serde_json::from_str(&get_resp.body)
             .map_err(|e| format!("Invalid remote {col_name} blob: {e}"))?;
+        if blob.revision < local_rev {
+            return Err(format!(
+                "Refusing {col_name} rollback: remote revision {} < local revision {local_rev}",
+                blob.revision
+            ));
+        }
         let plain = decrypt_collection_bytes(key, col, &blob)?;
         let remote: T = serde_json::from_slice(&plain)
             .map_err(|e| format!("Invalid remote {col_name} payload: {e}"))?;
@@ -1066,8 +864,8 @@ where
             let new_rev = v
                 .get("revision")
                 .and_then(|r| r.as_u64())
-                .unwrap_or(base_rev + 1);
-            revisions.insert(col_name.to_owned(), new_rev);
+                .unwrap_or_else(|| base_rev.saturating_add(1));
+            revisions.insert(col_name.to_owned(), new_rev.max(base_rev));
             return Ok(merged);
         }
         if put_resp.status == 409 && attempt == 0 {
@@ -1076,6 +874,12 @@ where
                 && let Ok(latest_blob) =
                     serde_json::from_value::<EncryptedSyncBlob>(latest_val.clone())
             {
+                if latest_blob.revision < base_rev {
+                    return Err(format!(
+                        "Refusing 409 {col_name} rollback: remote revision {} < base revision {base_rev}",
+                        latest_blob.revision
+                    ));
+                }
                 let latest_plain = decrypt_collection_bytes(key, col, &latest_blob)?;
                 let latest_t: T = serde_json::from_slice(&latest_plain)
                     .map_err(|e| format!("Invalid 409 {col_name} payload: {e}"))?;
@@ -1268,5 +1072,13 @@ mod tests {
             n,
             SidebarNode::Folder { id, children, .. } if *id == f_id && children.len() == 1
         )));
+    }
+
+    #[test]
+    fn pairing_rejects_crlf_in_auth_token() {
+        let link = "arona://sync?server=https://sync.example&token=abc%0d%0aX-Injected:%201";
+        assert!(parse_sync_pairing_input(link).is_err());
+        let json = r#"{"server_url":"https://sync.example","auth_token":"abc\r\nX-Evil: 1"}"#;
+        assert!(parse_sync_pairing_input(json).is_err());
     }
 }

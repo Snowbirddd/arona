@@ -584,7 +584,6 @@ impl BrowserController {
                 self.last_zen_import_summary = Some(summary.clone());
                 self.last_import_summary = Some(summary.clone());
                 self.sync_adblock_to_engine();
-                self.sync_active_semantic_theme(cx);
                 self.save_now();
                 self.ensure_visible_views_created();
                 self.show_toast(summary, cx);
@@ -746,7 +745,6 @@ impl BrowserController {
                         z.spaces_imported, z.favorites_imported, z.pinned_tabs_imported
                     ));
                     self.sync_adblock_to_engine();
-                    self.sync_active_semantic_theme(cx);
                     self.ensure_visible_views_created();
                 }
                 Err(e) => errs.push(format!("Workspace: {e}")),

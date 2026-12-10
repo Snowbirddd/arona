@@ -51,6 +51,7 @@ pub struct SettingsInputs {
     pub extension_store_input: Entity<TextField>,
     pub air_traffic_pattern: Entity<TextField>,
     pub live_folder_url: Entity<TextField>,
+    pub media_exclude_host: Entity<TextField>,
     pub sync_server_url: Entity<TextField>,
     pub sync_auth_token: Entity<TextField>,
     pub sync_passphrase: Entity<TextField>,
@@ -154,6 +155,25 @@ impl SettingsInputs {
             }
         });
 
+        let media_exclude_host = cx.new(|cx| {
+            TextField::new("e.g. twitch.tv or discord.com", false, window, cx)
+        });
+        let sub_media_exclude =
+            cx.subscribe_in(&media_exclude_host, window, |this, tf, ev, window, cx| {
+                if let TextFieldEvent::Submit(raw) = ev {
+                    let trimmed = raw.trim().to_owned();
+                    if !trimmed.is_empty() {
+                        tf.update(cx, |input, cx| input.set_text("", window, cx));
+                        this.controller.update(cx, |c, cx| {
+                            if c.data.add_media_controls_excluded_host(&trimmed).is_some() {
+                                c.save_now();
+                                cx.notify();
+                            }
+                        });
+                    }
+                }
+            });
+
         let inputs = Self {
             space_name: cx.new(|cx| TextField::new("Space name", false, window, cx)),
             new_profile_name: cx.new(|cx| TextField::new("New profile name", false, window, cx)),
@@ -180,6 +200,7 @@ impl SettingsInputs {
             extension_store_input,
             air_traffic_pattern,
             live_folder_url,
+            media_exclude_host,
             theme_name: cx.new(|cx| {
                 TextField::new("New name for the selected theme", false, window, cx)
             }),
@@ -219,7 +240,17 @@ impl SettingsInputs {
             last_sync_snapshot: None,
         };
 
-        (inputs, vec![sub_pw, sub_hist, sub_ext_store, sub_atc, sub_live_folder])
+        (
+            inputs,
+            vec![
+                sub_pw,
+                sub_hist,
+                sub_ext_store,
+                sub_atc,
+                sub_live_folder,
+                sub_media_exclude,
+            ],
+        )
     }
 
     pub fn sync_from_state(
@@ -268,6 +299,7 @@ impl SettingsInputs {
             &self.extension_store_input,
             &self.air_traffic_pattern,
             &self.live_folder_url,
+            &self.media_exclude_host,
             &self.sync_server_url,
             &self.sync_auth_token,
             &self.sync_passphrase,
@@ -366,24 +398,10 @@ pub(super) fn folder_name_across_spaces(spaces: &[Space], folder_id: FolderId) -
 }
 
 pub(super) fn format_sync_timestamp(dt: DateTime<Utc>) -> String {
-    let mins = (Utc::now() - dt).num_minutes();
-    if mins < 1 {
-        "Just now".to_owned()
-    } else if mins < 60 {
-        format!("{mins}m ago")
-    } else if mins < 24 * 60 {
-        format!("{}h ago", mins / 60)
-    } else {
-        let local: DateTime<Local> = dt.into();
-        local.format("%b %d, %H:%M").to_string()
-    }
+    crate::theme_util::format_relative_timestamp(dt)
 }
 
-// Linear-inspired neutral dark palette constants for crisp, high-contrast settings chrome.
-pub(super) const LINEAR_CANVAS: u32 = 0x0E0F12;
-pub(super) const LINEAR_RAIL: u32 = 0x111216;
-pub(super) const LINEAR_CARD: u32 = 0x15171C;
-pub(super) const LINEAR_CTRL: u32 = 0x1C1E26;
+pub(super) use crate::theme_util::{LINEAR_CANVAS, LINEAR_CARD, LINEAR_CTRL, LINEAR_RAIL};
 
 pub(super) fn section_card(_theme: &SpaceTheme) -> Div {
     div()
@@ -427,31 +445,7 @@ pub(super) fn pill_btn(
     selected: bool,
     theme: &SpaceTheme,
 ) -> gpui::Stateful<Div> {
-    let hover_bg = subtle_white(0.09);
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .h(px(28.))
-        .px(px(12.))
-        .rounded_md()
-        .text_xs()
-        .cursor_pointer()
-        .when(selected, |d| {
-            d.bg(hex_rgba(theme.accent, 0.18))
-                .border_1()
-                .border_color(hex_rgba(theme.accent, 0.55))
-                .text_color(hex_rgba(0xF5F6FA, 1.0))
-        })
-        .when(!selected, |d| {
-            d.bg(hex_rgba(LINEAR_CTRL, 0.9))
-                .border_1()
-                .border_color(subtle_white(0.08))
-                .text_color(hex_rgba(0xC8CDD8, 0.92))
-                .hover(move |s| s.bg(hover_bg))
-        })
-        .child(label.to_owned())
+    crate::theme_util::pill_btn(id, label, selected, 28., 12., theme)
 }
 
 pub(super) fn section_heading(title: &str, subtitle: &str, _theme: &SpaceTheme) -> Div {

@@ -13,7 +13,9 @@ use gpui::{
 };
 
 use crate::state::{BrowserController, SettingsSection};
-use crate::theme_util::{hex_rgba, subtle_white, text_tooltip};
+use crate::theme_util::{
+    CTRL_EXTENSIONS_SVG, CTRL_MORE_SVG, ctrl_svg, hex_rgba, subtle_white, text_tooltip,
+};
 
 const BUBBLE_SIZE: f32 = 38.0;
 const BASE_WIDTH: f32 = 190.0;
@@ -197,8 +199,6 @@ impl Render for ExtensionClusterWindow {
             .border_1()
             .border_color(subtle_white(0.14))
             .cursor_pointer()
-            .text_xs()
-            .text_color(hex_rgba(theme.text_primary, 0.92))
             .hover(|s| {
                 s.bg(hex_rgba(0x2a2a30, 0.98))
                     .border_color(subtle_white(0.28))
@@ -217,7 +217,11 @@ impl Render for ExtensionClusterWindow {
                 });
                 this.close(true, window, cx);
             }))
-            .child("•••")
+            .child(ctrl_svg(
+                CTRL_MORE_SVG,
+                15.0,
+                hex_rgba(theme.text_primary, 0.92),
+            ))
             .with_animation(
                 "ext-cluster-bubble-anim-0",
                 Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
@@ -256,11 +260,12 @@ impl Render for ExtensionClusterWindow {
                     .rounded(px(4.))
                     .object_fit(ObjectFit::Contain)
                     .into_any_element(),
-                None => div()
-                    .text_sm()
-                    .text_color(hex_rgba(theme.text_primary, 0.94))
-                    .child("🧩")
-                    .into_any_element(),
+                None => ctrl_svg(
+                    CTRL_EXTENSIONS_SVG,
+                    15.0,
+                    hex_rgba(theme.text_primary, 0.94),
+                )
+                .into_any_element(),
             };
 
             let bubble = div()

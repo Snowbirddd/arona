@@ -1,16 +1,19 @@
 //! Shared color conversion and compact UI styling helpers for `arona_ui`.
 
 use std::cell::Cell;
+use std::sync::Arc;
 use std::time::Duration;
 
 use arona_core::SpaceTheme;
+use arona_core::url_util::display_host;
 use arona_motion::ColorRgba;
+use chrono::{DateTime, Local, Utc};
 use gpui::{
-    AnyView, AnyWindowHandle, App, Bounds, BoxShadow, Context, DisplayId, Div, ElementId,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Rgba, SharedString, Stateful,
-    Styled, Task, TextRun, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowKind, WindowOptions, div, linear_color_stop, linear_gradient, point, prelude::*, px,
-    rems, rgba, size,
+    AnyElement, AnyView, AnyWindowHandle, App, Bounds, BoxShadow, Context, DisplayId, Div,
+    ElementId, FontWeight, Image, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    Pixels, Render, Rgba, SharedString, Stateful, Styled, Task, TextRun, WeakEntity, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, img,
+    linear_color_stop, linear_gradient, point, prelude::*, px, rems, rgba, size,
 };
 
 use crate::color_picker::ColorTarget;
@@ -285,19 +288,8 @@ fn open_tooltip_popup(
     if let Some(old) = OPEN_TOOLTIP_POPUP.take() {
         let _ = old.update(cx, |_, window, _| window.remove_window());
     }
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: None,
-        focus: false,
-        show: true,
-        kind: WindowKind::PopUp,
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        display_id,
-        window_background: WindowBackgroundAppearance::Transparent,
-        ..Default::default()
-    };
+    let mut options = popup_window_options(bounds, display_id);
+    options.focus = false;
     let task = cx.open_window(options, move |window, cx| {
         crate::popup_frame::strip_popup_window_frame(window);
         crate::popup_frame::make_popup_passive(window);
@@ -394,6 +386,116 @@ pub fn text_tooltip_gated(
     }
 }
 
+macro_rules! svg_icon {
+    ($d:literal) => {
+        concat!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d=""##,
+            $d,
+            r##""/></svg>"##
+        )
+        .as_bytes()
+    };
+}
+
+/// Unified 24x24 `stroke-width="1.5"` browser control icons (tinted via `.text_color(...)`).
+#[allow(dead_code)]
+pub const CTRL_BACK_SVG: &[u8] = svg_icon!("M20 12H4 M10 6l-6 6 6 6");
+#[allow(dead_code)]
+pub const CTRL_FORWARD_SVG: &[u8] = svg_icon!("M4 12h16 M14 6l6 6-6 6");
+#[allow(dead_code)]
+pub const CTRL_RELOAD_SVG: &[u8] = svg_icon!("M20 12a8 8 0 1 1-2.34-5.66 M20 4v4.5h-4.5");
+#[allow(dead_code)]
+pub const CTRL_STOP_SVG: &[u8] =
+    svg_icon!("M8 6h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2z");
+#[allow(dead_code)]
+pub const CTRL_HOME_SVG: &[u8] = svg_icon!("M4 11l8-7 8 7 M6 9.5V20h12V9.5 M10 20v-5h4v5");
+#[allow(dead_code)]
+pub const CTRL_NEW_TAB_SVG: &[u8] = svg_icon!("M12 5v14 M5 12h14");
+#[allow(dead_code)]
+pub const CTRL_CLOSE_TAB_SVG: &[u8] = svg_icon!("M7 7l10 10 M17 7 7 17");
+#[allow(dead_code)]
+pub const CTRL_BOOKMARK_SVG: &[u8] = svg_icon!("M7 4h10v16l-5-4-5 4z");
+#[allow(dead_code)]
+pub const CTRL_SEARCH_SVG: &[u8] =
+    svg_icon!("M5 11a6 6 0 1 0 12 0a6 6 0 1 0 -12 0 M20 20l-4.5-4.5");
+#[allow(dead_code)]
+pub const CTRL_SECURE_SVG: &[u8] = svg_icon!(
+    "M7 11h10a2 2 0 0 1 2 2v5a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-5a2 2 0 0 1 2 -2z M8 11V8a4 4 0 0 1 8 0v3"
+);
+#[allow(dead_code)]
+pub const CTRL_SHARE_SVG: &[u8] = svg_icon!("M12 3v12 M7 8l5-5 5 5 M5 13v7h14v-7");
+#[allow(dead_code)]
+pub const CTRL_DOWNLOADS_SVG: &[u8] = svg_icon!("M12 4v11 M7 10l5 5 5-5 M5 20h14");
+#[allow(dead_code)]
+pub const CTRL_HISTORY_SVG: &[u8] =
+    svg_icon!("M4 12a8 8 0 1 0 2.34-5.66 M4 4v4.5h4.5 M12 8v4l3 2");
+#[allow(dead_code)]
+pub const CTRL_SETTINGS_SVG: &[u8] = svg_icon!(
+    "M4 7h10 M18 7h2 M4 17h2 M10 17h10 M14 7a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M6 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"
+);
+#[allow(dead_code)]
+pub const CTRL_EXTENSIONS_SVG: &[u8] = svg_icon!(
+    "M5.5 4h4a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1 -1.5 1.5h-4a1.5 1.5 0 0 1 -1.5 -1.5v-4a1.5 1.5 0 0 1 1.5 -1.5z M14.5 4h4a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1 -1.5 1.5h-4a1.5 1.5 0 0 1 -1.5 -1.5v-4a1.5 1.5 0 0 1 1.5 -1.5z M5.5 13h4a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1 -1.5 1.5h-4a1.5 1.5 0 0 1 -1.5 -1.5v-4a1.5 1.5 0 0 1 1.5 -1.5z M13 16.5a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0"
+);
+#[allow(dead_code)]
+pub const CTRL_MORE_SVG: &[u8] = svg_icon!(
+    "M11 5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0 M11 19a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"
+);
+#[allow(dead_code)]
+pub const CTRL_ZOOM_IN_SVG: &[u8] =
+    svg_icon!("M5 11a6 6 0 1 0 12 0a6 6 0 1 0 -12 0 M20 20l-4.5-4.5 M8.5 11h5 M11 8.5v5");
+#[allow(dead_code)]
+pub const CTRL_ZOOM_OUT_SVG: &[u8] =
+    svg_icon!("M5 11a6 6 0 1 0 12 0a6 6 0 1 0 -12 0 M20 20l-4.5-4.5 M8.5 11h5");
+#[allow(dead_code)]
+pub const CTRL_FULL_SCREEN_SVG: &[u8] = svg_icon!("M4 9V4h5 M15 4h5v5 M20 15v5h-5 M9 20H4v-5");
+#[allow(dead_code)]
+pub const CTRL_READER_SVG: &[u8] = svg_icon!("M5 6h14 M5 10h14 M5 14h14 M5 18h9");
+#[allow(dead_code)]
+pub const CTRL_SIDEBAR_SVG: &[u8] = svg_icon!(
+    "M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2z M10 5v14"
+);
+#[allow(dead_code)]
+pub const CTRL_TAB_OVERVIEW_SVG: &[u8] = svg_icon!(
+    "M10 4h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2z M16 20H6a2 2 0 0 1-2-2V8"
+);
+#[allow(dead_code)]
+pub const CTRL_COPY_LINK_SVG: &[u8] = svg_icon!(
+    "M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1 M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"
+);
+#[allow(dead_code)]
+pub const CTRL_PRIVATE_SVG: &[u8] = svg_icon!(
+    "M4 16a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M14 16a3 3 0 1 0 6 0a3 3 0 1 0 -6 0 M10 16h4 M3 11h18 M6 11l2-6h8l2 6"
+);
+#[allow(dead_code)]
+pub const CTRL_MINIMIZE_SVG: &[u8] = svg_icon!("M6 12h12");
+#[allow(dead_code)]
+pub const CTRL_MAXIMIZE_SVG: &[u8] = svg_icon!(
+    "M7.5 6h9a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1 -1.5 1.5h-9a1.5 1.5 0 0 1 -1.5 -1.5v-9a1.5 1.5 0 0 1 1.5 -1.5z"
+);
+#[allow(dead_code)]
+pub const CTRL_RESTORE_SVG: &[u8] = svg_icon!(
+    "M6.5 9h7a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1 -1.5 1.5h-7a1.5 1.5 0 0 1 -1.5 -1.5v-7a1.5 1.5 0 0 1 1.5 -1.5z M9 9V6.5A1.5 1.5 0 0 1 10.5 5h7A1.5 1.5 0 0 1 19 6.5v7a1.5 1.5 0 0 1-1.5 1.5H15"
+);
+#[allow(dead_code)]
+pub const CTRL_CLOSE_WINDOW_SVG: &[u8] = svg_icon!("M6 6l12 12 M18 6 6 18");
+#[allow(dead_code)]
+pub const CTRL_NEW_WINDOW_SVG: &[u8] = svg_icon!(
+    "M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2z M4 9h16"
+);
+#[allow(dead_code)]
+pub const CTRL_SPLIT_VIEW_SVG: &[u8] = svg_icon!(
+    "M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2z M12 5v14"
+);
+#[allow(dead_code)]
+pub const CTRL_PIP_SVG: &[u8] = svg_icon!(
+    "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2z M13 12h4a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1z"
+);
+#[allow(dead_code)]
+pub const CTRL_PRINT_SVG: &[u8] = svg_icon!(
+    "M7 9V4h10v5 M6 9h12a2 2 0 0 1 2 2v4a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-4a2 2 0 0 1 2 -2z M7 14h10v6H7z"
+);
+
 /// Monochrome inline SVG icons matching `LOCK_SVG` and `CHEVRON_SVG` (tinted via `.text_color(...)`).
 pub const FOLDER_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12"><path fill="none" stroke="#000" stroke-width="1.25" stroke-linejoin="round" d="M1.5 3.25A1 1 0 0 1 2.5 2.25h2.2l1 1.25h3.8a1 1 0 0 1 1 1v4.25a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1z"/></svg>"##;
 // Lucide icons (ISC licence, lucide.dev), 24px grid; tinted via `text_color`.
@@ -405,9 +507,40 @@ pub const SKIP_BACK_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" wi
 pub const SKIP_FORWARD_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#000" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/></svg>"##;
 pub const ROTATE_CCW_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>"##;
 pub const ROTATE_CW_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>"##;
-pub const MAXIMIZE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>"##;
-pub const CLOSE_X_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>"##;
-pub const PUZZLE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12"><path fill="none" stroke="#000" stroke-width="1.2" stroke-linejoin="round" d="M4.5 2.5a1 1 0 1 1 2 0H9v2.25a1 1 0 1 1 0 2V9.5H6.5a1 1 0 1 0-2 0H2.5V6.75a1 1 0 1 1 0-2V2.5z"/></svg>"##;
+pub const MAXIMIZE_SVG: &[u8] = CTRL_FULL_SCREEN_SVG;
+pub const CLOSE_X_SVG: &[u8] = CTRL_CLOSE_TAB_SVG;
+pub const PUZZLE_SVG: &[u8] = CTRL_EXTENSIONS_SVG;
+
+/// Renders a monochrome browser control SVG icon tinted with `color`.
+pub fn ctrl_svg(data: &'static [u8], size: f32, color: impl Into<gpui::Hsla>) -> gpui::Svg {
+    gpui::svg()
+        .data(data)
+        .size(px(size))
+        .flex_none()
+        .text_color(color)
+}
+
+/// Returns a subtle pill/icon button container embedding a control SVG, ready for `.on_click(...)`.
+pub fn svg_icon_btn(
+    id: impl Into<ElementId>,
+    data: &'static [u8],
+    size: f32,
+    color: impl Into<gpui::Hsla>,
+    hover_bg: Rgba,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(28.))
+        .h(px(26.))
+        .rounded_md()
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .active(|s| s.bg(rgba(ORBIT_GLASS_ACTIVE)))
+        .child(ctrl_svg(data, size, color))
+}
 
 /// Preserves pure `#000000` Obsidian Black on internal pages; otherwise returns `fallback`.
 pub const fn obsidian_or(theme_bg: u32, fallback: u32) -> u32 {
@@ -459,6 +592,175 @@ pub fn theme_color_for_target(theme: &SpaceTheme, target: ColorTarget) -> u32 {
 pub fn subtle_white(alpha: f32) -> Rgba {
     let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u32;
     rgba(0xffffff00 | a)
+}
+
+/// Linear-inspired neutral dark palette constants shared by Settings, Downloads, Easels, and Site Info.
+pub const LINEAR_CANVAS: u32 = 0x0E0F12;
+pub const LINEAR_RAIL: u32 = 0x111216;
+pub const LINEAR_CARD: u32 = 0x15171C;
+pub const LINEAR_CTRL: u32 = 0x1C1E26;
+
+pub fn pill_btn(
+    id: impl Into<ElementId>,
+    label: &str,
+    selected: bool,
+    height: f32,
+    pad_x: f32,
+    theme: &SpaceTheme,
+) -> Stateful<Div> {
+    let hover_bg = subtle_white(0.09);
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(height))
+        .px(px(pad_x))
+        .rounded_md()
+        .text_xs()
+        .cursor_pointer()
+        .when(selected, |d| {
+            d.bg(hex_rgba(theme.accent, 0.18))
+                .border_1()
+                .border_color(hex_rgba(theme.accent, 0.55))
+                .text_color(hex_rgba(0xF5F6FA, 1.0))
+        })
+        .when(!selected, |d| {
+            d.bg(hex_rgba(LINEAR_CTRL, 0.9))
+                .border_1()
+                .border_color(subtle_white(0.08))
+                .text_color(hex_rgba(0xC8CDD8, 0.92))
+                .hover(move |s| s.bg(hover_bg))
+        })
+        .child(label.to_owned())
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+pub fn format_relative_timestamp(dt: DateTime<Utc>) -> String {
+    let mins = (Utc::now() - dt).num_minutes();
+    if mins < 1 {
+        "Just now".to_owned()
+    } else if mins < 60 {
+        format!("{mins}m ago")
+    } else if mins < 24 * 60 {
+        format!("{}h ago", mins / 60)
+    } else {
+        let local: DateTime<Local> = dt.into();
+        local.format("%b %d, %H:%M").to_string()
+    }
+}
+
+pub fn clamp_bounds_to_display(
+    mut bounds: Bounds<Pixels>,
+    display: Option<Bounds<Pixels>>,
+) -> Bounds<Pixels> {
+    if let Some(d) = display {
+        let min_x = d.origin.x + px(8.0);
+        let min_y = d.origin.y + px(8.0);
+        let max_x = (d.origin.x + d.size.width - bounds.size.width - px(8.0)).max(min_x);
+        let max_y = (d.origin.y + d.size.height - bounds.size.height - px(8.0)).max(min_y);
+        bounds.origin.x = bounds.origin.x.clamp(min_x, max_x);
+        bounds.origin.y = bounds.origin.y.clamp(min_y, max_y);
+    }
+    bounds
+}
+
+pub fn popup_window_options(
+    bounds: Bounds<Pixels>,
+    display_id: Option<DisplayId>,
+) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        focus: true,
+        show: true,
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        display_id,
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    }
+}
+
+fn host_badge_color(host: &str) -> u32 {
+    const PALETTE: &[u32] = &[
+        0x4f46e5, 0x0891b2, 0x059669, 0xd97706, 0xdb2777, 0x7c3aed, 0x2563eb, 0xdc2626,
+    ];
+    let hash = host
+        .bytes()
+        .fold(5381u32, |acc, b| acc.wrapping_mul(33).wrapping_add(u32::from(b)));
+    PALETTE[(hash as usize) % PALETTE.len()]
+}
+
+fn site_monogram(url: &str, title: &str) -> String {
+    let host = display_host(url);
+    let source = if !host.is_empty() && !host.starts_with("about:") {
+        host.as_str()
+    } else {
+        title
+    };
+    source
+        .chars()
+        .find(|c| c.is_ascii_alphanumeric())
+        .or_else(|| title.chars().next())
+        .unwrap_or('•')
+        .to_uppercase()
+        .to_string()
+}
+
+pub fn render_site_glyph(
+    favicon: Option<Arc<Image>>,
+    url: &str,
+    title: &str,
+    size_px: f32,
+) -> AnyElement {
+    let img_radius = (size_px * 0.1875).clamp(2.0, 4.0);
+    if let Some(img_arc) = favicon {
+        return img(img_arc)
+            .w(px(size_px))
+            .h(px(size_px))
+            .rounded(px(img_radius))
+            .object_fit(ObjectFit::Contain)
+            .flex_shrink_0()
+            .into_any_element();
+    }
+    let host = display_host(url);
+    let badge_bg = host_badge_color(&host);
+    let badge_radius = (size_px * 0.25).max(3.0);
+    let badge_font_px = (size_px * 0.625).round();
+    let ch = site_monogram(url, title);
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .w(px(size_px))
+        .h(px(size_px))
+        .rounded(px(badge_radius))
+        .bg(hex_rgba(badge_bg, 0.88))
+        .text_size(px(badge_font_px))
+        .line_height(px(size_px))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(hex_rgba(0xffffff, 0.96))
+        .child(SharedString::from(ch))
+        .into_any_element()
 }
 
 #[cfg(test)]

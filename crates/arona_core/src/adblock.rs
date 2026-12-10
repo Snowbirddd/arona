@@ -181,6 +181,10 @@ const DEFAULT_COSMETIC_SELECTORS: &[&str] = &[
     "iframe[src*='googlesyndication.com']",
     ".OUTBRAIN",
     "[id^='taboola-']",
+    "object[type='application/x-shockwave-flash']",
+    "embed[type='application/x-shockwave-flash']",
+    "object[data*='.swf']",
+    "embed[src*='.swf']",
 ];
 
 /// Request type reported by the browser engine, mapped directly to Brave `adblock-rust` request types.
@@ -193,6 +197,7 @@ pub enum RequestKind {
     Image,
     Stylesheet,
     Xhr,
+    Media,
     Subdocument,
     Popup,
     /// Reported, but not one of the types filter options can name.
@@ -489,9 +494,24 @@ fn builtin_resources() -> Vec<Resource> {
   'use strict';
   const rawProps = '{{1}}';
   if (!rawProps || rawProps === '{{1}}') return;
+  const rawRequired = '{{2}}';
   const paths = rawProps.split(/\s+/).filter(Boolean).map((p) => p.split('.'));
+  const requiredPaths = (rawRequired && rawRequired !== '{{2}}')
+    ? rawRequired.split(/\s+/).filter(Boolean).map((p) => p.split('.'))
+    : [];
+  const hasPath = (root, parts) => {
+    let cur = root;
+    for (const part of parts) {
+      if (!cur || typeof cur !== 'object' || !(part in cur)) return false;
+      cur = cur[part];
+    }
+    return true;
+  };
   const prune = (root) => {
     if (!root || typeof root !== 'object') return root;
+    for (const req of requiredPaths) {
+      if (!hasPath(root, req)) return root;
+    }
     for (const parts of paths) {
       let cur = root;
       for (let i = 0; i < parts.length - 1; i++) {
@@ -517,14 +537,21 @@ fn builtin_resources() -> Vec<Resource> {
             r#"(() => {
   'use strict';
   let needle = '{{1}}';
-  if (needle === '{{1}}') needle = '';
+  if (!needle || needle === '{{1}}') return;
+  if (needle.startsWith('url:')) needle = needle.slice(4);
+  if (!needle) return;
+  let re = null;
+  if (needle.length >= 2 && needle.startsWith('/') && needle.endsWith('/')) {
+    try { re = new RegExp(needle.slice(1, -1)); } catch (_) { return; }
+  }
   const orig = window.fetch;
   if (!orig) return;
   window.fetch = new Proxy(orig, {
     apply(target, thisArg, args) {
       try {
         const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
-        if (!needle || url.includes(needle)) {
+        const matched = re ? re.test(url) : url.includes(needle);
+        if (matched) {
           return Promise.resolve(new Response('', { status: 200, statusText: 'OK' }));
         }
       } catch (_) {}
@@ -540,11 +567,18 @@ fn builtin_resources() -> Vec<Resource> {
             r#"(() => {
   'use strict';
   let needle = '{{1}}';
-  if (needle === '{{1}}') needle = '';
+  if (!needle || needle === '{{1}}') return;
+  if (needle.startsWith('url:')) needle = needle.slice(4);
+  if (!needle) return;
+  let re = null;
+  if (needle.length >= 2 && needle.startsWith('/') && needle.endsWith('/')) {
+    try { re = new RegExp(needle.slice(1, -1)); } catch (_) { return; }
+  }
   const origOpen = XMLHttpRequest.prototype.open;
   const origSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function(method, url, ...rest) {
-    this.__aronaBlockXhr = !needle || String(url || '').includes(needle);
+    const s = String(url || '');
+    this.__aronaBlockXhr = re ? re.test(s) : s.includes(needle);
     return origOpen.call(this, method, url, ...rest);
   };
   XMLHttpRequest.prototype.send = function(...args) {
@@ -923,10 +957,14 @@ fn preprocess_filter_lines<'a>(
             && let Some(dollar) = line.rfind('$')
         {
             let opts: Vec<&str> = line[dollar + 1..].split(',').map(str::trim).collect();
-            if opts.iter().any(|o| o.eq_ignore_ascii_case("popup")) {
+            if opts.iter().any(|o| {
+                o.eq_ignore_ascii_case("popup") || o.eq_ignore_ascii_case("popunder")
+            }) {
                 let remaining: Vec<&str> = opts
                     .into_iter()
-                    .filter(|o| !o.eq_ignore_ascii_case("popup"))
+                    .filter(|o| {
+                        !o.eq_ignore_ascii_case("popup") && !o.eq_ignore_ascii_case("popunder")
+                    })
                     .collect();
                 let mut rule = line[..dollar].to_owned();
                 if !remaining.is_empty() {
@@ -1165,7 +1203,7 @@ impl AdblockEngine {
             return allow(None);
         }
         let trimmed = request_url.trim();
-        if !is_http_url(trimmed) {
+        if !crate::url_util::is_web_url(trimmed) {
             return allow(None);
         }
 
@@ -1200,6 +1238,7 @@ impl AdblockEngine {
             RequestKind::Image => "image",
             RequestKind::Stylesheet => "stylesheet",
             RequestKind::Xhr => "xmlhttprequest",
+            RequestKind::Media => "media",
             RequestKind::Subdocument => "subdocument",
             RequestKind::Popup => "popup",
             RequestKind::Other => "other",
@@ -1345,7 +1384,9 @@ impl AdblockEngine {
             return true;
         }
 
-        if self.should_block_kind(trimmed, page_host, RequestKind::Popup) {
+        if self.should_block_kind(trimmed, page_host, RequestKind::Popup)
+            || self.should_block_kind(trimmed, page_host, RequestKind::Document)
+        {
             return true;
         }
 
@@ -1405,7 +1446,7 @@ impl AdblockEngine {
             return (String::new(), String::new());
         }
         let trimmed = url.trim();
-        if !is_http_url(trimmed) {
+        if !crate::url_util::is_web_url(trimmed) {
             return (String::new(), String::new());
         }
         if let Some(host) = extract_host(trimmed)
@@ -1423,6 +1464,15 @@ impl AdblockEngine {
                 .map(String::as_str)
                 .filter(|s| is_plain_css_selector(s))
                 .collect();
+            // Attribute-based default selectors cannot be matched by `hidden_class_id_selectors`;
+            // emit them at document_start (~180 B) unless `$generichide` or `#@#` exempts them.
+            if !res.generichide {
+                for &sel in DEFAULT_COSMETIC_SELECTORS {
+                    if sel.contains('[') && !res.exceptions.contains(sel) {
+                        selectors.push(sel);
+                    }
+                }
+            }
             selectors.sort_unstable();
             selectors.dedup();
             format_hiding_css(&selectors)
@@ -1447,7 +1497,7 @@ impl AdblockEngine {
             return false;
         }
         let trimmed = url.trim();
-        if !is_http_url(trimmed) {
+        if !crate::url_util::is_web_url(trimmed) {
             return false;
         }
         if let Some(host) = extract_host(trimmed)
@@ -1473,7 +1523,7 @@ impl AdblockEngine {
             return String::new();
         }
         let trimmed = url.trim();
-        if !is_http_url(trimmed) {
+        if !crate::url_util::is_web_url(trimmed) {
             return String::new();
         }
         if let Some(host) = extract_host(trimmed)
@@ -1497,12 +1547,6 @@ impl AdblockEngine {
         refs.dedup();
         format_hiding_css(&refs)
     }
-}
-
-fn is_http_url(trimmed: &str) -> bool {
-    let b = trimmed.as_bytes();
-    b.get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://"))
-        || b.get(..8).is_some_and(|p| p.eq_ignore_ascii_case(b"https://"))
 }
 
 /// Returns `true` if `sel` is a plain CSS selector suitable for a `<style>` sheet
@@ -1777,55 +1821,7 @@ fn host_matches_set(host: &str, set: &HashSet<String>) -> bool {
 
 /// Zero-allocation registrable-domain comparison (handles common two-label public suffixes).
 fn same_site(a: &str, b: &str) -> bool {
-    fn registrable(h: &str) -> &str {
-        let Some(last_dot) = h.rfind('.') else {
-            return h;
-        };
-        let before_last = &h[..last_dot];
-        let Some(prev_dot) = before_last.rfind('.') else {
-            return h;
-        };
-        let last_two = &h[prev_dot + 1..];
-        let is_two_label_psl = matches!(
-            last_two,
-            "co.uk"
-                | "org.uk"
-                | "ac.uk"
-                | "com.au"
-                | "net.au"
-                | "co.jp"
-                | "co.nz"
-                | "co.za"
-                | "com.br"
-                | "com.cn"
-                | "co.kr"
-                | "com.mx"
-                | "co.in"
-                | "com.tr"
-                | "com.tw"
-                | "com.hk"
-                | "com.sg"
-                | "github.io"
-                | "pages.dev"
-                | "workers.dev"
-                | "vercel.app"
-                | "netlify.app"
-                | "azurewebsites.net"
-                | "appspot.com"
-                | "cloudfront.net"
-                | "blogspot.com"
-        );
-        if is_two_label_psl {
-            let before_prev = &h[..prev_dot];
-            match before_prev.rfind('.') {
-                Some(d) => &h[d + 1..],
-                None => h,
-            }
-        } else {
-            last_two
-        }
-    }
-    registrable(a) == registrable(b)
+    crate::url_util::registrable_domain(a) == crate::url_util::registrable_domain(b)
 }
 
 #[cfg(test)]
@@ -1951,11 +1947,15 @@ mod tests {
         assert!(!e.should_block("https://only.example/x", "c.com"));
 
         // engine-reported type beats extension sniffing
-        let t = list_engine("||api.example^$xmlhttprequest\n||img.example^$image\n");
+        let t = list_engine(
+            "||api.example^$xmlhttprequest\n||img.example^$image\n||cdn.example^$~media\n",
+        );
         assert!(t.should_block_kind("https://api.example/v1/track", "news.org", RequestKind::Xhr));
         assert!(!t.should_block_kind("https://api.example/v1/track", "news.org", RequestKind::Script));
         assert!(t.should_block_kind("https://img.example/pixel?id=1", "news.org", RequestKind::Image));
         assert!(!t.should_block_kind("https://img.example/pixel.png", "news.org", RequestKind::Script));
+        assert!(!t.should_block_kind("https://cdn.example/videoplayback?id=1", "news.org", RequestKind::Media));
+        assert!(t.should_block_kind("https://cdn.example/videoplayback?id=1", "news.org", RequestKind::Other));
     }
 
     #[test]

@@ -826,7 +826,16 @@ enum DerItem {
     Other,
 }
 
+const MAX_DER_DEPTH: usize = 32;
+
 fn parse_der(input: &[u8]) -> Result<(DerItem, &[u8]), String> {
+    parse_der_depth(input, 0)
+}
+
+fn parse_der_depth(input: &[u8], depth: usize) -> Result<(DerItem, &[u8]), String> {
+    if depth >= MAX_DER_DEPTH {
+        return Err("ASN.1 DER nesting depth exceeds limit".to_owned());
+    }
     let (&tag, rest) = input
         .split_first()
         .ok_or_else(|| "Unexpected end of ASN.1 DER".to_owned())?;
@@ -856,7 +865,7 @@ fn parse_der(input: &[u8]) -> Result<(DerItem, &[u8]), String> {
             let mut items = Vec::new();
             let mut cursor = payload;
             while !cursor.is_empty() {
-                let (child, next) = parse_der(cursor)?;
+                let (child, next) = parse_der_depth(cursor, depth + 1)?;
                 items.push(child);
                 cursor = next;
             }
@@ -885,7 +894,16 @@ fn der_as_bytes(item: &DerItem) -> Result<&[u8], String> {
 }
 
 fn der_as_u32(item: &DerItem) -> Result<u32, String> {
-    let bytes = der_as_bytes(item)?;
+    let mut bytes = der_as_bytes(item)?;
+    if bytes.is_empty() || (bytes[0] & 0x80) != 0 {
+        return Err("Invalid unsigned ASN.1 integer".to_owned());
+    }
+    if bytes.len() > 1 && bytes[0] == 0 {
+        bytes = &bytes[1..];
+    }
+    if bytes.len() > 4 {
+        return Err("ASN.1 integer exceeds u32 range".to_owned());
+    }
     let mut acc = 0_u32;
     for &b in bytes {
         acc = (acc << 8) | u32::from(b);
@@ -943,7 +961,11 @@ fn decrypt_nss_pbe_blob(
         let enc_seq = der_as_seq(&pbes2_params[1])?;
         let kdf_params = der_as_seq(kdf_seq.get(1).ok_or("Missing PBKDF2 params")?)?;
         let entry_salt = der_as_bytes(kdf_params.first().ok_or("Missing PBKDF2 salt")?)?;
+        const MAX_NSS_PBKDF2_ITERATIONS: u32 = 10_000_000;
         let iterations = der_as_u32(kdf_params.get(1).ok_or("Missing PBKDF2 iterations")?)?;
+        if iterations > MAX_NSS_PBKDF2_ITERATIONS {
+            return Err(format!("PBKDF2 iteration count {iterations} exceeds safety limit"));
+        }
         let key_len = kdf_params
             .get(2)
             .and_then(|item| der_as_u32(item).ok())
@@ -1832,5 +1854,24 @@ mod tests {
         assert_eq!(vault2.entries[1].password, "bw-password");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn der_parser_rejects_excessive_nesting_and_oversized_u32() {
+        let mut nested = vec![0x30u8, 0x00];
+        for _ in 0..64 {
+            let mut wrap = Vec::with_capacity(nested.len() + 4);
+            wrap.push(0x30);
+            if nested.len() < 128 {
+                wrap.push(nested.len() as u8);
+            } else {
+                wrap.push(0x82);
+                wrap.extend_from_slice(&(nested.len() as u16).to_be_bytes());
+            }
+            wrap.extend_from_slice(&nested);
+            nested = wrap;
+        }
+        assert!(parse_der(&nested).is_err());
+        assert!(der_as_u32(&DerItem::Integer(vec![1, 2, 3, 4, 5])).is_err());
     }
 }

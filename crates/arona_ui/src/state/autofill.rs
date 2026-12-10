@@ -408,22 +408,32 @@ fn write_secret_clipboard_win32(text: &str) -> bool {
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
     };
+    use windows::Win32::Foundation::GlobalFree;
     use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
     use windows::core::w;
     const CF_UNICODETEXT: u32 = 13;
 
     unsafe fn put(format: u32, bytes: &[u8]) -> bool {
+        if format == 0 {
+            return false;
+        }
         unsafe {
             let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1)) else {
                 return false;
             };
             let ptr = GlobalLock(mem) as *mut u8;
             if ptr.is_null() {
+                let _ = GlobalFree(Some(mem));
                 return false;
             }
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
             let _ = GlobalUnlock(mem);
-            SetClipboardData(format, Some(HANDLE(mem.0))).is_ok()
+            if SetClipboardData(format, Some(HANDLE(mem.0))).is_ok() {
+                true
+            } else {
+                let _ = GlobalFree(Some(mem));
+                false
+            }
         }
     }
 

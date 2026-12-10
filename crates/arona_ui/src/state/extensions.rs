@@ -66,19 +66,7 @@ impl BrowserController {
                     Bounds::centered(display_id, size(px(win_w), px(win_h)), cx)
                 };
 
-                let options = WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: None,
-                    focus: true,
-                    show: true,
-                    kind: WindowKind::PopUp,
-                    is_movable: false,
-                    is_resizable: false,
-                    is_minimizable: false,
-                    display_id,
-                    window_background: WindowBackgroundAppearance::Transparent,
-                    ..Default::default()
-                };
+                let options = crate::theme_util::popup_window_options(bounds, display_id);
 
                 let ctrl_for_view = controller_entity.clone();
                 let task = cx.open_window(options, move |window, cx| {
