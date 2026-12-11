@@ -12,7 +12,7 @@
 $ErrorActionPreference = 'Stop'
 
 $AppName = 'Arona'
-$AppVersion = '0.1.0'
+$AppVersion = '0.1.1'
 $Publisher = 'Arona'
 $ExeSource = Join-Path $SourceDir 'arona.exe'
 $IcoSource = Join-Path $SourceDir 'arona.ico'
