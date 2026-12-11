@@ -827,7 +827,8 @@ fn cursor_in_client_win32(window: &Window) -> Option<(Option<(f32, f32)>, bool)>
             return None;
         }
         let under_root = GetAncestor(WindowFromPoint(screen_pt), GA_ROOT);
-        let ours = under_root == hwnd || GetForegroundWindow() == hwnd;
+        // Hover reveals only act on the foreground window: a background one must stay still.
+        let ours = under_root == hwnd && GetForegroundWindow() == hwnd;
         let lbutton_down = (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0;
         let inside = (0..client_rect.right).contains(&client_pt.x)
             && (0..client_rect.bottom).contains(&client_pt.y);
@@ -1050,7 +1051,7 @@ impl Render for BrowserWindow {
                     };
                     let mut hover_changed = false;
                     if hide_top_bar {
-                        if !popup_open {
+                        if !popup_open && window.is_window_active() {
                             let y = f32::from(ev.position.y);
                             let reveal_zone = if this.top_bar_hover_reveal {
                                 top_chrome_h() + 16.0
@@ -1069,7 +1070,9 @@ impl Render for BrowserWindow {
                     }
 
                     let pos = (f32::from(ev.position.x), f32::from(ev.position.y));
-                    let pos = Some(pos).filter(|_| this.sidebar_hover_reveal || ev.pressed_button.is_none());
+                    let pos = Some(pos)
+                        .filter(|_| window.is_window_active())
+                        .filter(|_| this.sidebar_hover_reveal || ev.pressed_button.is_none());
                     hover_changed |= this.step_sidebar_reveal(pos, sidebar_width, sidebar_collapsed);
 
                     if hover_changed {

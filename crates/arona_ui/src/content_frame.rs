@@ -174,12 +174,14 @@ fn record_page_area(
 
 /// Computes exact physical-pixel WebView2 bounds and applies visibility for all tabs.
 pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
-    // Size the page for where the panels are going, not where they are mid-slide: resizing it on
-    // every animation frame made the page lay itself out again and again.
-    let sidebar_w = win.sidebar_width_spring.target();
-    let drawer_w = win.drawer_width_spring.target();
-    let find_h = win.find_bar_height_spring.target();
-    let top_bar_h = win.top_bar_height_spring.target();
+    // Follow the panels mid-slide. The web view is a native window drawn above the GPUI chrome,
+    // so sizing it for the final layout would cover a collapsing sidebar at once and leave a
+    // gap beside an opening one: only internal pages (no native view) would animate properly.
+    // ponytail: the page re-lays out every frame of a slide; set_bounds drops identical rects.
+    let sidebar_w = win.sidebar_width_spring.value();
+    let drawer_w = win.drawer_width_spring.value();
+    let find_h = win.find_bar_height_spring.value();
+    let top_bar_h = win.top_bar_height_spring.value();
     let inline_peek_open = win.controller.read(cx).inline_peek.is_some();
     #[cfg(windows)]
     if !inline_peek_open {
