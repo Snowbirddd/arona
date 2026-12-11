@@ -763,7 +763,7 @@ mod tests {
     fn address_badges_only_state_facts() {
         use header::address_kind;
         assert_eq!(
-            address_kind("http://10.0.0.20:8989/"),
+            address_kind("http://10.0.0.5:8080/"),
             (Icon::Server, Some("Local"))
         );
         assert_eq!(

@@ -36,7 +36,7 @@ pub fn default_cef_data_dir() -> PathBuf {
 }
 
 /// Normalizes a URL or host string into a safe lowercase filename stem for favicon caching.
-/// Preserves explicit non-default ports (e.g. `10.0.0.20:8203` -> `10.0.0.20__p8203`) so
+/// Preserves explicit non-default ports (e.g. `10.0.0.5:8081` -> `10.0.0.5__p8081`) so
 /// self-hosted / homelab services sharing an IP or host never overwrite each other's icons.
 pub fn normalize_favicon_host(url_or_host: &str) -> Option<String> {
     let trimmed = url_or_host.trim();
@@ -405,12 +405,12 @@ mod tests {
             Some("10.0.0.1")
         );
         assert_eq!(
-            normalize_favicon_host("http://10.0.0.20:8989/calendar").as_deref(),
-            Some("10.0.0.20__p8989")
+            normalize_favicon_host("http://10.0.0.5:8080/calendar").as_deref(),
+            Some("10.0.0.5__p8080")
         );
         assert_eq!(
-            normalize_favicon_host("http://10.0.0.20:8203/channels").as_deref(),
-            Some("10.0.0.20__p8203")
+            normalize_favicon_host("http://10.0.0.5:8081/channels").as_deref(),
+            Some("10.0.0.5__p8081")
         );
         assert_eq!(normalize_favicon_host("about:blank"), None);
         assert_eq!(normalize_favicon_host("arona://newtab"), None);

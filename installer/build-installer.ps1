@@ -40,6 +40,16 @@ foreach ($f in @($ReleaseExe, $IcoFile, $RcFile, $InstallPs1, $UninstallPs1, $St
     }
 }
 
+# Refuse to ship a binary that still names this machine's user folder (build paths in panic
+# messages and debug info). scripts\build-release.ps1 builds with those paths remapped.
+function Assert-NoUserPath([string]$Path) {
+    $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($Path))
+    if ($text.IndexOf($env:USERPROFILE, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        throw "$Path contains the path $env:USERPROFILE. Build it with scripts\build-release.ps1."
+    }
+}
+Assert-NoUserPath $ReleaseExe
+
 New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
 
 $StageDir = Join-Path $env:TEMP ("arona-setup-build-" + [guid]::NewGuid().ToString('N'))
@@ -94,7 +104,9 @@ try {
             Select-Object -First 1 -ExpandProperty FullName
     }
 
-    $rustcArgs = @('--edition=2021', '-O', '-o', $OutExe)
+    # Keep build-machine paths (user name) out of the stub: remap the repo path, drop the .pdb path.
+    $rustcArgs = @('--edition=2021', '-O', '-C', 'strip=symbols', '-C', 'link-arg=/PDBALTPATH:%_PDB%',
+        "--remap-path-prefix=$RepoRoot=arona", '-o', $OutExe)
     if ($rcExe) {
         Push-Location $AssetsDir
         try {
@@ -112,6 +124,7 @@ try {
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $OutExe)) {
         throw "rustc failed to build AronaSetup.exe (exit $LASTEXITCODE)"
     }
+    Assert-NoUserPath $OutExe
 
     # Append payload.zip + [sha256 32 bytes] + [u64 LE length] + "ARONASF2" footer to AronaSetup.exe
     $zipLen = [uint64](Get-Item $ZipPath).Length
