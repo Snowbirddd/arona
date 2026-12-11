@@ -48,7 +48,7 @@ fn download_row(
     let meta_color = match entry.status {
         DownloadStatus::InProgress => accent,
         DownloadStatus::Completed => hex_rgba(theme.text_muted, 0.88),
-        DownloadStatus::Canceled | DownloadStatus::Interrupted => hex_rgba(0xf87171, 0.92),
+        DownloadStatus::Canceled | DownloadStatus::Interrupted => hex_rgba(tok(|t| t.danger), 0.92),
     };
 
     div()
@@ -57,7 +57,7 @@ fn download_row(
         .flex_col()
         .justify_center()
         .gap(px(3.))
-        .h(px(42.))
+        .h(spx(42.))
         .px(px(6.))
         .rounded(px(7.))
         .hover(|s| s.bg(subtle_white(0.06)))
@@ -83,7 +83,7 @@ fn download_row(
                             icon(glyph, 12., hex_rgba(color, 0.88)),
                             subtle_white(0.14),
                         )
-                        .h(px(20.))
+                        .h(spx(20.))
                         .px_1()
                         .tooltip(s.pal.tip(label))
                     };
@@ -120,7 +120,7 @@ fn download_row(
         )
         .child(
             div()
-                .text_size(px(10.))
+                .text_size(spx(10.))
                 .text_color(meta_color)
                 .truncate()
                 .child(SharedString::from(meta_text)),
@@ -210,7 +210,7 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
                     .px(px(5.))
                     .py(px(1.))
                     .rounded(px(5.))
-                    .text_size(px(10.5))
+                    .text_size(spx(10.5))
                     .text_color(pal.accent)
                     .cursor_pointer()
                     .hover(|s| s.bg(subtle_white(0.08)))
@@ -244,7 +244,7 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
                         icon(Icon::Folder, 12., hex_rgba(theme.text_muted, 0.9)),
                         subtle_white(0.12),
                     )
-                    .h(px(22.))
+                    .h(spx(22.))
                     .px_1p5()
                     .tooltip(pal.tip("Open Downloads Folder"))
                     .on_click(on_ctrl(cx, move |c, cx| c.open_downloads_folder(cx))),
@@ -264,11 +264,11 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
             .flex_none()
             .on_hover(hover_flag(cx, |w| &mut w.downloads_flyout_hovered)),
         "sb-downloads-flyout-wrap",
-        SpringConfig::new(300.0, 35.0, 1.0),
+        arona_motion::SpringToken::Reveal,
         win.downloads_flyout_pinned
             || win.downloads_trigger_hovered
             || win.downloads_flyout_hovered,
-        flyout_h + 2.0,
+        flyout_h * ts() + 2.0,
         Some(downloads_card),
         || {},
     );
@@ -287,14 +287,14 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
             .flex_none()
             .items_center()
             .justify_center()
-            .size(px(28.))
+            .size(spx(28.))
             .rounded(px(8.))
             .border_1()
             .border_color(transparent_black())
             .cursor_pointer()
             .tooltip(pal.tip(format!("Space: {sp_name}")))
             .when(!is_cur, |d| d.hover(move |s| s.bg(pal.row_hover)))
-            .text_size(px(13.))
+            .text_size(spx(13.))
             .child(SharedString::from(sp.icon.clone()))
             .drag_over::<DraggedTab>(move |style, _, _, _| {
                 style
@@ -317,7 +317,7 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
             .on_click(on_ctrl(cx, move |c, cx| c.switch_space(sid, cx)))
             .with_spring(
                 SharedString::from(format!("space-dot-spring-{}", sid.0)),
-                SpringAnimation::new(SpringConfig::new(340.0, 37.0, 1.0)).to(is_cur),
+                SpringAnimation::new(crate::theme_util::spring(arona_motion::SpringToken::Dot)).to(is_cur),
                 move |el, phase| {
                     let t = phase.0.clamp(0.0, 1.0);
                     let text_col = phase.interpolate_clamped(
@@ -335,7 +335,7 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
         .flex_none()
         .items_center()
         .gap(px(4.))
-        .h(px(28.))
+        .h(spx(28.))
         .child(
             div()
                 .id("dock-spaces-scroll")
@@ -370,7 +370,7 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
         .flex()
         .items_center()
         .gap(px(8.))
-        .h(px(32.))
+        .h(spx(32.))
         .px(px(if s.compact { 6. } else { 8. }))
         .min_w_0()
         .rounded(px(8.))
@@ -386,10 +386,10 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .size(px(20.))
+                .size(spx(20.))
                 .rounded(px(6.))
                 .bg(pal.accent)
-                .text_size(px(11.))
+                .text_size(spx(11.))
                 .font_weight(FontWeight::BOLD)
                 .text_color(pal.on_accent)
                 .child(SharedString::from(profile_initial)),

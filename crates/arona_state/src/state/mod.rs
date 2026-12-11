@@ -1,0 +1,828 @@
+//! Central `BrowserController` entity and `SharedBrowser` GPUI global state.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use arona_core::boosts::{
+    AutofillCandidate, compile_autofill_apply_script_checked,
+    compile_autofill_candidates_script,
+    compile_fill_generated_password_script,
+    compile_init_script, compile_live_boost_update, compile_reader_mode_toggle_script,
+    compile_zap_mode_script,
+};
+use arona_core::browser_import::{
+    DetectedBrowserProfile, discover_browser_profiles, import_history_from_path,
+    import_bookmarks_from_profile, import_history_from_profile, import_passwords_from_file,
+    import_passwords_from_profile,
+};
+use arona_core::extensions::{
+    DiscoveredBrowserExtension, ExtensionSource, InstalledExtension, ParsedManifest, StoreKind,
+    copy_unpacked_extension_to_managed_dir, discover_chromium_extensions, download_store_crx,
+    extract_crx_or_zip_to_dir, extract_local_archive_to_dir, folder_has_reserved_chromium_entries, parse_extension_manifest,
+    parse_store_extension_target,
+};
+use arona_core::password_vault::{
+    AddressEntry, CardEntry, PasswordEntry, PasswordGenOptions, PasswordVault, generate_password,
+};
+use arona_core::sync::{
+    SyncCollection, SyncConfig, SyncServerPairing, build_sync_pairing_uri,
+    normalize_sync_server_url, parse_sync_pairing_input, run_sync_cycle, sync_register_server,
+    sync_test_server,
+};
+use arona_core::url_util::{EASELS_URL, HISTORY_URL, display_host, extract_host, resolve_input};
+use arona_core::zen_import::{
+    ImportedIconFormat, ZenProfileInfo, discover_zen_profiles, import_zen_profile as run_zen_import,
+};
+use arona_core::{
+    AdblockEngine, AirTrafficRuleId, BoostTint, BrowserAction, BrowserData, CloseTabOutcome,
+    CommandKind, DeleteProfileOutcome, DeleteSpaceOutcome, DownloadEntry, DownloadStatus, EaselCard,
+    EaselCardId,
+    EaselCardKind, EaselId, FolderId, LiveFeedItem, PermissionDecision, ProfileId, SidebarNode,
+    SitePermissionKind, SpaceId, SpaceTheme, Tab, TabId, TopBarItem, Userscript, UserscriptId,
+    fetch_live_feed, store,
+};
+use arona_engine::{ParentWindowHandle, ShortcutKey, WebEngine, WebEvent, WebViewConfig};
+use chrono::{Local, Utc};
+use gpui::{
+    AnyWindowHandle, AppContext, Bounds, ClipboardItem, Context, DisplayId, Entity, Global,
+    Image, ImageFormat, Pixels, Point, TitlebarOptions, WindowBackgroundAppearance,
+    WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions, point, px, size,
+};
+use parking_lot::RwLock;
+use uuid::Uuid;
+
+use crate::command_bar::{CommandBarMode, CommandBarWindow};
+use crate::context_menu::{
+    ContextMenuAction, ContextMenuItem, ContextMenuWindow, MENU_OUTER_PAD, build_autofill_menu,
+    menu_dimensions,
+};
+use crate::DownloadsFilter;
+use crate::theme_util::Icon;
+use crate::peek_window::{PeekMode, PeekWindow};
+
+pub use arona_ui_kit::win_util::{hwnd_from_window, resolve_app_icon_path};
+
+/// Returns `true` for HTTPS URLs and loopback HTTP (`localhost`, `127.0.0.1`, `::1`).
+fn is_secure_or_localhost_url(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        return true;
+    }
+    if lower.starts_with("http://") {
+        return matches!(
+            extract_host(&lower).as_deref(),
+            Some("localhost") | Some("127.0.0.1") | Some("::1") | Some("[::1]")
+        );
+    }
+    false
+}
+
+/// Returns `true` only for HTTPS URLs on supported extension store origins
+/// (`chromewebstore.google.com`, `chrome.google.com/webstore`, `microsoftedge.microsoft.com/addons`).
+fn is_allowed_store_origin_url(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("https://") else {
+        return false;
+    };
+    let (authority, path) = match rest.find(|c| ['/', '?', '#'].contains(&c)) {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    if authority.contains('@') {
+        return false;
+    }
+    let host = authority.strip_suffix(":443").unwrap_or(authority);
+    if host == "chromewebstore.google.com" {
+        true
+    } else if host == "chrome.google.com" {
+        path == "/webstore" || path.starts_with("/webstore/")
+    } else if host == "microsoftedge.microsoft.com" {
+        path == "/addons" || path.starts_with("/addons/")
+    } else {
+        false
+    }
+}
+
+/// Sidebar item being renamed inline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarRename {
+    Folder(SpaceId, FolderId),
+    Tab(TabId),
+    Space(SpaceId),
+}
+
+/// Which right-hand inspector drawer tab is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawerTab {
+    BoostStudio,
+    Adblock,
+    SpaceTheme,
+    Library,
+}
+
+/// One network/popup event recorded for the built-in uBO Request Logger.
+#[derive(Debug, Clone)]
+pub struct NetworkLogEntry {
+    pub url: String,
+    pub host: String,
+    pub kind: String,
+    pub action: arona_engine::AdblockLogAction,
+    pub matched_rule: Option<String>,
+    pub timestamp: String,
+}
+
+/// Active category inside the full-viewport Settings page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsSection {
+    General,
+    Appearance,
+    Profiles,
+    Shortcuts,
+    Passwords,
+    HistoryPrivacy,
+    Adblock,
+    AdblockLogger,
+    ControlPanelYouTube,
+    ControlPanelX,
+    ControlPanelReddit,
+    Sync,
+    Import,
+    Extensions,
+}
+
+impl SettingsSection {
+    pub const ALL: &'static [Self] = &[
+        Self::General,
+        Self::Appearance,
+        Self::Profiles,
+        Self::Shortcuts,
+        Self::Passwords,
+        Self::HistoryPrivacy,
+        Self::Adblock,
+        Self::AdblockLogger,
+        Self::ControlPanelYouTube,
+        Self::ControlPanelX,
+        Self::ControlPanelReddit,
+        Self::Sync,
+        Self::Import,
+        Self::Extensions,
+    ];
+
+    pub const fn icon(self) -> Icon {
+        match self {
+            Self::General => Icon::Settings,
+            Self::Appearance => Icon::Contrast,
+            Self::Profiles => Icon::User,
+            Self::Shortcuts => Icon::Keyboard,
+            Self::Passwords => Icon::Key,
+            Self::HistoryPrivacy => Icon::Shield,
+            Self::Adblock => Icon::Ban,
+            Self::AdblockLogger => Icon::Reader,
+            Self::ControlPanelYouTube => Icon::Play,
+            Self::ControlPanelX => Icon::Close,
+            Self::ControlPanelReddit => Icon::Globe,
+            Self::Sync => Icon::Cloud,
+            Self::Import => Icon::Download,
+            Self::Extensions => Icon::Extensions,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Appearance => "Appearance",
+            Self::Profiles => "Profiles & Spaces",
+            Self::Shortcuts => "Keyboard Shortcuts",
+            Self::Passwords => "Passwords",
+            Self::HistoryPrivacy => "History & Privacy",
+            Self::Adblock => "Ad Blocker",
+            Self::AdblockLogger => "Request Log",
+            Self::ControlPanelYouTube => "YouTube Tweaks",
+            Self::ControlPanelX => "X (Twitter) Tweaks",
+            Self::ControlPanelReddit => "Reddit Tweaks",
+            Self::Sync => "Sync",
+            Self::Import => "Import Browser Data",
+            Self::Extensions => "Extensions",
+        }
+    }
+}
+
+/// Global handle allowing popup windows (Command Bar, Peek, Mini Window) to drive the main browser.
+#[derive(Clone)]
+pub struct SharedBrowser(pub Entity<BrowserController>);
+
+impl Global for SharedBrowser {}
+
+/// Tracks live Peek / Mini Window / Extension Popup sessions backed by temporary WebView2/CEF views.
+pub struct PeekSession {
+    /// `None` for in-window Peek overlays; `Some` for detached Mini Windows / Extension Popups.
+    pub window_handle: Option<AnyWindowHandle>,
+    pub tab_id: TabId,
+    pub url: String,
+    pub title: String,
+    pub is_loading: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+}
+
+/// Active in-window Peek popview rendered inside `BrowserWindow` over a frosted backdrop.
+pub struct InlinePeekState {
+    pub tab_id: TabId,
+    pub backdrop: Option<Arc<Image>>,
+    /// Logical `[left, top, width, height]` of the captured page area relative to the window.
+    pub backdrop_page_rect: Option<[f32; 4]>,
+    pub seq: u64,
+}
+
+/// Credential captured on form submit awaiting user confirmation to save or update.
+#[derive(Debug, Clone)]
+pub struct PendingPasswordSave {
+    pub tab_id: TabId,
+    pub url: String,
+    pub host: String,
+    pub username: String,
+    pub password: String,
+    pub is_update: bool,
+}
+
+/// Owns all browser workspace state, WebEngine handle, adblock shield, and popup coordination.
+pub struct BrowserController {
+    pub data: BrowserData,
+    pub store_path: PathBuf,
+    pub engine: Rc<dyn WebEngine>,
+    pub adblock: Arc<RwLock<Arc<AdblockEngine>>>,
+    pub environment_ready: bool,
+    pub environment_error: Option<String>,
+    pub recent_blocked: VecDeque<(String, String)>,
+    pub active_drawer: Option<DrawerTab>,
+    pub settings_page_open: bool,
+    pub settings_section: SettingsSection,
+    pub downloads_page_open: bool,
+    pub downloads_filter: DownloadsFilter,
+    pub password_vault: PasswordVault,
+    pub password_vault_path: PathBuf,
+    pub revealed_password_ids: HashSet<Uuid>,
+    pub browser_profiles: Vec<DetectedBrowserProfile>,
+    pub last_import_summary: Option<String>,
+    pub confirm_clear_passwords: bool,
+    pub confirm_clear_history: bool,
+    pub pending_password_save: Option<PendingPasswordSave>,
+    pub find_bar_open: bool,
+    pub find_query: String,
+    pub find_focus_pending: bool,
+    pub new_tab_focus_pending: bool,
+    /// Sidebar item currently being renamed inline (folder or tab).
+    pub sidebar_rename: Option<SidebarRename>,
+    pub rename_focus_pending: bool,
+    /// Last fullscreen state applied to the window, and a pending change for the active window.
+    pub fullscreen: bool,
+    pub fullscreen_request: Option<bool>,
+    pub zap_mode_active: bool,
+    pub toast: Option<(String, Instant)>,
+    toast_seq: u64,
+    pub main_window_handle: Option<AnyWindowHandle>,
+    pub main_hwnd: Option<ParentWindowHandle>,
+    pub window_hosts: HashMap<WindowId, (Option<ParentWindowHandle>, AnyWindowHandle)>,
+    pub main_window_bounds: Option<Bounds<Pixels>>,
+    pub main_display_id: Option<DisplayId>,
+    pub main_display_bounds: Option<Bounds<Pixels>>,
+    pub command_bar_window: Option<AnyWindowHandle>,
+    command_bar_seq: u64,
+    pub context_menu_window: Option<AnyWindowHandle>,
+    context_menu_seq: u64,
+    pub pending_page_context_menu_id: Option<u64>,
+    pub extension_cluster_window: Option<AnyWindowHandle>,
+    extension_cluster_seq: u64,
+    pub tab_switcher_window: Option<WindowHandle<crate::tab_switcher::TabSwitcherWindow>>,
+    tab_switcher_opening: bool,
+    tab_switcher_pending_delta: isize,
+    pub zoom_badge_visible: bool,
+    pub zoom_badge_hovered: bool,
+    zoom_badge_seq: u64,
+    pub site_info_window: Option<WindowHandle<crate::site_info_popover::SiteInfoWindow>>,
+    pub mru_tabs: Vec<TabId>,
+    pub tab_blocked_counts: HashMap<TabId, usize>,
+    pub tab_network_logs: HashMap<TabId, VecDeque<NetworkLogEntry>>,
+    pub last_adblock_notify: Option<Instant>,
+    tab_init_script_hashes: HashMap<TabId, u64>,
+    pub logger_tab_id: Option<TabId>,
+    /// One-shot token armed by `start_element_picker`; a picked rule is accepted only with it.
+    pub picker_armed: Option<(TabId, String)>,
+    /// Tab showing the full-window first-time setup page, while it is open.
+    pub setup_tab: Option<TabId>,
+    /// `arona://sync?...` pairing waiting for the user's confirmation in Settings > Sync.
+    pub pending_sync_pairing: Option<String>,
+    /// One token per Element Zapper session; zapped selectors are accepted only with it.
+    pub zap_armed: Option<(TabId, String)>,
+    pub peek_sessions: HashMap<TabId, PeekSession>,
+    /// Active in-window link Peek popview (never spawns a secondary OS window).
+    pub inline_peek: Option<InlinePeekState>,
+    pub(super) inline_peek_seq: u64,
+    /// Tab floated in the detached Picture-in-Picture window (see `pip_window.rs`).
+    pub pip: Option<crate::pip_window::PipSession>,
+    pub pip_last_bounds: Option<Bounds<Pixels>>,
+    pub favicons: HashMap<String, Arc<Image>>,
+    favicon_cache_dir: PathBuf,
+    pub extensions_dir: PathBuf,
+    pub extension_icons: HashMap<String, Arc<Image>>,
+    pub assets_prewarmed: bool,
+    pub discovered_browser_extensions: Vec<DiscoveredBrowserExtension>,
+    pub pending_extension_installs:
+        HashMap<(String, String), (ProfileId, ParsedManifest, ExtensionSource, Option<String>, bool)>,
+    pub extension_status_msg: Option<String>,
+    pub extension_install_busy: bool,
+    pub zen_profiles: Vec<ZenProfileInfo>,
+    pub last_zen_import_summary: Option<String>,
+    pub sync_config: SyncConfig,
+    pub sync_config_path: PathBuf,
+    pub sync_status_msg: Option<String>,
+    pub sync_busy: bool,
+    save_seq: u64,
+    pub dirty: bool,
+    /// Shortcut id waiting for a new key chord in Settings > Keyboard Shortcuts.
+    pub recording_shortcut: Option<&'static str>,
+}
+
+fn load_image_from_path(path: &Path) -> Option<Arc<Image>> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    let bytes = std::fs::read(path).ok()?;
+    let fmt = match ext.as_deref() {
+        Some("png") if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" => {
+            Some(ImageFormat::Png)
+        }
+        Some("svg")
+            if std::str::from_utf8(&bytes)
+                .map(|s| s.to_ascii_lowercase())
+                .is_ok_and(|s| crate::theme_util::looks_like_svg(&s)) =>
+        {
+            Some(ImageFormat::Svg)
+        }
+        Some("jpg" | "jpeg") if bytes.len() >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 => {
+            Some(ImageFormat::Jpeg)
+        }
+        Some("webp")
+            if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" =>
+        {
+            Some(ImageFormat::Webp)
+        }
+        _ => None,
+    }?;
+    Some(Arc::new(Image::from_bytes(fmt, bytes)))
+}
+
+fn resolve_safe_rel_path(base: &Path, rel: &str) -> Option<PathBuf> {
+    let mut out = base.to_path_buf();
+    for seg in rel.split(['/', '\\']) {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." || seg.contains(':') {
+            return None;
+        }
+        out.push(seg);
+    }
+    Some(out)
+}
+
+fn preload_favicons(cache_dir: &Path) -> HashMap<String, Arc<Image>> {
+    let mut map = HashMap::new();
+    let Ok(entries) = std::fs::read_dir(cache_dir) else {
+        return map;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(host) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if let Some(img) = load_image_from_path(&path) {
+            map.insert(host.to_ascii_lowercase(), img);
+        }
+    }
+    map
+}
+
+fn preload_extension_icons(extensions: &[InstalledExtension]) -> HashMap<String, Arc<Image>> {
+    let mut map = HashMap::new();
+    for ext in extensions {
+        if ext.folder_path.is_empty() {
+            continue;
+        }
+        if let Some(rel) = ext.icon_rel_path.as_deref()
+            && let Some(icon_path) = resolve_safe_rel_path(Path::new(&ext.folder_path), rel)
+            && let Some(img) = load_image_from_path(&icon_path)
+        {
+            map.insert(ext.runtime_id.clone(), img);
+        }
+    }
+    map
+}
+
+fn normalize_ext_folder_key(path: &Path) -> String {
+    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let raw = canon.to_string_lossy().into_owned();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    stripped
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+fn is_strict_subpath(path: &Path, root: &Path) -> bool {
+    let Ok(path_canon) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    let Ok(root_canon) = std::fs::canonicalize(root) else {
+        return false;
+    };
+    path_canon.starts_with(&root_canon) && path_canon != root_canon
+}
+
+mod autofill;
+mod events;
+mod extensions;
+mod sync;
+mod tabs;
+
+impl BrowserController {
+    pub fn new(
+        data: BrowserData,
+        store_path: PathBuf,
+        engine: Rc<dyn WebEngine>,
+        adblock: Arc<RwLock<Arc<AdblockEngine>>>,
+    ) -> Self {
+        engine.update_site_permissions(data.site_permissions.clone());
+        engine.set_spellcheck(data.spellcheck_enabled, data.spellcheck_languages.clone());
+        arona_core::shortcuts::set_overrides(&data.shortcut_overrides);
+        let favicon_cache_dir = store::favicon_cache_dir_for_state(&store_path);
+        let favicons = HashMap::new();
+        let extensions_dir = store::extensions_dir_for_state(&store_path);
+        let extension_icons = HashMap::new();
+        let password_vault_path = store::password_vault_path_for_state(&store_path);
+        let password_vault = PasswordVault::default();
+        let sync_config_path = SyncConfig::vault_path_for_state(&store_path);
+        let sync_config = SyncConfig::default();
+        let initial_settings_open = data
+            .active_tab()
+            .is_some_and(|t| arona_core::url_util::is_settings_url(&t.url));
+        let initial_downloads_open = data
+            .active_tab()
+            .is_some_and(|t| arona_core::url_util::is_downloads_url(&t.url));
+        let mru_tabs = data.active_tab_id().into_iter().collect();
+        Self {
+            data,
+            store_path,
+            engine,
+            adblock,
+            environment_ready: false,
+            environment_error: None,
+            recent_blocked: VecDeque::with_capacity(64),
+            active_drawer: None,
+            settings_page_open: initial_settings_open,
+            settings_section: SettingsSection::General,
+            downloads_page_open: initial_downloads_open,
+            downloads_filter: DownloadsFilter::All,
+            password_vault,
+            password_vault_path,
+            revealed_password_ids: HashSet::new(),
+            browser_profiles: Vec::new(),
+            last_import_summary: None,
+            confirm_clear_passwords: false,
+            confirm_clear_history: false,
+            pending_password_save: None,
+            find_bar_open: false,
+            find_query: String::new(),
+            find_focus_pending: false,
+            sidebar_rename: None,
+            rename_focus_pending: false,
+            fullscreen: false,
+            fullscreen_request: None,
+            new_tab_focus_pending: false,
+            zap_mode_active: false,
+            toast: None,
+            toast_seq: 0,
+            main_window_handle: None,
+            main_hwnd: None,
+            window_hosts: HashMap::new(),
+            main_window_bounds: None,
+            main_display_id: None,
+            main_display_bounds: None,
+            command_bar_window: None,
+            command_bar_seq: 0,
+            context_menu_window: None,
+            context_menu_seq: 0,
+            pending_page_context_menu_id: None,
+            extension_cluster_window: None,
+            extension_cluster_seq: 0,
+            tab_switcher_window: None,
+            tab_switcher_opening: false,
+            tab_switcher_pending_delta: 0,
+            zoom_badge_visible: false,
+            zoom_badge_hovered: false,
+            zoom_badge_seq: 0,
+            site_info_window: None,
+            mru_tabs,
+            tab_blocked_counts: HashMap::new(),
+            tab_network_logs: HashMap::new(),
+            last_adblock_notify: None,
+            tab_init_script_hashes: HashMap::new(),
+            logger_tab_id: None,
+            picker_armed: None,
+            setup_tab: None,
+            pending_sync_pairing: None,
+            zap_armed: None,
+            peek_sessions: HashMap::new(),
+            inline_peek: None,
+            inline_peek_seq: 0,
+            pip: None,
+            pip_last_bounds: None,
+            favicons,
+            favicon_cache_dir,
+            extensions_dir,
+            extension_icons,
+            assets_prewarmed: false,
+            discovered_browser_extensions: Vec::new(),
+            pending_extension_installs: HashMap::new(),
+            extension_status_msg: None,
+            extension_install_busy: false,
+            zen_profiles: Vec::new(),
+            last_zen_import_summary: None,
+            sync_config,
+            sync_config_path,
+            sync_status_msg: None,
+            sync_busy: false,
+            save_seq: 0,
+            dirty: false,
+            recording_shortcut: None,
+        }
+    }
+
+    pub fn start_background_asset_prewarm(&mut self, cx: &mut Context<Self>) {
+        if self.assets_prewarmed {
+            return;
+        }
+        self.assets_prewarmed = true;
+        let cache_dir = self.favicon_cache_dir.clone();
+        let vault_path = self.password_vault_path.clone();
+        let sync_path = self.sync_config_path.clone();
+        let exts = self.data.extensions.clone();
+        let (tx, rx) = flume::bounded(1);
+        std::thread::spawn(move || {
+            let vault = PasswordVault::load_or_default(&vault_path);
+            let sync_cfg = SyncConfig::load_or_default(&sync_path);
+            let favs = preload_favicons(&cache_dir);
+            let ext_icons = preload_extension_icons(&exts);
+            let _ = tx.send((vault, sync_cfg, favs, ext_icons));
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok((vault, sync_cfg, favs, ext_icons)) = rx.recv_async().await {
+                let _ = this.update(cx, |ctrl, cx| {
+                    for entry in vault.entries {
+                        if !ctrl.password_vault.entries.iter().any(|e| e.id == entry.id) {
+                            ctrl.password_vault.entries.push(entry);
+                        }
+                    }
+                    for addr in vault.addresses {
+                        if !ctrl.password_vault.addresses.iter().any(|a| a.id == addr.id) {
+                            ctrl.password_vault.addresses.push(addr);
+                        }
+                    }
+                    for card in vault.cards {
+                        if !ctrl.password_vault.cards.iter().any(|c| c.id == card.id) {
+                            ctrl.password_vault.cards.push(card);
+                        }
+                    }
+                    if ctrl.sync_config.server_url.is_empty() && !ctrl.sync_config.is_configured() {
+                        ctrl.sync_config = sync_cfg;
+                    }
+                    for (k, v) in favs {
+                        ctrl.favicons.entry(k).or_insert(v);
+                    }
+                    for (k, v) in ext_icons {
+                        ctrl.extension_icons.entry(k).or_insert(v);
+                    }
+                    if ctrl.sync_config.enabled && ctrl.sync_config.is_configured() {
+                        ctrl.sync_now(cx);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn show_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        let seq = self.toast_seq;
+        let mut msg: String = msg.into();
+        if self.data.retard_mode {
+            const GAGS: &[&str] = &[
+                " (big brain move)",
+                " - wow, so smart",
+                " (Arona is proud of you)",
+                " ...probably",
+                " (no take-backs)",
+            ];
+            msg.push_str(GAGS[(seq % GAGS.len() as u64) as usize]);
+        }
+        self.toast = Some((msg, Instant::now()));
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let _ = this.update(cx, |ctrl, cx| {
+                if ctrl.toast_seq == seq {
+                    ctrl.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn save_if_dirty(&mut self) {
+        if self.dirty {
+            self.dirty = false;
+            let path = self.store_path.clone();
+            let snapshot = self.data.without_unpinned_tabs();
+            std::thread::spawn(move || {
+                if let Err(err) = store::save(&path, &snapshot) {
+                    tracing::warn!("failed to save workspace state: {err}");
+                }
+            });
+        }
+    }
+
+    pub fn force_save(&mut self) {
+        self.dirty = false;
+        let snapshot = self.data.without_unpinned_tabs();
+        if let Err(err) = store::save(&self.store_path, &snapshot) {
+            tracing::warn!("failed to save workspace state: {err}");
+        }
+    }
+
+    pub fn save_now(&mut self) {
+        self.dirty = false;
+        let snapshot = self.data.without_unpinned_tabs();
+        if let Err(err) = store::save(&self.store_path, &snapshot) {
+            tracing::warn!("failed to save workspace state: {err}");
+        }
+    }
+
+    pub fn mark_dirty(&mut self, cx: &mut Context<Self>) {
+        self.dirty = true;
+        self.save_seq = self.save_seq.wrapping_add(1);
+        let seq = self.save_seq;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(350))
+                .await;
+            let _ = this.update(cx, |ctrl, _| {
+                if ctrl.save_seq == seq {
+                    ctrl.save_if_dirty();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_active_space_theme(&mut self, theme: SpaceTheme, cx: &mut Context<Self>) {
+        if let Some(sp) = self.data.active_space_mut() {
+            sp.theme.replace_keeping_pins(theme.clone());
+        }
+        if theme.name == arona_core::model::CUSTOM_THEME_NAME {
+            self.data.custom_theme = Some(theme.clone());
+        }
+        self.save_now();
+        let label = self.data.theme_label(&theme.name);
+        self.show_toast(format!("Space color saved: {label}"), cx);
+    }
+
+    /// Updates a single color slot on the active Space's theme without brightness clamping.
+    pub fn set_active_space_color(
+        &mut self,
+        target: crate::color_picker::ColorTarget,
+        rgb: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let clean_rgb = rgb & 0x00ff_ffff;
+        if let Some(sp) = self.data.active_space_mut() {
+            match target {
+                crate::color_picker::ColorTarget::Sidebar => sp.theme.sidebar_bg = clean_rgb,
+                crate::color_picker::ColorTarget::Frame => sp.theme.frame_bg = clean_rgb,
+                crate::color_picker::ColorTarget::Surface => sp.theme.surface_bg = clean_rgb,
+                crate::color_picker::ColorTarget::Accent => sp.theme.accent = clean_rgb,
+            }
+            // Hand-picked colors become the custom theme; ready-made ones stay as they were.
+            sp.theme.name = arona_core::model::CUSTOM_THEME_NAME.to_owned();
+            // The Space's pins stay with the Space, not with the reusable custom theme.
+            self.data.custom_theme = Some(SpaceTheme { overrides: Default::default(), ..sp.theme.clone() });
+        }
+        self.mark_dirty(cx);
+        cx.notify();
+    }
+
+    pub fn favicon_for_url(&self, url: &str) -> Option<Arc<Image>> {
+        let host = store::normalize_favicon_host(url)?;
+        self.favicons.get(&host).cloned()
+    }
+
+    pub fn current_host(&self) -> Option<String> {
+        self.data.active_tab().and_then(|t| extract_host(&t.url))
+    }
+
+    /// Fingerprint of all inputs read by `build_init_script_for_url(&url)`, so repeated
+    /// same-host SPA `UrlChanged` events avoid rebuilding or re-sending an unchanged script.
+    pub(super) fn init_script_source_key(&self, url: &str) -> u64 {
+        use std::fmt::Write as _;
+        use std::hash::{Hash, Hasher};
+
+        struct HashWriter<'a>(&'a mut std::collections::hash_map::DefaultHasher);
+        impl std::fmt::Write for HashWriter<'_> {
+            fn write_str(&mut self, s: &str) -> std::fmt::Result {
+                self.0.write(s.as_bytes());
+                Ok(())
+            }
+        }
+
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut hw = HashWriter(&mut h);
+        let host = extract_host(url).unwrap_or_default();
+        host.hash(hw.0);
+        if let Some(b) = self.data.boost_for_host(&host) {
+            true.hash(hw.0);
+            let _ = write!(hw, "{b:?}");
+        } else {
+            false.hash(hw.0);
+        }
+        let scripts = self.data.userscripts_for_host(&host);
+        scripts.len().hash(hw.0);
+        for s in scripts {
+            let _ = write!(hw, "{s:?}");
+        }
+        if arona_core::site_controls::is_youtube_host(&host) {
+            let yt_ad = self.data.active_profile().adblock_enabled
+                && !arona_core::adblock::host_in_allowlist(&host, &self.data.adblock_allowlist)
+                && self.data.adblock_extra.youtube_ad_blocking;
+            yt_ad.hash(hw.0);
+            let _ = write!(hw, "{:?}", self.data.youtube_control_panel);
+        }
+        if arona_core::site_controls::is_x_host(&host) {
+            let _ = write!(hw, "{:?}", self.data.x_control_panel);
+        }
+        if arona_core::site_controls::is_reddit_host(&host) {
+            let _ = write!(hw, "{:?}", self.data.reddit_control_panel);
+        }
+        h.finish()
+    }
+
+    pub fn build_init_script_for_url(&self, url: &str) -> String {
+        let host = extract_host(url).unwrap_or_default();
+        let boost = self.data.boost_for_host(&host);
+        // Adblock cosmetic CSS (#__arona_cosmetic_css), scriptlets, and procedural cosmetics
+        // are injected once per document by the engine; passing "" avoids injecting and
+        // re-parsing duplicate cosmetic CSS here on load start, load end, and UrlChanged.
+        let scripts = self.data.userscripts_for_host(&host);
+        let mut js = compile_init_script(&host, boost, "", &scripts);
+        if let Some(panel_js) = self.data.compile_site_controls_for_host(&host) {
+            js.push('\n');
+            js.push_str(&panel_js);
+        }
+        js
+    }
+}
+
+fn has_folder_in_nodes(nodes: &[SidebarNode], target_id: FolderId) -> bool {
+    for node in nodes {
+        if let SidebarNode::Folder { id, children, .. } = node
+            && (*id == target_id || has_folder_in_nodes(children, target_id))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn find_folder_children_mut(
+    nodes: &mut [SidebarNode],
+    target_id: FolderId,
+) -> Option<&mut Vec<SidebarNode>> {
+    for node in nodes {
+        if let SidebarNode::Folder { id, children, .. } = node {
+            if *id == target_id {
+                return Some(children);
+            }
+            if let Some(found) = find_folder_children_mut(children, target_id) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+pub(super) use crate::theme_util::clamp_bounds_to_display;

@@ -1,13 +1,13 @@
 //! Content viewport: frameless top window bar, Find-in-Page bar, Split View headers/dividers,
 //! empty state, and physical-pixel WebView2 bounds synchronization.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use arona_core::appearance::active_theme;
 use arona_core::url_util::{
     display_host, is_easels_url, is_history_url, is_internal_page_url, is_new_tab_url,
 };
-use arona_core::{BrowserAction, SpaceTheme, TopBarItem};
+use arona_core::{BrowserAction, TopBarItem};
 use arona_motion::ColorRgba;
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, Image, InteractiveElement, MouseButton,
@@ -18,13 +18,12 @@ use gpui::{
 use crate::browser_window::BrowserWindow;
 use crate::command_bar::CommandBarMode;
 use crate::context_menu::{build_extensions_menu, build_top_bar_item_menu};
-use crate::downloads_page::render_downloads_page;
-use crate::settings_page::render_settings_page;
+use crate::ActivePage;
 use crate::sidebar::DraggedTab;
 use crate::state::{SettingsSection, hwnd_from_window};
 use crate::theme_util::{
-    Icon, ORBIT_GLASS_ACTIVE, ORBIT_STROKE, ctrl_svg, hex_rgba, icon_btn, orbit_edge_highlight, subtle_white, svg_icon_btn, text_tooltip,
-    to_gpui_rgba,
+    Icon, glass_active, glass_stroke, ctrl_svg, hex_rgba, icon_btn, ink, orbit_edge_highlight, spx, subtle_white,
+    svg_icon_btn, text_tooltip, to_gpui_rgba, tok, ts,
 };
 
 fn attach_top_bar_ctx<E: InteractiveElement>(
@@ -48,12 +47,18 @@ pub const TOP_CHROME_HEIGHT: f32 = 34.0;
 pub const SAVE_BAR_HEIGHT: f32 = 40.0;
 pub const SPLIT_PANE_HEADER_HEIGHT: f32 = 30.0;
 pub const SPLIT_DIVIDER_WIDTH: f32 = 4.0;
-const BEZEL_PAD: f32 = 6.0;
-/// Mirrors `BrowserData::hide_frame`; set by the window before layout.
-pub static HIDE_FRAME: AtomicBool = AtomicBool::new(false);
 
+/// Frame padding around the page (0 with `hide_frame`).
 pub fn bezel_pad() -> f32 {
-    if HIDE_FRAME.load(Ordering::Relaxed) { 0.0 } else { BEZEL_PAD }
+    tok(|t| t.frame_pad)
+}
+
+/// Bars that hold text, grown with the text scale.
+pub fn top_chrome_h() -> f32 {
+    tok(|t| t.top_bar_h) * ts()
+}
+fn save_bar_h() -> f32 {
+    SAVE_BAR_HEIGHT * ts()
 }
 
 pub fn left_bezel_pad(sidebar_w: f32) -> f32 {
@@ -86,22 +91,7 @@ fn split_divider_down(
     }
 }
 
-/// Screen and logical bounds of the browser client area and website viewport.
-#[derive(Debug, Clone, Copy)]
-pub struct PageArea {
-    /// Whole browser client area on screen `[x, y, width, height]` in physical pixels.
-    pub window_screen_px: [i32; 4],
-    /// Whole browser client area in logical GPUI pixels.
-    pub window_bounds: gpui::Bounds<gpui::Pixels>,
-    /// Website viewport on screen `[x, y, width, height]` in physical pixels.
-    pub page_screen_px: [i32; 4],
-    /// Website viewport relative to the browser client origin `[left, top, width, height]` in logical pixels.
-    pub page_rel_logical: [f32; 4],
-}
-
-/// Where the focused browser client area and website view are on screen. Updated on layout sync
-/// and window activation; the Command Bar centres on the whole window while blurring only the page.
-pub static PAGE_AREA: parking_lot::Mutex<Option<PageArea>> = parking_lot::Mutex::new(None);
+pub use arona_ui_kit::{PAGE_AREA, PageArea};
 
 #[cfg(windows)]
 fn record_page_area(
@@ -124,17 +114,22 @@ fn record_page_area(
     };
     let vp = window.viewport_size();
     let scale = window.scale_factor().max(0.1);
-    let sb = if sidebar_w <= 2.0 { 0.0 } else { sidebar_w };
-    let dr = if drawer_w <= 2.0 { 0.0 } else { drawer_w };
     let save_h = if win.controller.read(cx).active_pending_password_save().is_some() {
-        SAVE_BAR_HEIGHT
+        save_bar_h()
     } else {
         0.0
     };
-    let left = sb + left_bezel_pad(sb);
-    let top = top_bar_h.max(bezel_pad()) + find_h + save_h;
-    let right = (f32::from(vp.width) - dr - bezel_pad()).max(left);
-    let bottom = (f32::from(vp.height) - bezel_pad()).max(top);
+    let (page, _) = compute_layout(&LayoutInput {
+        viewport: (f32::from(vp.width), f32::from(vp.height)),
+        sidebar_w,
+        drawer_w,
+        find_h,
+        top_bar_h,
+        save_bar_h: save_h,
+        frame_pad: bezel_pad(),
+        panes: 1,
+        ..Default::default()
+    });
     let mut origin = POINT { x: 0, y: 0 };
     // SAFETY: plain Win32 call on this window's own handle.
     if !unsafe { ClientToScreen(HWND(raw as *mut std::ffi::c_void), &mut origin) }.as_bool() {
@@ -153,10 +148,10 @@ fn record_page_area(
             px(win_h_px as f32 / scale),
         ),
     };
-    let page_left_px = (left * scale).round() as i32;
-    let page_top_px = (top * scale).round() as i32;
-    let page_w_px = ((right - left) * scale).round() as i32;
-    let page_h_px = ((bottom - top) * scale).round() as i32;
+    let page_left_px = (page[0] * scale).round() as i32;
+    let page_top_px = (page[1] * scale).round() as i32;
+    let page_w_px = (page[2] * scale).round() as i32;
+    let page_h_px = (page[3] * scale).round() as i32;
     let page_screen_px = [
         origin.x + page_left_px,
         origin.y + page_top_px,
@@ -283,73 +278,126 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
 
     let vp = window.viewport_size();
     let scale = window.scale_factor();
-    let vp_w = f32::from(vp.width);
-    let vp_h = f32::from(vp.height);
-
-    let is_split = visible_ids.len() >= 2;
-    let effective_sb = if sidebar_w <= 2.0 { 0.0 } else { sidebar_w };
-    let left_pad = left_bezel_pad(effective_sb);
-    let effective_dr = if drawer_w <= 2.0 { 0.0 } else { drawer_w };
     let save_h = if ctrl.active_pending_password_save().is_some() {
-        SAVE_BAR_HEIGHT
+        save_bar_h()
     } else {
         0.0
     };
-    let top_pad = top_bar_h.max(bezel_pad());
-    let top_y =
-        top_pad + find_h + save_h + if is_split { SPLIT_PANE_HEADER_HEIGHT } else { 0.0 };
-    let drag_split_reserve: f32 = win.drag_split_spring.target().clamp(0.0, 140.0);
-    let left_x = effective_sb + left_pad;
-    let right_x = (vp_w - effective_dr - drag_split_reserve.max(bezel_pad())).max(left_x);
-    let avail_w = (right_x - left_x).max(0.0);
-    let avail_h = (vp_h - bezel_pad() - top_y).max(0.0);
+    let ratios = data
+        .active_space()
+        .and_then(|s| s.split.as_ref())
+        .map_or(&[][..], |sp| sp.ratios.as_slice());
+    let (page, panes) = compute_layout(&LayoutInput {
+        viewport: (f32::from(vp.width), f32::from(vp.height)),
+        sidebar_w,
+        drawer_w,
+        find_h,
+        top_bar_h,
+        save_bar_h: save_h,
+        frame_pad: bezel_pad(),
+        right_reserve: win.drag_split_spring.target().clamp(0.0, 140.0),
+        split_h: SPLIT_PANE_HEADER_HEIGHT * ts(),
+        panes: visible_ids.len(),
+        ratios,
+    });
 
-    if avail_w < 8.0 || avail_h < 8.0 {
+    if page[2] < MIN_PAGE || page[3] < MIN_PAGE {
         for tab_id in visible_ids {
             set_bounds(tab_id, arona_engine::WebRect::default(), false);
         }
         return;
     }
 
-    if !is_split {
-        let tid = visible_ids[0];
-        let rect = arona_engine::WebRect {
-            x: (left_x * scale).round() as i32,
-            y: (top_y * scale).round() as i32,
-            width: (avail_w * scale).round().max(1.0) as i32,
-            height: (avail_h * scale).round().max(1.0) as i32,
-        };
-        set_bounds(tid, rect, true);
-        return;
-    }
-
-    let ratios = data
-        .active_space()
-        .and_then(|s| s.split.as_ref())
-        .map(|sp| sp.ratios.clone())
-        .unwrap_or_else(|| vec![1.0 / visible_ids.len() as f32; visible_ids.len()]);
-
-    let total_dividers = SPLIT_DIVIDER_WIDTH * (visible_ids.len().saturating_sub(1)) as f32;
-    let usable_w = (avail_w - total_dividers).max(0.0);
-    let mut cur_x = left_x;
-
-    for (idx, &tid) in visible_ids.iter().enumerate() {
-        let ratio = ratios.get(idx).copied().unwrap_or(1.0 / visible_ids.len() as f32);
-        let pane_w = usable_w * ratio;
-        if is_internal(tid) {
-            if ctrl.engine.has_view(tid) {
-                set_bounds(tid, arona_engine::WebRect::default(), false);
-            }
-        } else {
-            let rect = arona_engine::WebRect {
-                x: (cur_x * scale).round() as i32,
-                y: (top_y * scale).round() as i32,
-                width: (pane_w * scale).round().max(1.0) as i32,
-                height: (avail_h * scale).round().max(1.0) as i32,
-            };
-            set_bounds(tid, rect, true);
+    for (&tid, r) in visible_ids.iter().zip(panes) {
+        if !is_internal(tid) {
+            set_bounds(tid, webview_rect(r, scale), true);
+        } else if ctrl.engine.has_view(tid) {
+            set_bounds(tid, arona_engine::WebRect::default(), false);
         }
-        cur_x += pane_w + SPLIT_DIVIDER_WIDTH;
+    }
+}
+
+/// Smallest page area (logical px, each axis) that is shown; smaller hides the web views.
+pub const MIN_PAGE: f32 = 8.0;
+
+/// `[x, y, width, height]` in logical pixels relative to the window client area.
+pub type Rect = [f32; 4];
+
+/// Everything that decides where the web page goes, in logical pixels.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LayoutInput<'a> {
+    pub viewport: (f32, f32),
+    /// Panel sizes; `<= 2` counts as closed.
+    pub sidebar_w: f32,
+    pub drawer_w: f32,
+    pub find_h: f32,
+    pub top_bar_h: f32,
+    pub save_bar_h: f32,
+    /// Frame padding around the page (`bezel_pad()`).
+    pub frame_pad: f32,
+    /// Extra right-edge room while a tab is dragged toward Split; the frame pad is the minimum.
+    pub right_reserve: f32,
+    /// Split header height, used with `2+` panes.
+    pub split_h: f32,
+    /// Visible panes; `2+` adds Split headers and dividers. Missing ratios share equally.
+    pub panes: usize,
+    pub ratios: &'a [f32],
+}
+
+/// Narrowest page (logical px) an open sidebar leaves beside the drawer (the Split drag reserve
+/// can still take more). At the 800px minimum window the drawer never has to give way.
+pub const MIN_PAGE_W: f32 = 192.0;
+
+/// The open sidebar width (`<= 2`: closed, returned as is) narrowed, down to the hard minimum
+/// `SIDEBAR_MIN.0`, so a `vp_w` window keeps [`MIN_PAGE_W`] of page beside a `drawer_w` drawer.
+pub fn fit_sidebar(vp_w: f32, frame_pad: f32, sidebar_w: f32, drawer_w: f32) -> f32 {
+    let dr = if drawer_w <= 2.0 { 0.0 } else { drawer_w };
+    let room = (vp_w - frame_pad - dr - MIN_PAGE_W).max(arona_core::appearance::SIDEBAR_MIN.0);
+    if sidebar_w <= 2.0 { sidebar_w } else { sidebar_w.min(room) }
+}
+
+/// Page width for the panels as drawn this frame (Split headers, divider drags).
+pub fn live_page_w(win: &BrowserWindow, vp_w: f32) -> f32 {
+    let (sidebar_w, drawer_w) = (win.sidebar_width_spring.value(), win.drawer_width_spring.value());
+    let i = LayoutInput { viewport: (vp_w, 0.0), sidebar_w, drawer_w, frame_pad: bezel_pad(), panes: 1, ..Default::default() };
+    compute_layout(&i).0[2]
+}
+
+/// Page area (below any Split headers) and one rect per pane. The page may be smaller than
+/// [`MIN_PAGE`]; callers hide the views then.
+pub fn compute_layout(i: &LayoutInput) -> (Rect, Vec<Rect>) {
+    let (vp_w, vp_h) = i.viewport;
+    let sb = if i.sidebar_w <= 2.0 { 0.0 } else { i.sidebar_w };
+    let dr = if i.drawer_w <= 2.0 { 0.0 } else { i.drawer_w };
+    let n = i.panes.max(1);
+    let split_h = if n >= 2 { i.split_h } else { 0.0 };
+    let left = sb + if sb <= 2.0 { i.frame_pad } else { 0.0 };
+    let top = i.top_bar_h.max(i.frame_pad) + i.find_h + i.save_bar_h + split_h;
+    let right = (vp_w - dr - i.right_reserve.max(i.frame_pad)).max(left);
+    let page = [left, top, (right - left).max(0.0), (vp_h - i.frame_pad - top).max(0.0)];
+    if n == 1 {
+        return (page, vec![page]);
+    }
+    let usable_w = (page[2] - SPLIT_DIVIDER_WIDTH * (n - 1) as f32).max(0.0);
+    let mut x = left;
+    let panes = (0..n)
+        .map(|idx| {
+            let w = usable_w * i.ratios.get(idx).copied().unwrap_or(1.0 / n as f32);
+            let r = [x, top, w, page[3]];
+            x += w + SPLIT_DIVIDER_WIDTH;
+            r
+        })
+        .collect();
+    (page, panes)
+}
+
+/// Physical-pixel web view bounds for a logical rect (at least 1px each way).
+fn webview_rect(r: Rect, scale: f32) -> arona_engine::WebRect {
+    arona_engine::WebRect {
+        x: (r[0] * scale).round() as i32,
+        y: (r[1] * scale).round() as i32,
+        width: (r[2] * scale).round().max(1.0) as i32,
+        height: (r[3] * scale).round().max(1.0) as i32,
     }
 }
 
@@ -392,10 +440,7 @@ pub fn render_top_bar(
     ) = {
         let ctrl = win.controller.read(cx);
         let data = &ctrl.data;
-        let space = data.active_space();
-        let theme = space
-            .map(|s| s.theme.clone())
-            .unwrap_or_else(|| SpaceTheme::presets()[0].clone());
+        let theme = active_theme(data);
         let active_tab = data.active_tab().cloned();
         let active_is_fav = active_tab.as_ref().is_some_and(|t| data.is_favorite(t.id));
         let active_profile_id = data.active_profile().id;
@@ -519,12 +564,12 @@ pub fn render_top_bar(
             .items_center()
             .justify_center()
             .gap(px(3.))
-            .h(px(24.))
+            .h(spx(24.))
             .px_1p5()
             .rounded_md()
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
-            .text_size(px(11.))
+            .text_size(spx(11.))
             .text_color(color)
             .tooltip(tip(if paused {
                 "Ad blocker is off here · click to change"
@@ -553,7 +598,7 @@ pub fn render_top_bar(
             })
     };
 
-    let top_bar_opacity = (top_bar_h / TOP_CHROME_HEIGHT).clamp(0.0, 1.0);
+    let top_bar_opacity = (top_bar_h / top_chrome_h()).clamp(0.0, 1.0);
 
     let zoom_alpha = win.zoom_badge_spring.value().clamp(0.0, 1.0);
     let active_zoom_pct = (zoom_alpha > 0.02 && !settings_page_open && !downloads_page_open)
@@ -570,11 +615,11 @@ pub fn render_top_bar(
             .id(id)
             .flex()
             .items_center()
-            .h(px(20.))
+            .h(spx(20.))
             .px(px(6.))
             .ml(px((zoom_alpha - 1.0) * 4.0))
             .rounded_md()
-            .text_size(px(11.))
+            .text_size(spx(11.))
             .opacity(zoom_alpha)
             .cursor_pointer()
             .when(non_default, |d| {
@@ -611,7 +656,7 @@ pub fn render_top_bar(
         .items_center()
         .justify_between()
         .w_full()
-        .h(px(TOP_CHROME_HEIGHT))
+        .h(px(top_chrome_h()))
         .px_2p5()
         .gap_2()
         .border_b_1()
@@ -713,7 +758,7 @@ pub fn render_top_bar(
                             .flex()
                             .items_center()
                             .justify_center()
-                            .h(px(24.))
+                            .h(spx(24.))
                             .px_1p5()
                             .rounded_md()
                             .cursor_pointer()
@@ -770,13 +815,13 @@ pub fn render_top_bar(
                                 .justify_center()
                                 .gap(px(4.))
                                 .px_2()
-                                .h(px(26.))
+                                .h(spx(26.))
                                 .rounded_md()
                                 .text_xs()
                                 .text_color(back_color)
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(hover_bg))
-                                .active(|s| s.bg(rgba(ORBIT_GLASS_ACTIVE)))
+                                .active(|s| s.bg(rgba(glass_active())))
                                 .tooltip(tip("Return to Page (Esc)"))
                                 .child(ctrl_svg(Icon::Back, 14.0, back_color))
                                 .child("Back")
@@ -814,13 +859,13 @@ pub fn render_top_bar(
                                 .justify_center()
                                 .gap(px(4.))
                                 .px_2()
-                                .h(px(26.))
+                                .h(spx(26.))
                                 .rounded_md()
                                 .text_xs()
                                 .text_color(back_color)
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(hover_bg))
-                                .active(|s| s.bg(rgba(ORBIT_GLASS_ACTIVE)))
+                                .active(|s| s.bg(rgba(glass_active())))
                                 .tooltip(tip("Return to Page (Esc)"))
                                 .child(ctrl_svg(Icon::Back, 14.0, back_color))
                                 .child("Back")
@@ -841,7 +886,7 @@ pub fn render_top_bar(
                             .flex()
                             .items_center()
                             .justify_center()
-                            .h(px(24.))
+                            .h(spx(24.))
                             .px_1p5()
                             .rounded_md()
                             .cursor_pointer()
@@ -893,7 +938,7 @@ pub fn render_top_bar(
                     .items_center()
                     .justify_center()
                     .flex_1()
-                    .when(!window.is_maximized(), |d| d.h(px(30.)).mt(px(4.)))
+                    .when(!window.is_maximized(), |d| d.h(spx(30.)).mt(px(4.)))
                     .when(window.is_maximized(), |d| d.h_full())
                     .window_control_area(WindowControlArea::Drag),
                 None,
@@ -916,7 +961,7 @@ pub fn render_top_bar(
                             .border_1()
                             .border_color(hex_rgba(0xec4899, 0.8))
                             .text_xs()
-                            .text_color(hex_rgba(0xfdf2f8, 1.0))
+                            .text_color(hex_rgba(ink(0xfdf2f8, false), 1.0))
                             .cursor_pointer()
                             .child("Zap Mode On (Click to Exit)")
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1131,14 +1176,14 @@ pub fn render_top_bar(
                                         .bottom(px(-2.))
                                         .right(px(-2.))
                                         .px(px(4.))
-                                        .h(px(13.))
+                                        .h(spx(13.))
                                         .rounded_full()
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .bg(hex_rgba(b_color, 0.96))
-                                        .text_size(px(9.))
-                                        .line_height(px(13.))
+                                        .text_size(spx(9.))
+                                        .line_height(spx(13.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(hex_rgba(0xffffff, 1.0))
                                         .child(SharedString::from(b_text)),
@@ -1176,7 +1221,7 @@ pub fn render_top_bar(
                                 .flex()
                                 .items_center()
                                 .gap(px(5.))
-                                .h(px(24.))
+                                .h(spx(24.))
                                 .px(px(8.))
                                 .rounded_md()
                                 .bg(hex_rgba(theme.accent, 0.22))
@@ -1342,9 +1387,7 @@ pub fn render_content_body(
         let ctrl = win.controller.read(cx);
         let data = &ctrl.data;
         let space = data.active_space();
-        let theme = space
-            .map(|s| s.theme.clone())
-            .unwrap_or_else(|| SpaceTheme::presets()[0].clone());
+        let theme = active_theme(data);
         let active_tab = data.active_tab().cloned();
         let visible_ids = data.visible_tab_ids();
         let show_new_tab_page = visible_ids.is_empty()
@@ -1394,20 +1437,9 @@ pub fn render_content_body(
     let frame_gpui = to_gpui_rgba(frame_bg);
     let tip = |label: &'static str| text_tooltip(label, theme.sidebar_bg, theme.border, theme.text_primary);
 
-    let effective_sb = if win.sidebar_width_spring.value() <= 2.0 {
-        0.0
-    } else {
-        win.sidebar_width_spring.value()
-    };
-    let left_pad = left_bezel_pad(effective_sb);
-    let effective_dr = if win.drawer_width_spring.value() <= 2.0 {
-        0.0
-    } else {
-        win.drawer_width_spring.value()
-    };
-    let avail_w =
-        (f32::from(window.viewport_size().width) - effective_sb - effective_dr - left_pad - bezel_pad())
-            .max(0.0);
+    let left_pad = left_bezel_pad(win.sidebar_width_spring.value());
+    let avail_w = live_page_w(win, f32::from(window.viewport_size().width));
+    let (find_full_h, split_h) = (42.0 * ts(), SPLIT_PANE_HEADER_HEIGHT * ts());
 
     let active_is_history = active_tab
         .as_ref()
@@ -1420,7 +1452,7 @@ pub fn render_content_body(
 
     // 1. Spring-Animated Find-in-Page Bar (opaque backing so transparent window never bleeds through)
     let find_bar = if !full_internal_open && find_h > 1.0 {
-        let (find_alpha, find_fg) = ((find_h / 42.0).clamp(0.0, 1.0), hex_rgba(theme.text_primary, 0.9));
+        let (find_alpha, find_fg) = ((find_h / find_full_h).clamp(0.0, 1.0), hex_rgba(theme.text_primary, 0.9));
         Some(
             div()
                 .w_full()
@@ -1429,7 +1461,7 @@ pub fn render_content_body(
                 .overflow_hidden()
                 .bg(hex_rgba(theme.sidebar_bg, 0.96))
                 .border_b_1()
-                .border_color(gpui::rgba(ORBIT_STROKE))
+                .border_color(gpui::rgba(glass_stroke()))
                 .shadow(vec![orbit_edge_highlight()])
                 .child(
                     div()
@@ -1437,7 +1469,7 @@ pub fn render_content_body(
                         .items_center()
                         .gap(px(8.))
                         .w_full()
-                        .h(px(42.))
+                        .h(px(find_full_h))
                         .px(px(12.))
                         .opacity(find_alpha)
                         .child(div().w(px(280.)).child(win.find_input.clone()))
@@ -1511,7 +1543,7 @@ pub fn render_content_body(
                     .flex()
                     .items_center()
                     .justify_between()
-                    .h(px(SPLIT_PANE_HEADER_HEIGHT))
+                    .h(px(split_h))
                     .px_2()
                     .w(px(pane_w))
                     .flex_none()
@@ -1621,7 +1653,7 @@ pub fn render_content_body(
                     div()
                         .id(SharedString::from(format!("split-div-{idx}")))
                         .w(px(SPLIT_DIVIDER_WIDTH))
-                        .h(px(SPLIT_PANE_HEADER_HEIGHT))
+                        .h(px(split_h))
                         .bg(hex_rgba(theme.border, 0.7))
                         .cursor_ew_resize()
                         .hover(|s| s.bg(accent_gpui))
@@ -1647,6 +1679,8 @@ pub fn render_content_body(
     let switch_opacity = 0.82 + 0.18 * switch_t;
     let switch_offset_y = (1.0 - switch_t) * 3.0;
     let inner_viewport = if settings_page_open {
+        win.pages_view
+            .update(cx, |p, _| p.set_active(ActivePage::Settings, frame_bg, accent));
         div()
             .flex()
             .flex_1()
@@ -1654,9 +1688,11 @@ pub fn render_content_body(
             .overflow_hidden()
             .opacity(switch_opacity)
             .pt(px(switch_offset_y))
-            .child(render_settings_page(win, frame_bg, accent, window, cx))
+            .child(win.pages_view.clone())
             .into_any_element()
     } else if downloads_page_open {
+        win.pages_view
+            .update(cx, |p, _| p.set_active(ActivePage::Downloads, frame_bg, accent));
         div()
             .flex()
             .flex_1()
@@ -1664,9 +1700,11 @@ pub fn render_content_body(
             .overflow_hidden()
             .opacity(switch_opacity)
             .pt(px(switch_offset_y))
-            .child(render_downloads_page(win, frame_bg, accent, window, cx))
+            .child(win.pages_view.clone())
             .into_any_element()
     } else if active_is_history {
+        win.pages_view
+            .update(cx, |p, _| p.set_active(ActivePage::History, frame_bg, accent));
         div()
             .flex()
             .flex_1()
@@ -1674,11 +1712,11 @@ pub fn render_content_body(
             .overflow_hidden()
             .opacity(switch_opacity)
             .pt(px(switch_offset_y))
-            .child(crate::history_page::render_history_page(
-                win, frame_bg, accent, window, cx,
-            ))
+            .child(win.pages_view.clone())
             .into_any_element()
     } else if active_is_easels {
+        win.pages_view
+            .update(cx, |p, _| p.set_active(ActivePage::Easels, frame_bg, accent));
         div()
             .flex()
             .flex_1()
@@ -1686,9 +1724,7 @@ pub fn render_content_body(
             .overflow_hidden()
             .opacity(switch_opacity)
             .pt(px(switch_offset_y))
-            .child(crate::easels_page::render_easels_page(
-                win, frame_bg, accent, window, cx,
-            ))
+            .child(win.pages_view.clone())
             .into_any_element()
     } else if let Some(err) = env_error {
         div()
@@ -1712,7 +1748,7 @@ pub fn render_content_body(
                 div()
                     .max_w(px(460.))
                     .text_xs()
-                    .text_color(hex_rgba(0xfca5a5, 0.92))
+                    .text_color(hex_rgba(tok(|t| if t.light { t.danger } else { 0xfca5a5 }), 0.92))
                     .child(SharedString::from(err)),
             )
             .child(
@@ -1739,6 +1775,8 @@ pub fn render_content_body(
             )
             .into_any_element()
     } else if show_new_tab_page {
+        win.pages_view
+            .update(cx, |p, _| p.set_active(ActivePage::NewTab, frame_bg, accent));
         div()
             .flex()
             .flex_1()
@@ -1746,9 +1784,7 @@ pub fn render_content_body(
             .overflow_hidden()
             .opacity(switch_opacity)
             .pt(px(switch_offset_y))
-            .child(crate::new_tab_page::render_new_tab_page(
-                win, frame_bg, accent, cx,
-            ))
+            .child(win.pages_view.clone())
             .into_any_element()
     } else if let Some(sp) = split.as_ref().filter(|s| s.panes.len() >= 2) {
         let total_dividers = SPLIT_DIVIDER_WIDTH * (sp.panes.len().saturating_sub(1)) as f32;
@@ -1811,7 +1847,9 @@ pub fn render_content_body(
             })
             .into_any_element()
     } else {
-        crate::new_tab_page::render_new_tab_page(win, frame_bg, accent, cx)
+        win.pages_view
+            .update(cx, |p, _| p.set_active(ActivePage::NewTab, frame_bg, accent));
+        win.pages_view.clone().into_any_element()
     };
 
     let top_bar_h = win.top_bar_height_spring.value();
@@ -1859,7 +1897,7 @@ pub fn render_content_body(
                 .justify_between()
                 .gap(px(12.))
                 .w_full()
-                .h(px(SAVE_BAR_HEIGHT))
+                .h(px(save_bar_h()))
                 .flex_none()
                 .px(px(14.))
                 .bg(hex_rgba(theme.sidebar_bg, 0.98))
@@ -1999,4 +2037,146 @@ pub fn render_content_body(
             },
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The page maths exactly as `sync_webview_bounds` had it inline before `compute_layout`.
+    #[allow(clippy::too_many_arguments)]
+    fn old_sync(
+        (vp_w, vp_h): (f32, f32), scale: f32, sidebar_w: f32, drawer_w: f32, find_h: f32,
+        top_bar_h: f32, save_h: f32, pad: f32, reserve: f32, n: usize, ratios: &[f32],
+    ) -> Option<Vec<arona_engine::WebRect>> {
+        let is_split = n >= 2;
+        let effective_sb = if sidebar_w <= 2.0 { 0.0 } else { sidebar_w };
+        let left_pad = if effective_sb <= 2.0 { pad } else { 0.0 };
+        let effective_dr = if drawer_w <= 2.0 { 0.0 } else { drawer_w };
+        let top_y = top_bar_h.max(pad) + find_h + save_h + if is_split { SPLIT_PANE_HEADER_HEIGHT } else { 0.0 };
+        let left_x = effective_sb + left_pad;
+        let right_x = (vp_w - effective_dr - reserve.max(pad)).max(left_x);
+        let avail_w = (right_x - left_x).max(0.0);
+        let avail_h = (vp_h - pad - top_y).max(0.0);
+        if avail_w < 8.0 || avail_h < 8.0 {
+            return None;
+        }
+        let px = |x: f32, w: f32| arona_engine::WebRect {
+            x: (x * scale).round() as i32,
+            y: (top_y * scale).round() as i32,
+            width: (w * scale).round().max(1.0) as i32,
+            height: (avail_h * scale).round().max(1.0) as i32,
+        };
+        if !is_split {
+            return Some(vec![px(left_x, avail_w)]);
+        }
+        let usable_w = (avail_w - SPLIT_DIVIDER_WIDTH * (n - 1) as f32).max(0.0);
+        let mut cur_x = left_x;
+        Some(
+            (0..n)
+                .map(|idx| {
+                    let pane_w = usable_w * ratios.get(idx).copied().unwrap_or(1.0 / n as f32);
+                    let r = px(cur_x, pane_w);
+                    cur_x += pane_w + SPLIT_DIVIDER_WIDTH;
+                    r
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn layout_matches_old_maths_and_keeps_invariants() {
+        let ratio_sets: [&[f32]; 3] = [&[], &[0.1, 0.9], &[0.5, 0.25, 0.25]];
+        let mut cases = 0;
+        for vp in [(800.0, 540.0), (1280.0, 720.0), (3840.0, 2160.0)] {
+            for scale in [1.0_f32, 1.5, 2.0] {
+                for sb in [0.0, 2.0, 160.0, 256.0, 380.0, 420.0] {
+                    for dr in [0.0, 340.0] {
+                        for find in [0.0, 42.0] {
+                            for top in [0.0, TOP_CHROME_HEIGHT] {
+                                for save in [0.0, SAVE_BAR_HEIGHT] {
+                                    for pad in [0.0, 6.0] {
+                                        for reserve in [0.0, 140.0] {
+                                            for n in 1..=4 {
+                                                for ratios in ratio_sets {
+                                                    if !ratios.is_empty() && ratios.len() != n {
+                                                        continue;
+                                                    }
+                                                    let input = LayoutInput {
+                                                        viewport: vp, sidebar_w: sb, drawer_w: dr, find_h: find,
+                                                        top_bar_h: top, save_bar_h: save, frame_pad: pad,
+                                                        right_reserve: reserve, panes: n, ratios,
+                                                        split_h: SPLIT_PANE_HEADER_HEIGHT,
+                                                    };
+                                                    check(&input, scale, old_sync(vp, scale, sb, dr, find, top, save, pad, reserve, n, ratios));
+                                                    cases += 1;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(cases > 10_000);
+    }
+
+    fn check(i: &LayoutInput, scale: f32, old: Option<Vec<arona_engine::WebRect>>) {
+        let (page, panes) = compute_layout(i);
+        let (vp_w, vp_h) = i.viewport;
+        let ctx = format!("{i:?} scale {scale}");
+        assert!(page.iter().chain(panes.iter().flatten()).all(|v| v.is_finite()), "{ctx}");
+        assert_eq!(panes.len(), i.panes.max(1), "{ctx}");
+        let visible = page[2] >= MIN_PAGE && page[3] >= MIN_PAGE;
+        // Without the Split drag reserve every combination leaves a usable page.
+        assert!(visible || i.right_reserve > 0.0, "{ctx}");
+        let px: Vec<_> = panes.iter().map(|&r| webview_rect(r, scale)).collect();
+        assert_eq!(visible.then(|| px.clone()), old, "{ctx}");
+        if !visible {
+            return;
+        }
+        let sb = if i.sidebar_w <= 2.0 { 0.0 } else { i.sidebar_w };
+        let dr = if i.drawer_w <= 2.0 { 0.0 } else { i.drawer_w };
+        assert!(page[0] >= sb && page[0] + page[2] <= vp_w - dr + 1e-3, "{ctx}");
+        assert!(page[1] >= i.top_bar_h && page[1] + page[3] <= vp_h + 1e-3, "{ctx}");
+        for (k, r) in panes.iter().enumerate() {
+            assert!(r[2] > 0.0 && r[3] >= MIN_PAGE, "{ctx}");
+            assert!(r[0] >= page[0] && r[0] + r[2] <= page[0] + page[2] + 1e-3, "{ctx}");
+            if let Some(next) = panes.get(k + 1) {
+                assert!(r[0] + r[2] < next[0], "{ctx}");
+                assert!(px[k].x + px[k].width <= px[k + 1].x, "{ctx}");
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_windows_keep_a_usable_page() {
+        for vp_w in [800.0, 900.0, 1280.0] {
+            for sb in [0.0, 160.0, 256.0, 380.0, 420.0] {
+                for dr in [0.0, 340.0] {
+                    for pad in [0.0, 6.0] {
+                        let fit = fit_sidebar(vp_w, pad, sb, dr);
+                        let i = LayoutInput {
+                            viewport: (vp_w, 540.0), sidebar_w: fit, drawer_w: dr, top_bar_h: TOP_CHROME_HEIGHT,
+                            frame_pad: pad, panes: 1, ..Default::default()
+                        };
+                        let page = compute_layout(&i).0;
+                        let ctx = format!("{vp_w} sb {sb} dr {dr} pad {pad} -> {fit}");
+                        assert!(page[2] >= MIN_PAGE_W - 1e-3 && page[3] >= MIN_PAGE, "{ctx}");
+                        assert!(fit <= sb && (sb <= 2.0 || fit >= 160.0), "{ctx}");
+                        // Untouched wherever the page already had room.
+                        if vp_w - pad - sb - dr >= MIN_PAGE_W {
+                            assert_eq!(fit, sb, "{ctx}");
+                        }
+                    }
+                }
+            }
+        }
+        // 800x540 with sidebar 420 and drawer 340; the default 256 + drawer is left as it was.
+        assert_eq!(fit_sidebar(800.0, 6.0, 420.0, 340.0), 262.0);
+        assert_eq!(fit_sidebar(800.0, 6.0, 256.0, 340.0), 256.0);
+    }
 }

@@ -2,13 +2,13 @@
 //! Boost Studio (CSS/JS/Tint/Element Zapper + Userscripts), Adblock Shield,
 //! Space & Profile Customizer (8 live palettes), and Library (Archive/History/Downloads).
 
-use std::time::Duration;
+use crate::theme_util::{spx, tween};
 
 use arona_core::url_util::display_host;
 use arona_core::{BoostTint, SpaceId, SpaceTheme};
 use gpui::{
-    Animation, AnimationExt, AnyElement, ClickEvent, Context, Entity, InteractiveElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, ease_out_quint,
+    AnimationExt, AnyElement, ClickEvent, Context, Entity, InteractiveElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::*, px,
 };
 
@@ -268,7 +268,7 @@ pub fn render_drawer(
                         .child(body)
                         .with_animation(
                             SharedString::from(format!("dr-tab-fade-{active_tab:?}")),
-                            Animation::new(Duration::from_millis(130)).with_easing(ease_out_quint()),
+                            tween(arona_motion::Tween::Quick),
                             |el, delta| el.opacity(0.4 + 0.6 * delta.clamp(0.0, 1.0)),
                         ),
                 ),
@@ -1105,7 +1105,7 @@ fn render_space_panel(
                         .child(div().flex_1().child(space_name))
                         .child(
                             icon_btn("sp-save-name", "Save", hex_rgba(theme.accent, 0.3))
-                                .h(px(34.))
+                                .h(spx(34.))
                                 .bg(hex_rgba(theme.surface_bg, 0.9))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     let name = space_name_save.read(cx).text().trim().to_owned();
@@ -1156,7 +1156,7 @@ fn render_space_panel(
                         .items_center()
                         .justify_center()
                         .w_full()
-                        .h(px(32.))
+                        .h(spx(32.))
                         .rounded_lg()
                         .cursor_pointer()
                         .bg(hex_rgba(0xef4444, 0.14))

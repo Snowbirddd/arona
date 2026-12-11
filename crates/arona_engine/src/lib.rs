@@ -4,6 +4,8 @@
 
 #[cfg(windows)]
 pub mod cef_backend;
+#[cfg(target_os = "android")]
+pub mod android_backend;
 
 use std::sync::Arc;
 
@@ -13,6 +15,8 @@ use arona_core::{AdblockEngine, TabId};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParentWindowHandle {
     Win32(isize),
+    /// `ANativeWindow*` of the GPUI surface; the System WebView layers over the activity itself.
+    Android(isize),
 }
 
 /// Physical pixel rectangle relative to the parent window's client area.

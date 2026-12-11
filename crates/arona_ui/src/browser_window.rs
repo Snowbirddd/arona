@@ -6,7 +6,8 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
-use arona_core::{EaselCardKind, EaselId, FolderId, SpaceId, TabId};
+use arona_core::appearance::{active_theme, resolve};
+use arona_core::{FolderId, SpaceId, TabId};
 use arona_engine::ShortcutKey;
 use arona_motion::{ColorRgba, ColorSpring, MotionClock, Spring, SpringPreset};
 use chrono::Utc;
@@ -30,18 +31,14 @@ use windows::Win32::{
 
 use crate::color_picker::{ColorTarget, format_hex_color, parse_hex_color, rgb_to_hsv};
 use crate::content_frame::{
-    HIDE_FRAME, TOP_CHROME_HEIGHT, bezel_pad, left_bezel_pad, render_content_body, render_top_bar,
-    sync_webview_bounds,
+    bezel_pad, fit_sidebar, live_page_w, render_content_body, render_top_bar, sync_webview_bounds,
+    top_chrome_h,
 };
-use crate::downloads_page::DownloadsInputs;
 use crate::drawer::{DrawerInputs, render_drawer};
-use crate::easels_page::EaselsInputs;
-use crate::history_page::HistoryInputs;
-use crate::settings_page::SettingsInputs;
 use crate::sidebar::{DraggedTab, Reveal, render_sidebar};
 use crate::state::{BrowserController, hwnd_from_window};
 use crate::text_field::{TextField, TextFieldEvent};
-use crate::theme_util::{hex_rgba, orbit_glass, to_gpui_rgba};
+use crate::theme_util::{hex_rgba, orbit_glass, root_type, set_tokens, spx, to_gpui_rgba, tok, ts};
 
 const DRAWER_WIDTH: f32 = 340.0;
 const FIND_BAR_HEIGHT: f32 = 42.0;
@@ -64,27 +61,22 @@ pub struct BrowserWindow {
     pub accent_spring: ColorSpring,
     anim_scheduled: bool,
     pub dragging_sidebar: bool,
+    /// Width the sidebar has when open, fitted to the window (see `fit_sidebar`).
+    pub sidebar_open_w: f32,
     pub drag_start_x: f32,
     pub drag_start_width: f32,
     pub dragging_split_divider: Option<usize>,
     pub split_drag_start_x: f32,
     pub find_input: Entity<TextField>,
-    pub new_tab_input: Entity<TextField>,
     pub color_picker_target: ColorTarget,
     pub color_picker_hsv: (f32, f32, f32),
     pub color_hex_input: Entity<TextField>,
     pub drawer_inputs: Option<DrawerInputs>,
-    pub settings_inputs: Option<SettingsInputs>,
-    pub downloads_inputs: Option<DownloadsInputs>,
-    pub easels_inputs: Option<EaselsInputs>,
-    pub history_inputs: Option<HistoryInputs>,
+    pub pages_view: Entity<arona_pages::PagesView>,
     /// Shared inline rename field for sidebar folders / tabs.
     pub rename_input: Entity<TextField>,
     /// Whether this window is currently fullscreen (sidebar + top bar hidden).
     pub fullscreen: bool,
-    pub selected_easel_id: Option<EaselId>,
-    pub easel_draft_kind: EaselCardKind,
-    pub new_profile_incognito: bool,
     pub last_drawer_host: Option<String>,
     pub last_drawer_space: Option<SpaceId>,
     pub hovered_tab: Option<TabId>,
@@ -135,6 +127,12 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        arona_state::register_browser_window_opener(|ctrl, options, cx| {
+            cx.open_window(options, move |window, cx| {
+                cx.new(|cx| BrowserWindow::new(ctrl.clone(), window, cx))
+            })
+            .detach();
+        });
         let main_hwnd = hwnd_from_window(window);
         let initial_app_icon = controller.read(cx).data.effective_app_icon();
         crate::popup_frame::apply_window_icon_preset(main_hwnd, initial_app_icon);
@@ -145,24 +143,23 @@ impl BrowserWindow {
         let main_display_bounds = main_display.map(|d| d.bounds());
         let main_bounds = window.bounds();
 
-        let (start_background_loops, sidebar_w, sidebar_collapsed, hide_top_bar, theme) = {
+        // `raw` seeds the colour editor (stored colours); everything drawn uses the resolved `theme`.
+        let (start_background_loops, sidebar_w, sidebar_collapsed, hide_top_bar, raw, theme) = {
             let ctrl = controller.read(cx);
-            let theme = ctrl
-                .data
-                .active_space()
-                .map(|s| s.theme.clone())
-                .unwrap_or_else(|| arona_core::SpaceTheme::presets()[0].clone());
+            let raw = ctrl.data.active_space().map_or_else(|| arona_core::SpaceTheme::presets()[0].clone(), |s| s.theme.clone());
+            set_tokens(resolve(&ctrl.data, ctrl.data.active_space_id));
             (
                 ctrl.main_window_handle.is_none(),
-                ctrl.data.sidebar_width,
+                tok(|t| t.sidebar_w),
                 ctrl.data.sidebar_collapsed,
                 ctrl.data.hide_top_bar,
-                theme,
+                raw,
+                active_theme(&ctrl.data),
             )
         };
 
         let init_sidebar = if sidebar_collapsed { 0.0 } else { sidebar_w };
-        let init_top_bar = if hide_top_bar { 0.0 } else { TOP_CHROME_HEIGHT };
+        let init_top_bar = if hide_top_bar { 0.0 } else { top_chrome_h() };
 
         controller.update(cx, |ctrl, _| {
             ctrl.register_browser_window(window_id, main_hwnd, main_handle);
@@ -223,26 +220,7 @@ impl BrowserWindow {
             }
         });
 
-        let new_tab_input = cx.new(|cx| {
-            TextField::new("Search or enter URL...", false, window, cx).with_colors(
-                theme.surface_bg,
-                theme.border,
-                theme.accent,
-                theme.text_primary,
-                theme.text_muted,
-            )
-        });
-
-        let sub_new_tab = cx.subscribe_in(&new_tab_input, window, |this, tf, ev, window, cx| {
-            if let TextFieldEvent::Submit(raw) = ev {
-                let query = raw.trim().to_owned();
-                if !query.is_empty() {
-                    this.controller
-                        .update(cx, |c, cx| c.navigate_active_tab(query, cx));
-                    tf.update(cx, |tf, cx| tf.set_text("", window, cx));
-                }
-            }
-        });
+        let pages_view = cx.new(|cx| arona_pages::PagesView::new(controller.clone(), window, cx));
 
         let color_hex_input = cx.new(|cx| {
             let mut tf = TextField::new("#000000", false, window, cx).with_colors(
@@ -252,7 +230,7 @@ impl BrowserWindow {
                 theme.text_primary,
                 theme.text_muted,
             );
-            tf.set_text(format_hex_color(theme.sidebar_bg), window, cx);
+            tf.set_text(format_hex_color(raw.sidebar_bg), window, cx);
             tf
         });
 
@@ -465,7 +443,6 @@ impl BrowserWindow {
             sub_rename,
             sub_rename_blur,
             sub_find,
-            sub_new_tab,
             sub_color_hex,
             sub_ctrl,
             sub_keys,
@@ -491,25 +468,19 @@ impl BrowserWindow {
             accent_spring: ColorSpring::from_hex(theme.accent, SpringPreset::SpaceSwipe),
             anim_scheduled: false,
             dragging_sidebar: false,
+            sidebar_open_w: sidebar_w,
             drag_start_x: 0.0,
             drag_start_width: sidebar_w,
             dragging_split_divider: None,
             split_drag_start_x: 0.0,
             find_input,
-            new_tab_input,
             color_picker_target: ColorTarget::Sidebar,
-            color_picker_hsv: rgb_to_hsv(theme.sidebar_bg),
+            color_picker_hsv: rgb_to_hsv(raw.sidebar_bg),
             color_hex_input,
             drawer_inputs: None,
-            settings_inputs: None,
-            downloads_inputs: None,
-            easels_inputs: None,
-            history_inputs: None,
+            pages_view,
             rename_input,
             fullscreen: false,
-            selected_easel_id: None,
-            easel_draft_kind: EaselCardKind::Text,
-            new_profile_incognito: false,
             last_drawer_host: None,
             last_drawer_space: None,
             hovered_tab: None,
@@ -553,46 +524,6 @@ impl BrowserWindow {
             .get_or_insert_with(|| DrawerInputs::new(window, cx))
     }
 
-    /// Lazily initializes and returns the Settings page text inputs.
-    pub fn ensure_settings_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> &mut SettingsInputs {
-        let subs = &mut self._subscriptions;
-        self.settings_inputs.get_or_insert_with(|| {
-            let (inputs, s) = SettingsInputs::new(window, cx);
-            subs.extend(s);
-            inputs
-        })
-    }
-
-    /// Lazily initializes and returns the Downloads page search input.
-    pub fn ensure_downloads_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> &mut DownloadsInputs {
-        let subs = &mut self._subscriptions;
-        self.downloads_inputs.get_or_insert_with(|| {
-            let (inputs, s) = DownloadsInputs::new(window, cx);
-            subs.extend(s);
-            inputs
-        })
-    }
-
-    /// Lazily initializes and returns the History page search input.
-    pub fn ensure_history_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> &mut HistoryInputs {
-        let subs = &mut self._subscriptions;
-        self.history_inputs.get_or_insert_with(|| {
-            let (inputs, s) = HistoryInputs::new(window, cx);
-            subs.extend(s);
-            inputs
-        })
-    }
-
-    /// Lazily initializes and returns the Easels page text inputs.
-    pub fn ensure_easels_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> &mut EaselsInputs {
-        let subs = &mut self._subscriptions;
-        self.easels_inputs.get_or_insert_with(|| {
-            let (inputs, s) = EaselsInputs::new(window, cx);
-            subs.extend(s);
-            inputs
-        })
-    }
-
     /// Clears any active tab drag-and-drop state and hover highlights.
     pub fn clear_tab_drag(&mut self, cx: &mut Context<Self>) {
         if self.dragging_tab_id.is_some()
@@ -606,20 +537,19 @@ impl BrowserWindow {
         }
     }
 
-    fn update_spring_targets(&mut self, cx: &mut Context<Self>) {
+    /// Publishes the resolved appearance tokens and points every spring at its target.
+    fn update_spring_targets(&mut self, window: &Window, cx: &mut Context<Self>) {
         let (
             sidebar_collapsed,
-            sidebar_width,
             drawer_target,
             find_target,
-            top_bar_target,
             toast_target,
             zoom_target,
             drag_split_target,
             active_tid,
-            theme,
         ) = {
             let ctrl = self.controller.read(cx);
+            set_tokens(resolve(&ctrl.data, ctrl.data.active_space_id));
             let active_tab = ctrl.data.active_tab();
             let active_is_easels = active_tab.is_some_and(|t| {
                 arona_core::url_util::is_easels_url(&t.url) || arona_core::url_util::is_history_url(&t.url)
@@ -632,16 +562,16 @@ impl BrowserWindow {
                 0.0
             };
             let fb = if ctrl.find_bar_open {
-                FIND_BAR_HEIGHT
+                FIND_BAR_HEIGHT * ts()
             } else {
                 0.0
             };
-            HIDE_FRAME.store(ctrl.data.hide_frame, std::sync::atomic::Ordering::Relaxed);
             let tb = if self.fullscreen || (ctrl.data.hide_top_bar && !self.top_bar_hover_reveal) {
                 0.0
             } else {
-                TOP_CHROME_HEIGHT
+                top_chrome_h()
             };
+            self.top_bar_height_spring.set_target(tb);
             let toast_on = ctrl.toast.is_some();
             let zoomed = ctrl.data.active_tab().is_some_and(|t| (t.zoom - 1.0).abs() > 0.004);
             let zoom_on = (ctrl.zoom_badge_visible || zoomed) && !internal_open && active_is_web;
@@ -650,32 +580,25 @@ impl BrowserWindow {
             } else {
                 0.0
             };
-            let active_tid = ctrl.data.active_tab_id();
-            let theme = ctrl
-                .data
-                .active_space()
-                .map(|s| s.theme.clone())
-                .unwrap_or_else(|| arona_core::SpaceTheme::presets()[0].clone());
             (
                 ctrl.data.sidebar_collapsed,
-                ctrl.data.sidebar_width,
                 dr,
                 fb,
-                tb,
                 if toast_on { 1.0 } else { 0.0 },
                 if zoom_on { 1.0 } else { 0.0 },
                 drag_split,
-                active_tid,
-                theme,
+                ctrl.data.active_tab_id(),
             )
         };
 
         if !sidebar_collapsed {
             self.step_sidebar_reveal(None, 0.0, false);
         }
+        let vp_w = f32::from(window.viewport_size().width);
+        self.sidebar_open_w = fit_sidebar(vp_w, bezel_pad(), tok(|t| t.sidebar_w), drawer_target);
         let sidebar_effectively_open = !sidebar_collapsed || self.sidebar_hover_reveal;
         let sidebar_target = if sidebar_effectively_open && !self.fullscreen {
-            sidebar_width
+            self.sidebar_open_w
         } else {
             0.0
         };
@@ -693,13 +616,13 @@ impl BrowserWindow {
         }
         self.drawer_width_spring.set_target(drawer_target);
         self.find_bar_height_spring.set_target(find_target);
-        self.top_bar_height_spring.set_target(top_bar_target);
         self.toast_spring.set_target(toast_target);
         self.zoom_badge_spring.set_target(zoom_target);
         self.drag_split_spring.set_target(drag_split_target);
-        self.frame_bg_spring.set_target_hex(theme.frame_bg);
-        self.sidebar_bg_spring.set_target_hex(theme.sidebar_bg);
-        self.accent_spring.set_target_hex(theme.accent);
+        let (frame, sidebar, accent) = tok(|t| (t.frame, t.sidebar, t.accent));
+        self.frame_bg_spring.set_target_hex(frame);
+        self.sidebar_bg_spring.set_target_hex(sidebar);
+        self.accent_spring.set_target_hex(accent);
     }
 
     fn any_spring_active(&self) -> bool {
@@ -743,18 +666,19 @@ impl BrowserWindow {
             let _ = weak.update(cx, |this, cx| {
                 this.anim_scheduled = false;
                 let dt = this.clock.tick();
+                let (dur_scale, reduced) = tok(|t| (t.duration_scale, t.reduced_motion));
                 let mut active = false;
-                active |= this.sidebar_width_spring.step(dt);
-                active |= this.drawer_width_spring.step(dt);
-                active |= this.find_bar_height_spring.step(dt);
-                active |= this.top_bar_height_spring.step(dt);
-                active |= this.toast_spring.step(dt);
-                active |= this.zoom_badge_spring.step(dt);
-                active |= this.tab_switch_spring.step(dt);
-                active |= this.drag_split_spring.step(dt);
-                active |= this.frame_bg_spring.step(dt);
-                active |= this.sidebar_bg_spring.step(dt);
-                active |= this.accent_spring.step(dt);
+                active |= this.sidebar_width_spring.step_scaled(dt, dur_scale, reduced);
+                active |= this.drawer_width_spring.step_scaled(dt, dur_scale, reduced);
+                active |= this.find_bar_height_spring.step_scaled(dt, dur_scale, reduced);
+                active |= this.top_bar_height_spring.step_scaled(dt, dur_scale, reduced);
+                active |= this.toast_spring.step_scaled(dt, dur_scale, reduced);
+                active |= this.zoom_badge_spring.step_scaled(dt, dur_scale, reduced);
+                active |= this.tab_switch_spring.step_scaled(dt, dur_scale, reduced);
+                active |= this.drag_split_spring.step_scaled(dt, dur_scale, reduced);
+                active |= this.frame_bg_spring.step_scaled(dt, dur_scale, reduced);
+                active |= this.sidebar_bg_spring.step_scaled(dt, dur_scale, reduced);
+                active |= this.accent_spring.step_scaled(dt, dur_scale, reduced);
 
                 sync_webview_bounds(this, window, cx);
                 if !active {
@@ -784,7 +708,7 @@ impl BrowserWindow {
             (
                 ctrl.data.hide_top_bar,
                 ctrl.data.sidebar_collapsed,
-                ctrl.data.sidebar_width,
+                self.sidebar_open_w,
                 [
                     ctrl.site_info_window.map(Into::into),
                     ctrl.context_menu_window,
@@ -803,14 +727,14 @@ impl BrowserWindow {
         if !keep || probe.is_some() {
             let (pos, lbutton) = probe.unwrap_or((None, false));
             let top = self.top_bar_hover_reveal;
-            let zone = if top { TOP_CHROME_HEIGHT + 16.0 } else { 14.0 };
+            let zone = if top { top_chrome_h() + 16.0 } else { 14.0 };
             let next_top = hide_top_bar && keep && pos.is_some_and(|(_, y)| (top || !lbutton) && y <= zone);
             changed |= std::mem::replace(&mut self.top_bar_hover_reveal, next_top) != next_top;
             let pos = pos.filter(|_| self.sidebar_hover_reveal || !lbutton);
             changed |= self.step_sidebar_reveal(pos, sidebar_width, collapsed && keep);
         }
         if changed {
-            self.update_spring_targets(cx);
+            self.update_spring_targets(window, cx);
             self.ensure_motion_loop(window, cx);
             cx.notify();
         }
@@ -962,13 +886,10 @@ impl Render for BrowserWindow {
                 tf.focus(window, cx);
             });
         } else if focus_new_tab {
-            self.new_tab_input.update(cx, |tf, cx| {
-                tf.set_text("", window, cx);
-                tf.focus(window, cx);
-            });
+            self.pages_view.update(cx, |p, cx| p.focus_new_tab(window, cx));
         }
 
-        self.update_spring_targets(cx);
+        self.update_spring_targets(window, cx);
         self.ensure_motion_loop(window, cx);
         self.ensure_auto_hide_top_bar_monitor(window, cx);
 
@@ -986,11 +907,7 @@ impl Render for BrowserWindow {
 
         sync_webview_bounds(self, window, cx);
 
-        let (setup_active, retard_mode) = {
-            let c = self.controller.read(cx);
-            (c.setup_tab.is_some(), c.data.retard_mode)
-        };
-        if setup_active {
+        if self.controller.read(cx).setup_tab.is_some() {
             // The setup page's web view covers the viewport; draw no browser chrome under it.
             return div()
                 .id("browser-root")
@@ -999,13 +916,7 @@ impl Render for BrowserWindow {
                 .into_any_element();
         }
 
-        let theme = self
-            .controller
-            .read(cx)
-            .data
-            .active_space()
-            .map(|s| s.theme.clone())
-            .unwrap_or_else(|| arona_core::SpaceTheme::presets()[0].clone());
+        let theme = active_theme(&self.controller.read(cx).data);
 
         self.find_input.update(cx, |tf, cx| {
             tf.set_colors(
@@ -1017,16 +928,7 @@ impl Render for BrowserWindow {
                 cx,
             );
         });
-        self.new_tab_input.update(cx, |tf, cx| {
-            tf.set_colors(
-                theme.surface_bg,
-                theme.border,
-                theme.accent,
-                theme.text_primary,
-                theme.text_muted,
-                cx,
-            );
-        });
+        self.pages_view.update(cx, |p, cx| p.sync_theme_colors(&theme, cx));
         self.color_hex_input.update(cx, |tf, cx| {
             tf.set_colors(
                 theme.frame_bg,
@@ -1050,7 +952,7 @@ impl Render for BrowserWindow {
         let content_el = render_content_body(self, find_h, frame_bg, accent, window, cx);
         let drawer_el = render_drawer(self, dr_w, window, cx);
         let inline_peek_el =
-            crate::peek_window::render_inline_peek_overlay(self, frame_bg, accent, &theme, window, cx);
+            crate::inline_peek::render_inline_peek_overlay(self, frame_bg, accent, &theme, window, cx);
 
         let collapsed_toast = if sb_w <= 2.0 && toast_alpha > 0.02 {
             let toast_a = toast_alpha.clamp(0.0, 1.0);
@@ -1062,7 +964,7 @@ impl Render for BrowserWindow {
                         .left(px(14.))
                         .bottom(px(14.))
                         .max_w(px(320.))
-                        .h(px(30.))
+                        .h(spx(30.))
                         .px(px(12.))
                         .rounded(px(9.))
                         .flex()
@@ -1094,9 +996,8 @@ impl Render for BrowserWindow {
             None
         };
 
-        div()
+        root_type(div(), window)
             .id("browser-root")
-            .when(retard_mode, |d| d.font_family("Comic Sans MS"))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 // The release can be missed (let go over the web page or outside the window):
@@ -1107,8 +1008,11 @@ impl Render for BrowserWindow {
                 }
                 if this.dragging_sidebar {
                     let dx = f32::from(ev.position.x) - this.drag_start_x;
-                    let next = (this.drag_start_width + dx).clamp(180.0, 380.0);
+                    let next = tok(|t| (this.drag_start_width + dx).clamp(t.sidebar_min, t.sidebar_max));
+                    let vp_w = f32::from(window.viewport_size().width);
+                    let next = fit_sidebar(vp_w, bezel_pad(), next, this.drawer_width_spring.target());
                     this.sidebar_width_spring.snap(next);
+                    this.sidebar_open_w = next;
                     this.controller.update(cx, |c, _| {
                         c.data.sidebar_width = next;
                         c.dirty = true;
@@ -1116,17 +1020,8 @@ impl Render for BrowserWindow {
                     sync_webview_bounds(this, window, cx);
                     cx.notify();
                 } else if let Some(div_idx) = this.dragging_split_divider {
-                    let vp_w = f32::from(window.viewport_size().width);
-                    let sb = this.sidebar_width_spring.value();
-                    let effective_sb = if sb <= 2.0 { 0.0 } else { sb };
-                    let dr = this.drawer_width_spring.value();
-                    let effective_dr = if dr <= 2.0 { 0.0 } else { dr };
-                    let content_w = (vp_w
-                        - effective_sb
-                        - effective_dr
-                        - left_bezel_pad(effective_sb)
-                        - bezel_pad())
-                        .max(200.0);
+                    // Never below 200: it divides the drag distance.
+                    let content_w = live_page_w(this, f32::from(window.viewport_size().width)).max(200.0);
                     let cur_x = f32::from(ev.position.x);
                     let dx_ratio = (cur_x - this.split_drag_start_x) / content_w;
                     this.split_drag_start_x = cur_x;
@@ -1145,7 +1040,7 @@ impl Render for BrowserWindow {
                         (
                             data.hide_top_bar,
                             data.sidebar_collapsed,
-                            data.sidebar_width,
+                            this.sidebar_open_w,
                             ctrl.site_info_window.is_some()
                                 || ctrl.context_menu_window.is_some()
                                 || ctrl.extension_cluster_window.is_some()
@@ -1157,7 +1052,7 @@ impl Render for BrowserWindow {
                         if !popup_open {
                             let y = f32::from(ev.position.y);
                             let reveal_zone = if this.top_bar_hover_reveal {
-                                TOP_CHROME_HEIGHT + 16.0
+                                top_chrome_h() + 16.0
                             } else {
                                 14.0
                             };
@@ -1177,7 +1072,7 @@ impl Render for BrowserWindow {
                     hover_changed |= this.step_sidebar_reveal(pos, sidebar_width, sidebar_collapsed);
 
                     if hover_changed {
-                        this.update_spring_targets(cx);
+                        this.update_spring_targets(window, cx);
                         this.ensure_motion_loop(window, cx);
                         cx.notify();
                     }

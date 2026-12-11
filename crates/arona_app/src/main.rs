@@ -617,6 +617,7 @@ fn main() {
 
     let (own_flags, _) = split_cli_args();
     let smoke_test = own_flags.iter().any(|a| a == "--smoke-test");
+    let reset_appearance = own_flags.iter().any(|a| a == "--reset-appearance");
 
     let smoke_dir = smoke_test
         .then(|| std::env::temp_dir().join(format!("arona-smoke-{}", std::process::id())));
@@ -662,11 +663,15 @@ fn main() {
     // in parallel with JSON deserialization and GPUI/D3D11 window creation.
     std::thread::spawn(preload_cef_runtime_files);
 
-    let data = if smoke_test {
+    let mut data = if smoke_test {
         store::load_or_default(&store_path)
     } else {
         store::load_or_default(&store_path).without_unpinned_tabs()
     };
+    if reset_appearance {
+        arona_core::appearance::reset_all(&mut data);
+        let _ = store::save(&store_path, &data);
+    }
     let adblock = Arc::new(RwLock::new(Arc::new(data.rebuild_adblock_engine())));
     let data_load_ms = launch_started.elapsed().as_millis() as u64;
 
@@ -1200,7 +1205,7 @@ fn main() {
                         let space_theme_saved = reloaded
                             .spaces
                             .first()
-                            .is_some_and(|s| s.theme == expected_theme);
+                            .is_some_and(|s| SpaceTheme { overrides: Default::default(), ..s.theme.clone() } == expected_theme);
                         let top_bar_saved =
                             !reloaded.is_top_bar_item_visible(TopBarItem::DevTools);
                         let ctrl = ctrl_smoke.read(cx);

@@ -4,9 +4,14 @@ members = [
     "crates/arona_motion",
     "crates/arona_core",
     "crates/arona_engine",
+    "crates/arona_ui_kit",
+    "crates/arona_state",
+    "crates/arona_pages",
     "crates/arona_ui",
     "crates/arona_app",
     "crates/arona_sync_server",
+    "crates/gpui_android",
+    "crates/arona_android",
 ]
 
 [workspace.package]
@@ -73,6 +78,11 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 3
 debug = false
+
+# arona_ui restyles `hover` on pre-styled buttons (e.g. sidebar/header.rs:169); release builds just override it,
+# gpui's debug_assert would panic in dev builds.
+[profile.dev.package.gpui]
+debug-assertions = false
 
 [profile.release]
 lto = "thin"

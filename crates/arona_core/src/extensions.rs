@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use url::Url;
 
-#[cfg(not(target_os = "android"))]
 use crate::browser_import::DetectedBrowserProfile;
 use crate::model::ProfileId;
 
@@ -355,7 +354,6 @@ pub fn download_store_crx(_store: StoreKind, _ext_id: &str) -> Result<Vec<u8>, S
 }
 
 /// Scans detected Chromium profiles for installed unpacked extensions under `Extensions/<id>/<version>/`.
-#[cfg(not(target_os = "android"))]
 pub fn discover_chromium_extensions(
     profiles: &[DetectedBrowserProfile],
 ) -> Vec<DiscoveredBrowserExtension> {

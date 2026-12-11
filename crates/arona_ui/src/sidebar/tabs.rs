@@ -324,7 +324,7 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
         .flex_none()
         .items_center()
         .justify_between()
-        .h(px(28.))
+        .h(spx(28.))
         .pl(px(8.))
         .rounded(px(8.))
         .on_hover(hover_flag(cx, |w| &mut w.hovered_pinned_hdr))
@@ -351,7 +351,7 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(11.))
+                .text_size(spx(11.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(pal.label)
                 .child(SharedString::from(space_name.to_uppercase())),
@@ -411,10 +411,10 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
                     .flex_none()
                     .items_center()
                     .px(px(6.))
-                    .h(px(20.))
+                    .h(spx(20.))
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .text_size(px(11.))
+                    .text_size(spx(11.))
                     .text_color(pal.label)
                     .hover(move |s| s.bg(pal.row_hover).text_color(pal.text))
                     .tooltip(pal.tip("Clear All Unpinned Today Tabs"))
@@ -431,7 +431,7 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
         .items_center()
         .gap(px(10.))
         .w_full()
-        .h(px(ROW_H))
+        .h(px(s.row_h))
         .px(px(8.))
         .rounded(px(8.))
         .cursor_pointer()
@@ -449,7 +449,7 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
             d.child(
                 div()
                     .flex_none()
-                    .text_size(px(11.))
+                    .text_size(spx(11.))
                     .text_color(pal.label)
                     .child(SharedString::from(new_tab_hint.replace('+', " "))),
             )
@@ -498,7 +498,7 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
         .overflow_hidden()
         .child(tabs_scroll.relative().with_animation(
             SharedString::from(format!("sb-space-fade-{}", win.space_switch_seq)),
-            Animation::new(Duration::from_millis(280)).with_easing(ease_out_cubic),
+            tween(arona_motion::Tween::Slide),
             move |el, delta| {
                 let t = delta.clamp(0.0, 1.0);
                 el.opacity(0.25 + 0.75 * t).left(px((1.0 - t) * 56.0 * dir))
@@ -535,7 +535,7 @@ fn pinned_nodes(
             let child_count = children.len();
             let folder_drop_bg = hex_rgba(s.theme.accent, 0.18);
             let is_live_folder = data.live_folders.iter().any(|lf| lf.folder_id == folder_id);
-            let open_h = calculate_nodes_height(children, &data.tabs);
+            let open_h = calculate_nodes_height(children, &data.tabs, s.row_h);
             let child_elements = pinned_nodes(children, s, win, cx);
 
             let pin_btn = square_btn(
@@ -559,7 +559,7 @@ fn pinned_nodes(
                 .items_center()
                 .gap(px(10.))
                 .px(px(8.))
-                .h(px(ROW_H))
+                .h(px(s.row_h))
                 .rounded(px(8.))
                 .cursor_pointer()
                 .text_color(if collapsed { pal.icon } else { pal.text })
@@ -669,7 +669,7 @@ fn pinned_nodes(
                 }))
                 .child(icon(Icon::ChevronRight, 14.0, pal.icon).with_spring(
                     SharedString::from(format!("folder-chev-{}", folder_id.0)),
-                    SpringAnimation::new(SpringConfig::new(300.0, 35.0, 1.0)).to(!collapsed),
+                    SpringAnimation::new(crate::theme_util::spring(arona_motion::SpringToken::Reveal)).to(!collapsed),
                     |el, phase| {
                         let t = phase.0.clamp(0.0, 1.0);
                         el.with_transformation(Transformation::rotate(radians(
@@ -715,11 +715,11 @@ fn pinned_nodes(
                             .rounded_full()
                             .bg(hex_rgba(0x10b981, 0.18))
                             .border_1()
-                            .border_color(hex_rgba(0x34d399, 0.45))
-                            .text_size(px(9.))
-                            .line_height(px(12.))
+                            .border_color(hex_rgba(tok(|t| t.success), 0.45))
+                            .text_size(spx(9.))
+                            .line_height(spx(12.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(hex_rgba(0x34d399, 0.98))
+                            .text_color(hex_rgba(tok(|t| t.success), 0.98))
                             .child("LIVE"),
                     )
                 })
@@ -727,7 +727,7 @@ fn pinned_nodes(
                     d.child(
                         div()
                             .flex_none()
-                            .text_size(px(11.))
+                            .text_size(spx(11.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.label)
                             .child(child_count.to_string()),
@@ -761,7 +761,7 @@ fn pinned_nodes(
                 .border_color(pal.guide)
                 .with_spring(
                     SharedString::from(format!("folder-children-{}", folder_id.0)),
-                    SpringAnimation::new(SpringConfig::new(300.0, 35.0, 1.0)).to(!collapsed),
+                    SpringAnimation::new(crate::theme_util::spring(arona_motion::SpringToken::Reveal)).to(!collapsed),
                     move |el, phase| {
                         let t = phase.0.clamp(0.0, 1.0);
                         if (collapsed && t <= 0.005) || open_h <= 0.0 {
@@ -880,7 +880,7 @@ fn tab_row(
         .items_center()
         .gap(px(10.))
         .px(px(8.))
-        .h(px(ROW_H))
+        .h(px(s.row_h))
         .rounded(px(8.))
         .border_1()
         .border_color(row_border)
@@ -1070,6 +1070,7 @@ fn tab_row(
     if win.seen_tab_ids.contains(&tid) {
         return Some(row_el.into_any_element());
     }
+    let row_h = s.row_h;
     Some(
         div()
             .w_full()
@@ -1078,10 +1079,10 @@ fn tab_row(
             .child(row_el)
             .with_animation(
                 SharedString::from(format!("{id_prefix}-enter")),
-                Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
-                |el, delta| {
+                tween(arona_motion::Tween::Settle),
+                move |el, delta| {
                     let d = delta.clamp(0.0, 1.0);
-                    el.h(px(ROW_H * (0.65 + 0.35 * d))).opacity(0.25 + 0.75 * d)
+                    el.h(px(row_h * (0.65 + 0.35 * d))).opacity(0.25 + 0.75 * d)
                 },
             )
             .into_any_element(),

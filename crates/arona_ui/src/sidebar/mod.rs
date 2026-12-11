@@ -12,12 +12,12 @@ use std::time::{Duration, Instant};
 
 use arona_core::url_util::display_host;
 use arona_core::{BrowserAction, DownloadStatus, FolderId, SidebarNode, SpaceId, Tab, TabId};
-use arona_motion::{ColorRgba, ease_out_cubic};
+use arona_motion::ColorRgba;
 use gpui::{
-    Animation, AnimationExt, AnyElement, AnyView, App, ClickEvent, Context, Div, ElementId,
+    AnimationExt, AnyElement, AnyView, App, ClickEvent, Context, Div, ElementId,
     FontWeight, Image, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Render,
-    Rgba, SharedString, SpringAnimation, SpringConfig, Stateful, StatefulInteractiveElement,
-    Styled, Transformation, Window, WindowControlArea, div, ease_out_quint, linear_color_stop,
+    Rgba, SharedString, SpringAnimation, Stateful, StatefulInteractiveElement,
+    Styled, Transformation, Window, WindowControlArea, div, linear_color_stop,
     linear_gradient, prelude::*, px, radians, relative, svg, transparent_black,
 };
 
@@ -26,18 +26,15 @@ use crate::command_bar::CommandBarMode;
 use crate::context_menu::{ContextMenuAction, ContextMenuItem, build_space_context_menu};
 use crate::state::{BrowserController, DrawerTab, SettingsSection, SidebarRename};
 use crate::theme_util::{
-    Icon, ctrl_svg as icon, format_bytes as format_dl_bytes, hex_rgba, icon_btn, orbit_glass,
-    render_site_glyph, subtle_white, text_tooltip, text_tooltip_gated, to_gpui_rgba,
+    Icon, tween, spring, ctrl_svg as icon, format_bytes as format_dl_bytes, hex_rgba, icon_btn,
+    orbit_glass, render_site_glyph, spx, subtle_white, text_tooltip, text_tooltip_gated,
+    to_gpui_rgba, tok, ts,
 };
 
-/// Height of a pinned/Today/folder row, and the vertical gap between rows.
-const ROW_H: f32 = 32.0;
+/// Vertical gap between rows (their height is the `row_h` token, see `Sb::row_h`).
 const ROW_GAP: f32 = 2.0;
 /// Space between the sidebar's blocks (design: 12px padding and 12px gap).
 const BLOCK_GAP: f32 = 12.0;
-
-/// Dark ink on accent-coloured surfaces (play button, profile avatar).
-const ON_ACCENT: u32 = 0x101114;
 
 /// Sidebar colours. The design's neutral greys (#1B1D22, #252932, #2A2D35 ... over #101114)
 /// are expressed as alphas of the theme's primary text colour, so they track the Space theme
@@ -79,7 +76,7 @@ impl Palette {
             chip: t(0.118),
             guide: t(0.136),
             accent,
-            on_accent: hex_rgba(ON_ACCENT, 1.0),
+            on_accent: hex_rgba(tok(|t| t.on_accent), 1.0),
             tip_rgb: (theme.sidebar_bg, theme.border, theme.text_primary),
         }
     }
@@ -98,6 +95,8 @@ struct Sb<'a> {
     pal: Palette,
     /// Narrow sidebar: smaller buttons, and secondary labels/badges are dropped.
     compact: bool,
+    /// Row height: the `row_h` token grown with the text scale.
+    row_h: f32,
     visible_ids: Vec<TabId>,
 }
 
@@ -177,7 +176,7 @@ impl Render for DragTabPreview {
             .child(SharedString::from(self.title.clone()))
             .with_animation(
                 "drag-tab-preview-fade",
-                Animation::new(Duration::from_millis(90)).with_easing(ease_out_quint()),
+                tween(arona_motion::Tween::Fade),
                 |el, delta| el.opacity(0.6 + 0.4 * delta.clamp(0.0, 1.0)),
             )
     }
@@ -272,7 +271,7 @@ fn hover_id<T: PartialEq + Copy + 'static>(
 fn reveal_host(
     host: Stateful<Div>,
     id: &'static str,
-    spring: SpringConfig,
+    spring_token: arona_motion::SpringToken,
     show: bool,
     total: f32,
     child: Option<AnyElement>,
@@ -280,7 +279,7 @@ fn reveal_host(
 ) -> impl IntoElement {
     host.with_spring(
         id,
-        SpringAnimation::new(spring).to(show),
+        SpringAnimation::new(spring(spring_token)).to(show),
         move |el, phase| {
             let t = phase.0.clamp(0.0, 1.0);
             if !show && t <= 0.01 {
@@ -328,7 +327,7 @@ fn hover_actions(
         ))
         .with_spring(
             anim_id,
-            SpringAnimation::new(SpringConfig::new(360.0, 38.0, 1.0)).to(shown),
+            SpringAnimation::new(spring(arona_motion::SpringToken::Edge)).to(shown),
             move |el, phase| {
                 let alpha = phase.0.clamp(0.0, 1.0);
                 if !shown && alpha < 0.02 {
@@ -430,7 +429,7 @@ fn render_site_icon(
                 .text_color(hex_rgba(theme.accent, 1.0))
                 .with_animation(
                     anim_id,
-                    Animation::new(Duration::from_millis(850)).repeat_synced(),
+                    tween(arona_motion::Tween::Spin),
                     |el, delta| {
                         el.with_transformation(Transformation::rotate(radians(
                             delta * std::f32::consts::TAU,
@@ -455,19 +454,19 @@ fn collect_folders(nodes: &[SidebarNode], out: &mut Vec<(FolderId, String)>) {
 }
 
 /// Computes the total pixel height occupied by a slice of pinned `SidebarNode`s: every
-/// rendered row (tab or folder header) is `ROW_H` plus the `ROW_GAP` that precedes it, and an
+/// rendered row (tab or folder header) is `row_h` plus the `ROW_GAP` that precedes it, and an
 /// open folder adds its descendants. Pinned ids missing from `tabs` render no row.
-fn calculate_nodes_height(nodes: &[SidebarNode], tabs: &HashMap<TabId, Tab>) -> f32 {
+fn calculate_nodes_height(nodes: &[SidebarNode], tabs: &HashMap<TabId, Tab>, row_h: f32) -> f32 {
     nodes
         .iter()
         .map(|node| match node {
             SidebarNode::Tab { tab_id } if !tabs.contains_key(tab_id) => 0.0,
-            SidebarNode::Tab { .. } => ROW_H + ROW_GAP,
+            SidebarNode::Tab { .. } => row_h + ROW_GAP,
             SidebarNode::Folder {
                 collapsed: true, ..
-            } => ROW_H + ROW_GAP,
+            } => row_h + ROW_GAP,
             SidebarNode::Folder { children, .. } => {
-                ROW_H + ROW_GAP + calculate_nodes_height(children, tabs)
+                row_h + ROW_GAP + calculate_nodes_height(children, tabs, row_h)
             }
         })
         .sum()
@@ -493,8 +492,8 @@ impl Reveal {
     /// Edge strip that arms the reveal, and the edge itself, which reveals at once.
     const EDGE: f32 = 8.0;
     const SLAM: f32 = 1.0;
-    const DWELL: Duration = Duration::from_millis(90);
-    const GRACE: Duration = Duration::from_millis(300);
+    const DWELL: Duration = arona_motion::timing::HOVER_DWELL;
+    const GRACE: Duration = arona_motion::timing::HOVER_GRACE;
     /// Slack right of the panel that still counts as inside, and the distance that hides at once.
     const MARGIN: f32 = 24.0;
     const FAR: f32 = 160.0;
@@ -569,17 +568,15 @@ pub fn render_sidebar(
     let ctrl = controller.read(cx);
     let data = &ctrl.data;
     let space = data.active_space();
-    let theme = space.map_or_else(
-        || arona_core::SpaceTheme::presets()[0].clone(),
-        |s| s.theme.clone(),
-    );
+    let theme = arona_core::appearance::active_theme(data);
     let accent_gpui = to_gpui_rgba(accent);
     let s = Sb {
         ctrl,
         space,
         pal: Palette::new(&theme, accent_gpui),
         theme,
-        compact: data.sidebar_width < 220.0,
+        compact: win.sidebar_open_w < 220.0,
+        row_h: tok(|t| t.row_h) * ts(),
         visible_ids: data.visible_tab_ids(),
     };
 
@@ -638,7 +635,7 @@ pub fn render_sidebar(
         .map(|(msg, _)| {
             div()
                 .flex_none()
-                .h(px(36.0 * toast_a))
+                .h(px((8.0 + 28.0 * ts()) * toast_a))
                 .pt(px(8.0 * toast_a))
                 .overflow_hidden()
                 .opacity(toast_a)
@@ -646,7 +643,7 @@ pub fn render_sidebar(
                     orbit_glass(
                         div()
                             .w_full()
-                            .h(px(28.))
+                            .h(spx(28.))
                             .px(px(10.))
                             .rounded(px(9.))
                             .flex()
@@ -675,7 +672,7 @@ pub fn render_sidebar(
                 )
         });
 
-    let target_sidebar_width = data.sidebar_width;
+    let target_sidebar_width = win.sidebar_open_w;
     let content_w = target_sidebar_width.max(160.0);
     let content_alpha =
         ((sidebar_width - 28.0) / (target_sidebar_width * 0.45).max(40.0)).clamp(0.0, 1.0);
@@ -698,7 +695,7 @@ pub fn render_sidebar(
                 .overflow_hidden()
                 .px(px(BLOCK_GAP))
                 .pb(px(BLOCK_GAP))
-                .text_size(px(13.))
+                .text_size(spx(13.))
                 .text_color(s.pal.text)
                 .opacity(content_alpha)
                 .when(content_alpha < 0.02, |d| d.invisible())
@@ -852,13 +849,13 @@ mod tests {
             collapsed,
             children: vec![leaf.clone(), leaf.clone()],
         };
-        let row = ROW_H + ROW_GAP;
-        assert_eq!(calculate_nodes_height(&[folder(true)], &map), row);
-        assert_eq!(calculate_nodes_height(&[folder(false)], &map), 3.0 * row);
+        let row = 32.0 + ROW_GAP;
+        assert_eq!(calculate_nodes_height(&[folder(true)], &map, 32.0), row);
+        assert_eq!(calculate_nodes_height(&[folder(false)], &map, 32.0), 3.0 * row);
         // Tabs missing from the map are not rendered.
         let gone = SidebarNode::Tab {
             tab_id: TabId::new(),
         };
-        assert_eq!(calculate_nodes_height(&[gone], &map), 0.0);
+        assert_eq!(calculate_nodes_height(&[gone], &map, 32.0), 0.0);
     }
 }

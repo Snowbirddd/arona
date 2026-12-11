@@ -1,0 +1,18 @@
+[package]
+name = "arona_android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "arona"
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+gpui.workspace = true
+gpui_android = { path = "../gpui_android" }
+log = "0.4"
+arona_core = { path = "../arona_core" }
+arona_engine = { path = "../arona_engine" }
+arona_ui = { path = "../arona_ui" }
+parking_lot.workspace = true

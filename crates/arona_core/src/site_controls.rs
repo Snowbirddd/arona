@@ -98,6 +98,9 @@ pub struct XControlPanelSettings {
     pub full_width_content: bool,
     #[serde(default = "default_true")]
     pub clean_tweet_links: bool,
+    /// Adds a download button to posts that contain a video or GIF.
+    #[serde(default = "default_true")]
+    pub download_media: bool,
 }
 
 impl Default for XControlPanelSettings {
@@ -119,6 +122,7 @@ impl Default for XControlPanelSettings {
             disable_video_looping: true,
             full_width_content: false,
             clean_tweet_links: true,
+            download_media: true,
         }
     }
 }
@@ -319,7 +323,7 @@ pub fn compile_x_control_panel_js(cfg: &XControlPanelSettings, host: &str) -> Op
     }
     if !cfg.enabled {
         return Some(format!(
-            "{}\n(() => {{ window.__aronaCpXCfg = null; }})();",
+            "{}\n(() => {{ window.__aronaCpXCfg = null; window.__aronaXDlApply && window.__aronaXDlApply(); }})();",
             compile_style_upsert_js("__arona_cp_x", "")
         ));
     }
@@ -366,6 +370,11 @@ pub fn compile_x_control_panel_js(cfg: &XControlPanelSettings, host: &str) -> Op
              [data-testid='like'] span[data-testid='app-text-transition-container'], \
              [data-testid='bookmark'] span[data-testid='app-text-transition-container'] \
              { visibility: hidden !important; }\n",
+        );
+    }
+    if cfg.download_media {
+        css.push_str(
+            ".arona-x-dl:hover { color: rgb(29, 155, 240) !important; background: rgba(29, 155, 240, 0.1) !important; }\n",
         );
     }
     if cfg.full_width_content {
@@ -431,6 +440,7 @@ pub fn compile_x_control_panel_js(cfg: &XControlPanelSettings, host: &str) -> Op
         if (c.disable_video_looping) {{
           document.querySelectorAll('video').forEach((v) => {{ if (v.loop) v.loop = false; }});
         }}
+        if (window.__aronaXDlApply) window.__aronaXDlApply();
       }} catch (_) {{}}
     }};
     if (!window.__aronaCpXInit) {{
@@ -461,8 +471,126 @@ pub fn compile_x_control_panel_js(cfg: &XControlPanelSettings, host: &str) -> Op
   }} catch (_) {{}}
 }})();"#
     );
-    Some(format!("{style_js}\n{runtime}"))
+    Some(format!("{style_js}\n{runtime}\n{X_DOWNLOAD_RUNTIME}"))
 }
+
+/// Page script that adds a download button to X posts with a video or GIF. It reads
+/// `window.__aronaCpXCfg` (null when the panel is off) and defines `window.__aronaXDlApply`.
+///
+/// Videos are blob streams, so the real MP4 links are collected from X's own API responses
+/// (the hook runs from document start) and matched to the player through its poster image id.
+/// GIFs are plain MP4 files and download directly. X serves GIFs as MP4, so they save as MP4.
+const X_DOWNLOAD_RUNTIME: &str = r#"(() => {
+  try {
+    const vids = (window.__aronaXVids = window.__aronaXVids || {});
+    if (!window.__aronaXHook) {
+      window.__aronaXHook = true;
+      const scan = (t) => {
+        if (typeof t !== 'string' || !t.includes('video.twimg.com')) return;
+        t = t.replace(/\\\//g, '/');
+        const re = /https:\/\/video\.twimg\.com\/(?:ext_tw_video|amplify_video)\/(\d+)\/[^"'\s\\]*?\.mp4[^"'\s\\]*/g;
+        let m;
+        while ((m = re.exec(t))) {
+          const r = /\/(\d+)x(\d+)\//.exec(m[0]);
+          const px = r ? r[1] * r[2] : 0;
+          if (!vids[m[1]] || px > vids[m[1]].px) vids[m[1]] = { url: m[0], px };
+        }
+      };
+      const of = window.fetch;
+      window.fetch = function (...a) {
+        const p = of.apply(this, a);
+        try {
+          const u = String((a[0] && a[0].url) || a[0]);
+          if (u.includes('/i/api/')) p.then((r) => r.clone().text().then(scan, () => {}), () => {});
+        } catch (_) {}
+        return p;
+      };
+      const send = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.send = function (...a) {
+        this.addEventListener('load', () => {
+          try {
+            if (this.responseURL.includes('/i/api/') && (this.responseType === '' || this.responseType === 'text')) scan(this.responseText);
+          } catch (_) {}
+        });
+        return send.apply(this, a);
+      };
+    }
+    const toast = (msg) => {
+      const d = document.createElement('div');
+      d.textContent = msg;
+      d.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#1d9bf0;color:#fff;padding:8px 14px;border-radius:8px;z-index:2147483647;font:14px sans-serif';
+      document.body.appendChild(d);
+      setTimeout(() => d.remove(), 2500);
+    };
+    const mediaUrl = (v) => {
+      const src = v.currentSrc || v.src || '';
+      if (/^https:\/\/video\.twimg\.com\/tweet_video\//.test(src)) return src;
+      const m = /_video_thumb\/(\d+)\//.exec(v.poster || '');
+      return m && vids[m[1]] ? vids[m[1]].url : null;
+    };
+    const download = async (art, btn) => {
+      const v = art.querySelector('video');
+      const url = v && mediaUrl(v);
+      if (!url) { toast('Video link not found. Reload the page and try again.'); return; }
+      const a0 = art.querySelector('time') && art.querySelector('time').closest('a');
+      const id = a0 && /\/status\/(\d+)/.exec(a0.getAttribute('href') || '');
+      btn.style.opacity = '0.5';
+      try {
+        const r = await fetch(url);
+        if (!r.ok) throw new Error(r.status);
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(await r.blob());
+        a.download = 'x-' + (id ? id[1] : Date.now()) + '.mp4';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      } catch (_) {
+        toast('Download failed.');
+      } finally {
+        btn.style.opacity = '';
+      }
+    };
+    window.__aronaXDlApply = () => {
+      const on = window.__aronaCpXCfg && window.__aronaCpXCfg.download_media;
+      document.querySelectorAll('article[data-testid="tweet"]').forEach((art) => { try {
+        const has = art.querySelector('.arona-x-dl');
+        if (!on) { if (has) has.remove(); return; }
+        if (has || !art.querySelector('video')) return;
+        // The action row is the group holding the reply button. The player's own controls are
+        // also role="group", so "last group in the post" can pick the wrong one.
+        const reply = art.querySelector('[data-testid="reply"]');
+        const bar = reply && reply.closest('[role="group"]');
+        if (!bar) return;
+        const gif = /\/tweet_video\//.test(art.querySelector('video').currentSrc || art.querySelector('video').src || '');
+        const btn = document.createElement('div');
+        btn.className = 'arona-x-dl';
+        btn.setAttribute('role', 'button');
+        btn.title = gif ? 'Download GIF (MP4)' : 'Download video';
+        btn.style.cssText = 'display:flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:9999px;cursor:pointer;color:rgb(113,118,123)';
+        // Built with the DOM API, not innerHTML: X may enforce Trusted Types.
+        const ns = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(ns, 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('width', '19');
+        svg.setAttribute('height', '19');
+        svg.setAttribute('fill', 'currentColor');
+        const path = document.createElementNS(ns, 'path');
+        path.setAttribute('d', 'M11 3h2v9.2l3.3-3.3 1.4 1.4L12 16l-5.7-5.7 1.4-1.4 3.3 3.3V3zM5 19h14v2H5v-2z');
+        svg.appendChild(path);
+        btn.appendChild(svg);
+        btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); download(art, btn); });
+        // Put it right after the like button, in the open row, away from the bookmark/share cluster.
+        const like = art.querySelector('[data-testid="like"], [data-testid="unlike"]');
+        let slot = like;
+        while (slot && slot.parentElement !== bar) slot = slot.parentElement;
+        if (slot) bar.insertBefore(btn, slot.nextSibling);
+        else bar.insertBefore(btn, bar.lastElementChild);
+      } catch (e) { console.warn('[arona] download button', e); } });
+    };
+    window.__aronaXDlApply();
+  } catch (_) {}
+})();"#;
 
 /// Compiles the native Control Panel for YouTube CSS + DOM helpers (returns `None` on non-YouTube hosts).
 pub fn compile_youtube_control_panel_js(
@@ -795,6 +923,7 @@ mod tests {
         assert!(enabled_js.contains("header[role='banner']"));
         assert!(enabled_js.contains("main[role='main']"));
         assert!(enabled_js.contains("max-width: none !important;"));
+        assert!(enabled_js.contains("arona-x-dl"));
 
         let mut yt = YouTubeControlPanelSettings::default();
         assert!(compile_youtube_control_panel_js(&yt, "example.com").is_none());

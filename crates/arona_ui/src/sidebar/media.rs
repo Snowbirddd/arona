@@ -36,16 +36,16 @@ pub(super) fn render(
         }
     }
     let settled = win.media_settled.clone();
-    // Card: 10 + 32 (title row) + 6 + 32 (controls) + 6 = 86px, plus 8px above it.
+    // Card: 10 + 32 (title row, grows with the text) + 6 + 32 (controls) + 6 = 86px, plus 8px above it.
     reveal_host(
         div()
             .id("sb-mini-media-host")
             .flex_none()
             .on_hover(hover_flag(cx, |w| &mut w.media_panel_hovered)),
         "sb-mini-media-wrap",
-        SpringConfig::new(280.0, 34.0, 1.0),
+        arona_motion::SpringToken::Reveal,
         media_tab.is_some(),
-        86.0 + 8.0,
+        86.0 + 8.0 + 32.0 * (ts() - 1.0),
         win.last_media_snapshot.clone().map(|m| card(s, m, cx)),
         move || settled.set(true),
     )
@@ -87,7 +87,7 @@ fn card(s: &Sb, m: MediaSnapshot, cx: &Context<BrowserWindow>) -> AnyElement {
             div()
                 .flex()
                 .flex_none()
-                .h(px(32.))
+                .h(spx(32.))
                 .items_center()
                 .gap(px(4.))
                 .child(
@@ -117,7 +117,7 @@ fn card(s: &Sb, m: MediaSnapshot, cx: &Context<BrowserWindow>) -> AnyElement {
                                 .min_w_0()
                                 .child(
                                     div()
-                                        .line_height(px(17.))
+                                        .line_height(spx(17.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text)
                                         .truncate()
@@ -125,8 +125,8 @@ fn card(s: &Sb, m: MediaSnapshot, cx: &Context<BrowserWindow>) -> AnyElement {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(11.))
-                                        .line_height(px(15.))
+                                        .text_size(spx(11.))
+                                        .line_height(spx(15.))
                                         .text_color(pal.label)
                                         .truncate()
                                         .child(SharedString::from(format!("{site} · {status}"))),

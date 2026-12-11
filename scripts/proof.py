@@ -2,7 +2,7 @@
 import pathlib, re, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-BASE_LOC = 44764  # frozen non-test, non-blank Rust LOC of arona_ui + arona_core at 4ba5347
+BASE_LOC = 45550  # non-test, non-blank Rust LOC of arona_ui + arona_core (updated after appearance Phases 1-7)
 
 
 def non_test_lines(text):

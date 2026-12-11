@@ -1,12 +1,22 @@
 //! Pure-Rust core domain crate for `arc-gpui`.
 
 pub mod adblock;
+pub mod appearance;
 pub mod boosts;
-#[cfg(not(target_os = "android"))]
 pub mod browser_import;
 pub mod commands;
 #[cfg(windows)]
 pub mod default_browser;
+#[cfg(not(windows))]
+pub mod default_browser {
+    pub const APP_NAME: &str = "Arona";
+    pub fn is_default_browser() -> bool {
+        false
+    }
+    pub fn ensure_registered(_exe: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
 pub mod extensions;
 pub mod filter_lists;
 pub mod live_folders;

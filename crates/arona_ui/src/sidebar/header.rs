@@ -57,8 +57,8 @@ fn badge(text: &'static str, pal: Palette) -> Div {
         .py(px(3.))
         .rounded(px(6.))
         .bg(pal.chip)
-        .text_size(px(11.))
-        .line_height(px(13.))
+        .text_size(spx(11.))
+        .line_height(spx(13.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(pal.badge_text)
         .child(text)
@@ -84,7 +84,7 @@ pub(super) fn render(s: &Sb, is_maximized: bool, cx: &Context<BrowserWindow>) ->
         .flex_none()
         .items_center()
         .gap(px(2.))
-        .h(px(crate::content_frame::TOP_CHROME_HEIGHT))
+        .h(px(crate::content_frame::top_chrome_h()))
         .child(
             nav_btn("sb-collapse", Icon::Sidebar, true, "Hide Sidebar (Ctrl+S)")
                 .on_click(on_ctrl(cx, |c, cx| c.toggle_sidebar(cx))),
@@ -94,7 +94,7 @@ pub(super) fn render(s: &Sb, is_maximized: bool, cx: &Context<BrowserWindow>) ->
                 .flex_1()
                 .min_w(px(8.))
                 .when(!is_maximized, |d| {
-                    d.h(px(crate::content_frame::TOP_CHROME_HEIGHT - 4.0))
+                    d.h(px(crate::content_frame::top_chrome_h() - 4.0))
                 })
                 .when(is_maximized, |d| d.h_full())
                 .window_control_area(WindowControlArea::Drag),
@@ -155,7 +155,7 @@ pub(super) fn render(s: &Sb, is_maximized: bool, cx: &Context<BrowserWindow>) ->
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(14.))
+                .text_size(spx(14.))
                 .text_color(pal.text)
                 .truncate()
                 .child(SharedString::from(url_display)),
@@ -303,7 +303,7 @@ pub(super) fn render(s: &Sb, is_maximized: bool, cx: &Context<BrowserWindow>) ->
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(12.))
+                .text_size(spx(12.))
                 .text_color(pal.label)
                 .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface_hover))
                 .child("Drop tab here for Favorites")

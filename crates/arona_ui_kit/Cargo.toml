@@ -1,0 +1,22 @@
+[package]
+name = "arona_ui_kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+arona_motion = { path = "../arona_motion" }
+arona_core = { path = "../arona_core" }
+arona_engine = { path = "../arona_engine" }
+gpui.workspace = true
+unicode-segmentation.workspace = true
+raw-window-handle.workspace = true
+parking_lot.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rfd.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

@@ -3,7 +3,19 @@
 //! Uses sub-stepped semi-implicit Euler integration (`MAX_SUBSTEP = 1 / 240s`)
 //! so spring curves remain unconditionally stable across 60Hz–360Hz displays.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+mod tokens;
+pub use tokens::*;
+
+/// Scales a tween duration in milliseconds; reduced motion or zero scale returns zero.
+pub fn scale_duration_ms(base_ms: u64, duration_scale: f32, reduced: bool) -> Duration {
+    if reduced || duration_scale <= 0.0 || duration_scale.is_nan() {
+        return Duration::ZERO;
+    }
+    let scaled = (base_ms as f32 * duration_scale.clamp(0.0, 2.0)).round().max(0.0) as u64;
+    Duration::from_millis(scaled)
+}
 
 const MAX_SUBSTEP_SECS: f32 = 1.0 / 240.0;
 const MAX_FRAME_DT_SECS: f32 = 0.033;
@@ -170,6 +182,11 @@ impl Spring {
         self.settled = true;
     }
 
+    /// Snaps the spring directly to its current target.
+    pub fn snap_to_target(&mut self) {
+        self.snap(self.target);
+    }
+
     /// Adds an instantaneous velocity impulse (e.g. from drag release).
     pub fn impulse(&mut self, delta_velocity: f32) {
         self.velocity += delta_velocity;
@@ -196,10 +213,25 @@ impl Spring {
 
     /// Advances the spring simulation by `dt_secs`. Returns `true` if still animating.
     pub fn step(&mut self, dt_secs: f32) -> bool {
+        self.step_with_cap(dt_secs, MAX_FRAME_DT_SECS)
+    }
+
+    /// Advances the spring scaled by `duration_scale` (smaller = faster), or snaps if `reduced`
+    /// or `duration_scale <= 0.0`.
+    pub fn step_scaled(&mut self, dt_secs: f32, duration_scale: f32, reduced: bool) -> bool {
+        if reduced || duration_scale <= 0.0 || duration_scale.is_nan() {
+            self.snap_to_target();
+            return false;
+        }
+        let scale = duration_scale.clamp(0.1, 2.0);
+        self.step_with_cap(dt_secs / scale, MAX_FRAME_DT_SECS / scale)
+    }
+
+    fn step_with_cap(&mut self, dt_secs: f32, max_dt: f32) -> bool {
         if self.settled {
             return false;
         }
-        let mut remaining = dt_secs.clamp(0.0, MAX_FRAME_DT_SECS);
+        let mut remaining = dt_secs.clamp(0.0, max_dt);
         if remaining <= 0.0 {
             return !self.settled;
         }
@@ -318,6 +350,13 @@ impl ColorSpring {
         self.a.snap(color.a);
     }
 
+    pub fn snap_to_target(&mut self) {
+        self.r.snap_to_target();
+        self.g.snap_to_target();
+        self.b.snap_to_target();
+        self.a.snap_to_target();
+    }
+
     pub fn value(&self) -> ColorRgba {
         ColorRgba {
             r: self.r.value().clamp(0.0, 1.0),
@@ -337,6 +376,15 @@ impl ColorSpring {
         active |= self.g.step(dt_secs);
         active |= self.b.step(dt_secs);
         active |= self.a.step(dt_secs);
+        active
+    }
+
+    pub fn step_scaled(&mut self, dt_secs: f32, duration_scale: f32, reduced: bool) -> bool {
+        let mut active = false;
+        active |= self.r.step_scaled(dt_secs, duration_scale, reduced);
+        active |= self.g.step_scaled(dt_secs, duration_scale, reduced);
+        active |= self.b.step_scaled(dt_secs, duration_scale, reduced);
+        active |= self.a.step_scaled(dt_secs, duration_scale, reduced);
         active
     }
 }
@@ -476,5 +524,25 @@ mod tests {
         assert_eq!(reload_nudge_turn(0.0), 0.0);
         assert!((reload_nudge_turn(0.34) - 0.2).abs() < 1e-3);
         assert!(reload_nudge_turn(1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn scaled_motion_and_reduced_motion() {
+        assert_eq!(scale_duration_ms(200, 1.0, false), Duration::from_millis(200));
+        assert_eq!(scale_duration_ms(200, 0.5, false), Duration::from_millis(100));
+        assert_eq!(scale_duration_ms(200, 2.0, false), Duration::from_millis(400));
+        assert_eq!(scale_duration_ms(200, 1.0, true), Duration::ZERO);
+        assert_eq!(scale_duration_ms(200, 0.0, false), Duration::ZERO);
+
+        let mut s = Spring::new(0.0, SpringPreset::Sidebar);
+        s.set_target(100.0);
+        assert!(!s.step_scaled(1.0 / 60.0, 1.0, true));
+        assert_eq!(s.value(), 100.0);
+        assert!(s.is_settled());
+
+        let mut cs = ColorSpring::from_hex(0x000000, SpringPreset::SpaceSwipe);
+        cs.set_target_hex(0xFFFFFF);
+        assert!(!cs.step_scaled(1.0 / 60.0, 0.0, false));
+        assert_eq!(cs.value().to_u32_rgb(), 0xFFFFFF);
     }
 }

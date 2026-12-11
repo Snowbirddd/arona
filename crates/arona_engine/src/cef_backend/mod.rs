@@ -772,7 +772,7 @@ impl WebEngine for CefEngine {
     }
 
     fn toggle_maximize(&self, parent: ParentWindowHandle) {
-        let ParentWindowHandle::Win32(raw) = parent;
+        let ParentWindowHandle::Win32(raw) = parent else { return };
         if raw != 0 {
             let hwnd = HWND(raw as *mut core::ffi::c_void);
             unsafe {
@@ -787,7 +787,7 @@ impl WebEngine for CefEngine {
     }
 
     fn is_parent_minimized(&self, parent: ParentWindowHandle) -> bool {
-        let ParentWindowHandle::Win32(raw) = parent;
+        let ParentWindowHandle::Win32(raw) = parent else { return false };
         if raw != 0 {
             return unsafe { IsIconic(HWND(raw as *mut core::ffi::c_void)).as_bool() };
         }
@@ -811,7 +811,7 @@ impl WebEngine for CefEngine {
     }
 
     fn reparent_view(&self, tab_id: TabId, new_parent: ParentWindowHandle) {
-        let ParentWindowHandle::Win32(new_raw) = new_parent;
+        let ParentWindowHandle::Win32(new_raw) = new_parent else { return };
         if new_raw == 0 {
             return;
         }
@@ -846,7 +846,7 @@ impl WebEngine for CefEngine {
     }
 
     fn set_window_hidden_for(&self, parent: ParentWindowHandle, hidden: bool) {
-        let ParentWindowHandle::Win32(parent_raw) = parent;
+        let ParentWindowHandle::Win32(parent_raw) = parent else { return };
         if parent_raw == 0 {
             return;
         }

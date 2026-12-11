@@ -1,0 +1,26 @@
+[package]
+name = "arona_state"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+arona_motion = { path = "../arona_motion" }
+arona_core = { path = "../arona_core" }
+arona_engine = { path = "../arona_engine" }
+arona_ui_kit = { path = "../arona_ui_kit" }
+gpui.workspace = true
+unicode-segmentation.workspace = true
+raw-window-handle.workspace = true
+parking_lot.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+flume.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rfd.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

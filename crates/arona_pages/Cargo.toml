@@ -1,0 +1,17 @@
+[package]
+name = "arona_pages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+arona_motion = { path = "../arona_motion" }
+arona_core = { path = "../arona_core" }
+arona_engine = { path = "../arona_engine" }
+arona_ui_kit = { path = "../arona_ui_kit" }
+arona_state = { path = "../arona_state" }
+gpui.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+flume.workspace = true

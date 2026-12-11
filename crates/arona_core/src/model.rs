@@ -253,12 +253,35 @@ pub struct SpaceTheme {
     pub text_primary: u32,
     pub text_muted: u32,
     pub border: u32,
+    /// Colour pins for this Space only (see `appearance::resolve`); empty is not written.
+    #[serde(
+        default,
+        deserialize_with = "crate::appearance::de_colors",
+        skip_serializing_if = "crate::appearance::ColorOverrides::is_empty"
+    )]
+    pub overrides: crate::appearance::ColorOverrides,
+    /// Per-Space New Tab Page overrides; empty is not written.
+    #[serde(
+        default,
+        deserialize_with = "crate::appearance::de_ntp",
+        skip_serializing_if = "crate::appearance::NewTabPrefs::is_empty"
+    )]
+    pub ntp: crate::appearance::NewTabPrefs,
 }
 
 /// Name of the user's own theme (see `BrowserData::custom_theme`).
 pub const CUSTOM_THEME_NAME: &str = "Custom";
 
 impl SpaceTheme {
+    /// Takes `new`'s name and colours, keeping this Space's own colour and NTP pins.
+    pub fn replace_keeping_pins(&mut self, new: SpaceTheme) {
+        *self = SpaceTheme {
+            overrides: self.overrides,
+            ntp: self.ntp,
+            ..new
+        };
+    }
+
     /// Colour themes named after Blue Archive characters.
     pub fn presets() -> Vec<Self> {
         vec![
@@ -271,6 +294,8 @@ impl SpaceTheme {
                 text_primary: 0xf0f8ff,
                 text_muted: 0x93acc9,
                 border: 0x2b3c61,
+                overrides: Default::default(),
+                ntp: Default::default(),
             },
             Self {
                 name: "Hina".to_owned(),
@@ -281,6 +306,8 @@ impl SpaceTheme {
                 text_primary: 0xf5f0ff,
                 text_muted: 0xab9bc8,
                 border: 0x3b2d5c,
+                overrides: Default::default(),
+                ntp: Default::default(),
             },
             Self {
                 name: "Shiroko".to_owned(),
@@ -291,6 +318,8 @@ impl SpaceTheme {
                 text_primary: 0xeef9fb,
                 text_muted: 0x8fb0b8,
                 border: 0x28464f,
+                overrides: Default::default(),
+                ntp: Default::default(),
             },
             Self {
                 name: "Midori".to_owned(),
@@ -301,6 +330,8 @@ impl SpaceTheme {
                 text_primary: 0xecfdf3,
                 text_muted: 0x8cb59e,
                 border: 0x274c3a,
+                overrides: Default::default(),
+                ntp: Default::default(),
             },
             Self {
                 name: "Aru".to_owned(),
@@ -311,6 +342,8 @@ impl SpaceTheme {
                 text_primary: 0xfff1f2,
                 text_muted: 0xc49aa0,
                 border: 0x592c35,
+                overrides: Default::default(),
+                ntp: Default::default(),
             },
             Self {
                 name: "Hoshino".to_owned(),
@@ -321,6 +354,8 @@ impl SpaceTheme {
                 text_primary: 0xfff0f7,
                 text_muted: 0xc59db5,
                 border: 0x573350,
+                overrides: Default::default(),
+                ntp: Default::default(),
             },
             Self {
                 name: "Asuna".to_owned(),
@@ -331,6 +366,8 @@ impl SpaceTheme {
                 text_primary: 0xfffaeb,
                 text_muted: 0xc2b28e,
                 border: 0x52432a,
+                overrides: Default::default(),
+                ntp: Default::default(),
             },
             Self {
                 name: "Plana".to_owned(),
@@ -341,6 +378,8 @@ impl SpaceTheme {
                 text_primary: 0xf4f2fb,
                 text_muted: 0x9a97ad,
                 border: 0x24242f,
+                overrides: Default::default(),
+                ntp: Default::default(),
             },
             Self {
                 name: "Kuroko".to_owned(),
@@ -351,6 +390,20 @@ impl SpaceTheme {
                 text_primary: 0xf4f4f5,
                 text_muted: 0x8e8e93,
                 border: 0x222226,
+                overrides: Default::default(),
+                ntp: Default::default(),
+            },
+            Self {
+                name: "Daylight".to_owned(),
+                frame_bg: 0xeaf0f6,
+                sidebar_bg: 0xf4f7fb,
+                surface_bg: 0xffffff,
+                accent: 0x0284c7,
+                text_primary: 0x0f172a,
+                text_muted: 0x475569,
+                border: 0xcbd5e1,
+                overrides: Default::default(),
+                ntp: Default::default(),
             },
         ]
     }
@@ -1227,7 +1280,7 @@ const fn default_game_mode() -> bool {
     true
 }
 
-const fn default_sidebar_width() -> f32 {
+pub(crate) const fn default_sidebar_width() -> f32 {
     256.0
 }
 
@@ -1396,6 +1449,14 @@ pub struct BrowserData {
     /// Per-host page zoom (normalized host -> factor in `ZOOM_MIN..=ZOOM_MAX`; 1.0 is never stored).
     #[serde(default)]
     pub site_zoom: HashMap<String, f64>,
+    /// Unified appearance settings (see `appearance.rs`); local only, not synced. Untouched, it is
+    /// not written.
+    #[serde(
+        default,
+        deserialize_with = "crate::appearance::de_appearance",
+        skip_serializing_if = "crate::appearance::Appearance::is_default"
+    )]
+    pub appearance: crate::appearance::Appearance,
 }
 
 /// Bundled Arona desktop icon presets: `(id, display_label)`.
@@ -1546,6 +1607,7 @@ impl BrowserData {
             media_controls_excluded_hosts: Vec::new(),
             hibernation_excluded_hosts: Vec::new(),
             site_zoom: HashMap::new(),
+            appearance: Default::default(),
         }
     }
 
@@ -1747,7 +1809,7 @@ impl BrowserData {
             for space in &mut self.spaces {
                 let theme = &space.theme;
                 if theme.name == name && theme.sidebar_bg == sidebar && theme.accent == accent {
-                    space.theme = new.clone();
+                    space.theme.replace_keeping_pins(new.clone());
                 }
             }
             if let Some(label) = self.theme_names.remove(name) {

@@ -627,6 +627,8 @@ fn space_theme_from_zen(space: &ZenSpace, fallback_idx: usize) -> SpaceTheme {
                 text_primary: base.text_primary,
                 text_muted: base.text_muted,
                 border,
+                overrides: Default::default(),
+                ntp: Default::default(),
             };
         }
     }

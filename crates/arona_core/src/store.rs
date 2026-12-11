@@ -9,6 +9,10 @@ use crate::model::BrowserData;
 /// Returns the active local data directory (`%LOCALAPPDATA%\arona` on fresh installs,
 /// preserving existing `%LOCALAPPDATA%\arc-gpui` state/vault/cookies if present).
 pub(crate) fn default_data_dir() -> PathBuf {
+    // Android has no `data_local_dir`; the host points this at the app's private files dir.
+    if let Some(dir) = std::env::var_os("ARONA_DATA_DIR") {
+        return PathBuf::from(dir);
+    }
     let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
     let arona_dir = base.join("arona");
     let legacy_dir = base.join("arc-gpui");

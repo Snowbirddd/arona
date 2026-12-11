@@ -1,0 +1,969 @@
+use crate::theme_util::spx;
+use crate::theme_util::ink;
+use super::*;
+
+const fn top_bar_icon(item: TopBarItem) -> Icon {
+    match item {
+        TopBarItem::Navigation => Icon::Reload,
+        TopBarItem::CopyUrl => Icon::Link,
+        TopBarItem::Shield => Icon::Shield,
+        TopBarItem::Boosts => Icon::Pencil,
+        TopBarItem::Favorite => Icon::Bookmark,
+        TopBarItem::SplitView => Icon::Split,
+        TopBarItem::FindInPage => Icon::Search,
+        TopBarItem::DevTools => Icon::Code,
+        TopBarItem::ReaderMode => Icon::Reader,
+        TopBarItem::Screenshot => Icon::Camera,
+        TopBarItem::Extensions => Icon::Extensions,
+        TopBarItem::Settings => Icon::Settings,
+    }
+}
+
+pub(super) fn render_general_section(
+    win: &PagesView,
+    theme: &SpaceTheme,
+    cx: &mut Context<PagesView>,
+) -> AnyElement {
+    let retard_mode = win.controller.read(cx).data.retard_mode;
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(16.))
+        .child(section_heading(
+            "General",
+            "Everyday basics: your search engine, spell check, videos, and default browser.",
+            theme,
+        ))
+        .children(render_browser_pref_cards(win, theme, cx))
+        .child(
+            section_card(theme)
+                .child(card_title("Just for fun", theme))
+                .child(toggle_row(
+                    "set-retard-mode",
+                    "Retard-mode",
+                    "Comic Sans everywhere and silly messages (purely cosmetic)",
+                    retard_mode,
+                    theme,
+                    |this, _, _, cx| {
+                        this.controller.update(cx, |c, cx| {
+                            c.data.retard_mode = !c.data.retard_mode;
+                            c.save_now();
+                            cx.notify();
+                        });
+                    },
+                    cx,
+                )),
+        )
+        .into_any_element()
+}
+
+/// One setting: bold label and one plain sentence on the left, its control on the right.
+pub(super) fn setting_row(
+    label: &str,
+    desc: impl Into<SharedString>,
+    control: impl IntoElement,
+    theme: &SpaceTheme,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(card_title(label, theme).font_weight(FontWeight::SEMIBOLD))
+                .child(card_note(desc, theme)),
+        )
+        .child(div().flex().flex_none().items_center().gap(px(6.)).child(control))
+}
+
+/// Label and helper sentence stacked above a wrapping row of choices.
+pub(super) fn choice_group(
+    label: &str,
+    desc: impl Into<SharedString>,
+    choices: Vec<impl IntoElement>,
+    theme: &SpaceTheme,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(card_title(label, theme).font_weight(FontWeight::SEMIBOLD))
+                .child(card_note(desc, theme)),
+        )
+        .child(div().flex().flex_wrap().gap(px(8.)).children(choices))
+}
+
+const SPELLCHECK_LANGUAGES: &[(&str, &str)] = &[
+    ("en-US", "English (US)"),
+    ("en-GB", "English (UK)"),
+    ("de-DE", "Deutsch"),
+    ("fr-FR", "Français"),
+    ("es-ES", "Español"),
+    ("it-IT", "Italiano"),
+    ("nl-NL", "Nederlands"),
+    ("pt-BR", "Português (BR)"),
+    ("pl-PL", "Polski"),
+    ("sv-SE", "Svenska"),
+    ("ru-RU", "Русский"),
+];
+
+/// Search, Writing, Videos, and Default browser cards for the General section.
+fn render_browser_pref_cards(
+    win: &PagesView,
+    theme: &SpaceTheme,
+    cx: &mut Context<PagesView>,
+) -> Vec<AnyElement> {
+    let active_profile = win.controller.read(cx).data.active_profile().clone();
+    let engine_btns: Vec<_> = SearchEngine::presets()
+        .into_iter()
+        .enumerate()
+        .map(|(i, eng)| {
+            let is_cur = eng == active_profile.search_engine;
+            let label = eng.label().to_owned();
+            pill_btn(
+                SharedString::from(format!("set-gen-eng-{i}")),
+                &label,
+                is_cur,
+                theme,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.controller.update(cx, |c, cx| {
+                    let pid = c.data.active_profile().id;
+                    if let Some(p) = c.data.profile_mut(pid) {
+                        p.search_engine = eng.clone();
+                    }
+                    c.save_now();
+                    cx.notify();
+                });
+            }))
+        })
+        .collect();
+
+    let (suggest_on, spell_on, spell_langs, engine_label) = {
+        let d = &win.controller.read(cx).data;
+        (
+            d.search_suggestions,
+            d.spellcheck_enabled,
+            d.spellcheck_languages.clone(),
+            d.active_profile().search_engine.label().to_owned(),
+        )
+    };
+    let is_default = arona_core::default_browser::is_default_browser();
+    let auto_pip_on = win.controller.read(cx).data.auto_pip;
+    let efficiency_on = win.controller.read(cx).data.efficiency_mode;
+    let game_mode_on = win.controller.read(cx).data.game_mode;
+
+    let lang_btns: Vec<_> = SPELLCHECK_LANGUAGES
+        .iter()
+        .map(|&(code, label)| {
+            pill_btn(
+                SharedString::from(format!("spell-lang-{code}")),
+                label,
+                spell_langs.iter().any(|l| l == code),
+                theme,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.controller
+                    .update(cx, |c, cx| c.toggle_spellcheck_language(code, cx));
+            }))
+        })
+        .collect();
+
+    vec![
+        section_card(theme)
+            .child(card_title("Search", theme))
+            .child(choice_group(
+                "Search engine",
+                format!(
+                    "Used when you type something that isn't a web address. Applies to the \"{}\" profile.",
+                    active_profile.name
+                ),
+                engine_btns,
+                theme,
+            ))
+            .child(setting_row(
+                "Search suggestions",
+                format!(
+                    "Shows ideas as you type in the Command Bar. When on, what you type (except web addresses) is sent to {engine_label}."
+                ),
+                pill_btn("set-suggest", if suggest_on { "On" } else { "Off" }, suggest_on, theme)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.controller
+                            .update(cx, |c, cx| c.set_search_suggestions(!suggest_on, cx));
+                    })),
+                theme,
+            ))
+            .into_any_element(),
+        section_card(theme)
+            .child(card_title("Writing", theme))
+            .child(setting_row(
+                "Spell check",
+                "Underlines misspelled words as you type. Right-click a word for fixes.",
+                pill_btn("set-spell", if spell_on { "On" } else { "Off" }, spell_on, theme)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.controller
+                            .update(cx, |c, cx| c.set_spellcheck_enabled(!spell_on, cx));
+                    })),
+                theme,
+            ))
+            .when(spell_on, |d| {
+                d.child(choice_group(
+                    "Languages",
+                    "Pick every language you write in.",
+                    lang_btns,
+                    theme,
+                ))
+            })
+            .into_any_element(),
+        section_card(theme)
+            .child(card_title("Videos", theme))
+            .child(setting_row(
+                "Picture-in-Picture when you switch tabs",
+                "A playing video keeps going in a small floating window, and moves back when you return to its tab.",
+                pill_btn("set-auto-pip", if auto_pip_on { "On" } else { "Off" }, auto_pip_on, theme)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.controller
+                            .update(cx, |c, cx| c.set_auto_pip(!auto_pip_on, cx));
+                    })),
+                theme,
+            ))
+            .into_any_element(),
+        render_playback_controls_card(win, theme, cx),
+        section_card(theme)
+            .child(card_title("Performance", theme))
+            .child(setting_row(
+                "Efficiency mode",
+                "Uses less memory and power: background tabs sleep after 1 minute instead of 5, and at most 3 tabs stay loaded instead of 8. A sleeping tab reloads when you open it.",
+                pill_btn("set-efficiency", if efficiency_on { "On" } else { "Off" }, efficiency_on, theme)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.controller
+                            .update(cx, |c, cx| c.set_efficiency_mode(!efficiency_on, cx));
+                    })),
+                theme,
+            ))
+            .child(setting_row(
+                "Game mode",
+                "While a full-screen or borderless game is on screen, Arona gives it priority on the graphics card and processor and puts idle tabs to sleep. Visible pages and videos keep playing.",
+                pill_btn("set-game-mode", if game_mode_on { "On" } else { "Off" }, game_mode_on, theme)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.controller
+                            .update(cx, |c, cx| c.set_game_mode(!game_mode_on, cx));
+                    })),
+                theme,
+            ))
+            .into_any_element(),
+        section_card(theme)
+            .child(card_title("Default browser", theme))
+            .child(if is_default {
+                setting_row(
+                    "Arona is your default browser",
+                    "Links you open from other apps open here.",
+                    div(),
+                    theme,
+                )
+            } else {
+                setting_row(
+                    "Arona is not your default browser",
+                    "Make it the default so links from other apps open here. Windows will ask you to confirm.",
+                    pill_btn("set-default-browser", "Make default", true, theme).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.controller.update(cx, |c, cx| c.make_default_browser(cx));
+                        }),
+                    ),
+                    theme,
+                )
+            })
+            .into_any_element(),
+    ]
+}
+
+/// Site exclusion list for the sidebar Mini Media Player playback controls.
+fn render_playback_controls_card(
+    win: &PagesView,
+    theme: &SpaceTheme,
+    cx: &mut Context<PagesView>,
+) -> AnyElement {
+    let excluded_hosts = win
+        .controller
+        .read(cx)
+        .data
+        .media_controls_excluded_hosts
+        .clone();
+
+    let input_row = win.settings_inputs.as_ref().map(|inputs| {
+        let input = inputs.media_exclude_host.clone();
+        let input_for_click = input.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(div().flex_1().min_w_0().child(input))
+            .child(
+                pill_btn("set-media-exclude-add", "Exclude", true, theme).on_click(cx.listener(
+                    move |this, _: &ClickEvent, window, cx| {
+                        let raw = input_for_click.read(cx).text().trim().to_owned();
+                        if raw.is_empty() {
+                            return;
+                        }
+                        input_for_click.update(cx, |tf, cx| tf.set_text("", window, cx));
+                        this.controller.update(cx, |c, cx| {
+                            if c.data.add_media_controls_excluded_host(&raw).is_some() {
+                                c.save_now();
+                                cx.notify();
+                            }
+                        });
+                    },
+                )),
+            )
+    });
+
+    let list_el: AnyElement = if excluded_hosts.is_empty() {
+        card_note("No excluded sites yet.", theme).into_any_element()
+    } else {
+        let rows: Vec<_> = excluded_hosts
+            .into_iter()
+            .enumerate()
+            .map(|(i, host)| {
+                let host_for_rm = host.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded_md()
+                    .bg(hex_rgba(linear_ctrl(), 0.6))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(hex_rgba(ink(0xE8ECF4, false), 0.92))
+                            .child(host),
+                    )
+                    .child(
+                        pill_btn(
+                            SharedString::from(format!("set-media-exclude-rm-{i}")),
+                            "Remove",
+                            false,
+                            theme,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.controller.update(cx, |c, cx| {
+                                if c.data.remove_media_controls_excluded_host(&host_for_rm) {
+                                    c.save_now();
+                                    cx.notify();
+                                }
+                            });
+                        })),
+                    )
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .children(rows)
+            .into_any_element()
+    };
+
+    section_card(theme)
+        .child(card_title("Playback controls", theme))
+        .child(card_note(
+            "Excluded sites will not show the sidebar mini media player when playing in the background.",
+            theme,
+        ))
+        .children(input_row)
+        .child(list_el)
+        .into_any_element()
+}
+
+pub(super) fn render_appearance_section(
+    win: &PagesView,
+    theme: &SpaceTheme,
+    cx: &mut Context<PagesView>,
+) -> AnyElement {
+    let (
+        space,
+        spaces_count,
+        hidden_items,
+        sidebar_width,
+        sidebar_collapsed,
+        hide_top_bar,
+        hide_frame,
+        hide_folder_counts,
+        favorites_per_row,
+        app_icon,
+    ) = {
+        let ctrl = win.controller.read(cx);
+        (
+            ctrl.data.active_space().cloned(),
+            ctrl.data.spaces.len(),
+            ctrl.data.hidden_top_bar_items.clone(),
+            ctrl.data.sidebar_width,
+            ctrl.data.sidebar_collapsed,
+            ctrl.data.hide_top_bar,
+            ctrl.data.hide_frame,
+            ctrl.data.hide_folder_counts,
+            ctrl.data.favorites_per_row,
+            ctrl.data.effective_app_icon().to_owned(),
+        )
+    };
+    let browser_icon_btns: Vec<_> = arona_core::model::APP_ICON_PRESETS
+        .iter()
+        .enumerate()
+        .map(|(i, &(id, label))| {
+            pill_btn(
+                SharedString::from(format!("set-browser-icon-{i}")),
+                label,
+                app_icon == id,
+                theme,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.controller.update(cx, |c, cx| c.set_app_icon(id, cx));
+            }))
+        })
+        .collect();
+    let hover_bg = subtle_white(0.08);
+    let space_id = space.as_ref().map(|s| s.id);
+    let cur_icon = space
+        .as_ref()
+        .map(|s| s.icon.clone())
+        .unwrap_or_else(|| SPACE_ICON_CHOICES[0].to_owned());
+
+    let icon_btns: Vec<_> = SPACE_ICON_CHOICES
+        .iter()
+        .enumerate()
+        .map(|(i, &glyph)| {
+            let active = cur_icon == glyph;
+            pill_btn(
+                SharedString::from(format!("set-app-icon-{i}")),
+                glyph,
+                active,
+                theme,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.controller.update(cx, |c, cx| {
+                    if let Some(sp) = c.data.active_space_mut() {
+                        sp.icon = glyph.to_owned();
+                    }
+                    c.save_now();
+                    cx.notify();
+                });
+            }))
+        })
+        .collect();
+
+    let (choices, labels, current_renamed) = {
+        let data = &win.controller.read(cx).data;
+        let choices = data.theme_choices(theme);
+        let labels: Vec<String> = choices.iter().map(|t| data.theme_label(&t.name)).collect();
+        (choices, labels, data.theme_names.contains_key(&theme.name))
+    };
+    let current_theme_name = theme.name.clone();
+    let name_input = win.settings_inputs.as_ref().map(|s| s.theme_name.clone());
+    let rename_row = name_input.map(|input| {
+        let save_input = input.clone();
+        let save_name = current_theme_name.clone();
+        let reset_name = current_theme_name.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(div().flex_1().min_w_0().child(input))
+            .child(
+                pill_btn("set-theme-rename", "Rename", false, theme).on_click(cx.listener(
+                    move |this, _: &ClickEvent, window, cx| {
+                        let label = save_input.read(cx).text().trim().to_owned();
+                        if label.is_empty() {
+                            return;
+                        }
+                        save_input.update(cx, |tf, cx| tf.set_text("", window, cx));
+                        this.controller
+                            .update(cx, |c, cx| c.rename_theme(&save_name, &label, cx));
+                    },
+                )),
+            )
+            .when(current_renamed, |d| {
+                d.child(
+                    pill_btn("set-theme-reset", "Original name", false, theme).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.controller
+                                .update(cx, |c, cx| c.rename_theme(&reset_name, "", cx));
+                        }),
+                    ),
+                )
+            })
+    });
+
+    let swatches: Vec<_> = choices
+        .into_iter()
+        .enumerate()
+        .map(|(i, preset)| {
+            let is_cur = preset.name == theme.name;
+            let p_clone = preset.clone();
+            div()
+                .id(SharedString::from(format!("set-app-swatch-{i}")))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .w(px(180.))
+                .px(px(12.))
+                .py(px(10.))
+                .rounded_lg()
+                .cursor_pointer()
+                .bg(hex_rgba(preset.sidebar_bg, 0.98))
+                .border_1()
+                .border_color(if is_cur {
+                    hex_rgba(preset.accent, 1.0)
+                } else {
+                    hex_rgba(preset.border, 0.7)
+                })
+                .text_color(hex_rgba(preset.text_primary, 1.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .w(px(10.))
+                                .h(px(10.))
+                                .rounded_full()
+                                .bg(hex_rgba(preset.frame_bg, 1.0))
+                                .border_1()
+                                .border_color(hex_rgba(preset.border, 0.9)),
+                        )
+                        .child(
+                            div()
+                                .w(px(10.))
+                                .h(px(10.))
+                                .rounded_full()
+                                .bg(hex_rgba(preset.accent, 1.0)),
+                        ),
+                )
+                .child(div().text_xs().truncate().child(SharedString::from(labels[i].clone())))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    let rgb = theme_color_for_target(&p_clone, this.color_picker_target);
+                    this.color_picker_hsv = rgb_to_hsv(rgb);
+                    this.color_hex_input.update(cx, |tf, cx| {
+                        tf.set_text(format_hex_color(rgb), window, cx);
+                    });
+                    this.controller.update(cx, |c, cx| {
+                        c.set_active_space_theme(p_clone.clone(), cx);
+                    });
+                }))
+        })
+        .collect();
+
+    let active_target = win.color_picker_target;
+    let current_rgb = theme_color_for_target(theme, active_target);
+    let color_picker_el = render_color_picker(
+        "set-cp",
+        active_target,
+        current_rgb,
+        win.color_picker_hsv,
+        &win.color_hex_input,
+        theme,
+        move |target, this: &mut PagesView, window, cx| {
+            this.color_picker_target = target;
+            let rgb = {
+                let ctrl = this.controller.read(cx);
+                let t = ctrl
+                    .data
+                    .active_space()
+                    .map(|s| s.theme.clone())
+                    .unwrap_or_else(|| SpaceTheme::presets()[0].clone());
+                theme_color_for_target(&t, target)
+            };
+            this.color_picker_hsv = rgb_to_hsv(rgb);
+            this.color_hex_input.update(cx, |tf, cx| {
+                tf.set_text(format_hex_color(rgb), window, cx);
+            });
+            cx.notify();
+        },
+        move |hsv, rgb, this: &mut PagesView, window, cx| {
+            let target = this.color_picker_target;
+            this.color_picker_hsv = hsv;
+            this.color_hex_input.update(cx, |tf, cx| {
+                tf.set_text(format_hex_color(rgb), window, cx);
+            });
+            this.controller.update(cx, |c, cx| {
+                c.set_active_space_color(target, rgb, cx);
+            });
+        },
+        cx,
+    );
+
+    let width_presets: &[(f32, &str)] = &[(210.0, "Narrow"), (256.0, "Normal"), (310.0, "Wide")];
+    let width_btns: Vec<_> = width_presets
+        .iter()
+        .enumerate()
+        .map(|(i, &(w, label))| {
+            let active = (sidebar_width - w).abs() < 6.0;
+            pill_btn(
+                SharedString::from(format!("set-sb-w-{i}")),
+                label,
+                active,
+                theme,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.controller.update(cx, |c, cx| {
+                    c.data.sidebar_width = w;
+                    c.data.sidebar_collapsed = false;
+                    c.save_now();
+                    cx.notify();
+                });
+            }))
+        })
+        .collect();
+
+    let fav_row_choices: &[(Option<u8>, &str)] = &[
+        (None, "Auto"),
+        (Some(2), "2"),
+        (Some(3), "3"),
+        (Some(4), "4"),
+        (Some(5), "5"),
+        (Some(6), "6"),
+    ];
+    let fav_row_btns: Vec<_> = fav_row_choices
+        .iter()
+        .enumerate()
+        .map(|(i, &(val, label))| {
+            let active = favorites_per_row == val;
+            pill_btn(
+                SharedString::from(format!("set-fav-cols-{i}")),
+                label,
+                active,
+                theme,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.controller
+                    .update(cx, |c, cx| c.set_favorites_per_row(val, cx));
+            }))
+        })
+        .collect();
+
+    let favorite_icon_size = win.controller.read(cx).data.effective_favorite_icon_size();
+    let fav_size_btns: Vec<_> = [(Some(14), 14, "Small"), (None, 18, "Medium"), (Some(24), 24, "Large")]
+        .into_iter()
+        .map(|(val, px_size, label): (Option<u8>, u8, &str)| {
+            pill_btn(
+                SharedString::from(format!("set-fav-size-{px_size}")),
+                label,
+                favorite_icon_size == px_size,
+                theme,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.controller
+                    .update(cx, |c, cx| c.set_favorite_icon_size(val, cx));
+            }))
+        })
+        .collect();
+
+    let topbar_btns: Vec<_> = TopBarItem::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, &item)| {
+            let visible = !hidden_items.contains(&item);
+            div()
+                .id(SharedString::from(format!("set-app-tb-{i}")))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded_lg()
+                .cursor_pointer()
+                .when(visible, |d| {
+                    d.bg(hex_rgba(theme.accent, 0.22))
+                        .border_1()
+                        .border_color(hex_rgba(theme.accent, 0.75))
+                        .text_color(hex_rgba(theme.text_primary, 0.98))
+                })
+                .when(!visible, |d| {
+                    d.bg(hex_rgba(theme.frame_bg, 0.65))
+                        .border_1()
+                        .border_color(hex_rgba(theme.border, 0.45))
+                        .text_color(hex_rgba(theme.text_muted, 0.85))
+                        .hover(move |s| s.bg(hover_bg))
+                })
+                .text_xs()
+                .child(ctrl_svg(
+                    top_bar_icon(item),
+                    13.,
+                    hex_rgba(if visible { theme.text_primary } else { theme.text_muted }, 0.9),
+                ))
+                .child(item.label())
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.controller.update(cx, |c, cx| {
+                        c.set_top_bar_item_visible(item, !visible, cx);
+                    });
+                }))
+        })
+        .collect();
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(16.))
+        .child(section_heading(
+            "Appearance",
+            "Change how Arona looks: colors, icons, the sidebar, and the top bar.",
+            theme,
+        ))
+        .child(
+            section_card(theme)
+                .child(card_title("Theme colors", theme))
+                .child(choice_group(
+                    "Themes",
+                    "Pick a look for the Space you're in. \"Custom\" keeps the colors you set yourself.",
+                    swatches,
+                    theme,
+                ))
+                .children(rename_row)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(card_title("Custom colors", theme).font_weight(FontWeight::SEMIBOLD))
+                                .child(card_note(
+                                    "Changing a color saves it to your Custom theme. Pure black (#000000) works too.",
+                                    theme,
+                                )),
+                        )
+                        .child(color_picker_el),
+                ),
+        )
+        .child(
+            section_card(theme)
+                .child(card_title("Space name and icon", theme))
+                .child(card_note("Rename the Space you're in, then pick a small icon for it.", theme))
+                .child({
+                    let space_name_tf = win
+                        .settings_inputs
+                        .as_ref()
+                        .expect("settings_inputs initialized")
+                        .space_name
+                        .clone();
+                    let space_name_save = space_name_tf.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().flex_1().child(space_name_tf))
+                        .child(
+                            pill_btn("set-sp-save-name", "Save name", true, theme).on_click(
+                                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    let name = space_name_save.read(cx).text().trim().to_owned();
+                                    if !name.is_empty()
+                                        && let Some(sid) = space_id
+                                    {
+                                        this.controller.update(cx, |c, cx| {
+                                            if let Some(sp) = c.data.spaces.iter_mut().find(|s| s.id == sid) {
+                                                sp.name = name;
+                                            }
+                                            c.save_now();
+                                            c.show_toast("Space name saved", cx);
+                                        });
+                                    }
+                                }),
+                            ),
+                        )
+                })
+                .child(div().flex().flex_wrap().gap(px(6.)).children(icon_btns))
+                .when_some(space_id.filter(|_| spaces_count > 1), |d, sid| {
+                    d.child(
+                        setting_row(
+                            "Remove this Space",
+                            "Deletes this Space and its tabs. At least one Space must remain.",
+                            div()
+                                .id("set-app-sp-remove")
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .h(spx(28.))
+                                .px(px(12.))
+                                .rounded_md()
+                                .bg(hex_rgba(0xef4444, 0.16))
+                                .border_1()
+                                .border_color(hex_rgba(0xef4444, 0.45))
+                                .text_xs()
+                                .text_color(hex_rgba(0xfca5a5, 1.0))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(hex_rgba(0xef4444, 0.28)))
+                                .child("Remove Space")
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.controller.update(cx, |c, cx| c.delete_space(sid, cx));
+                                })),
+                            theme,
+                        )
+                        .pt(px(10.))
+                        .border_t_1()
+                        .border_color(subtle_white(0.08)),
+                    )
+                }),
+        )
+        .child(
+            section_card(theme)
+                .child(card_title("Sidebar", theme))
+                .child(setting_row(
+                    "Show or hide",
+                    "The list of tabs on the left side of the window.",
+                    pill_btn(
+                        "set-sb-collapse",
+                        if sidebar_collapsed { "Show sidebar" } else { "Hide sidebar" },
+                        sidebar_collapsed,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.controller.update(cx, |c, cx| c.toggle_sidebar(cx));
+                    })),
+                    theme,
+                ))
+                .child(choice_group(
+                    "Width",
+                    "How much room the sidebar takes up.",
+                    width_btns,
+                    theme,
+                ))
+                .child(choice_group(
+                    "Favorites per row",
+                    "How many favorite site tiles fit on each row at the top of the sidebar.",
+                    fav_row_btns,
+                    theme,
+                ))
+                .child(choice_group(
+                    "Favorite icon size",
+                    "How big the favorite site icons and their tiles are.",
+                    fav_size_btns,
+                    theme,
+                ))
+                .child(setting_row(
+                    "Folder item counts",
+                    "Shows how many items are inside a closed pinned folder.",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            pill_btn("set-fc-show", "Show", !hide_folder_counts, theme).on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    if this.controller.read(cx).data.hide_folder_counts {
+                                        this.controller
+                                            .update(cx, |c, cx| c.toggle_folder_counts(cx));
+                                    }
+                                }),
+                            ),
+                        )
+                        .child(
+                            pill_btn("set-fc-hide", "Hide", hide_folder_counts, theme).on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    if !this.controller.read(cx).data.hide_folder_counts {
+                                        this.controller
+                                            .update(cx, |c, cx| c.toggle_folder_counts(cx));
+                                    }
+                                }),
+                            ),
+                        ),
+                    theme,
+                )),
+        )
+        .child(
+            section_card(theme)
+                .child(card_title("Top bar", theme))
+                .child(setting_row(
+                    "Show or hide",
+                    "The strip across the top of the window. Shortcut: Ctrl+Shift+B.",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                                pill_btn("set-tb-show", "Show", !hide_top_bar, theme).on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        if this.controller.read(cx).data.hide_top_bar {
+                                            this.controller
+                                                .update(cx, |c, cx| c.toggle_top_bar(cx));
+                                        }
+                                    }),
+                                ),
+                            )
+                            .child(
+                                pill_btn("set-tb-hide", "Hide", hide_top_bar, theme).on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        if !this.controller.read(cx).data.hide_top_bar {
+                                            this.controller
+                                                .update(cx, |c, cx| c.toggle_top_bar(cx));
+                                        }
+                                    }),
+                                ),
+                            ),
+                    theme,
+                ))
+                .child(setting_row(
+                    "Page frame",
+                    "The border around the web page. Without it, resize the window from the top bar or sidebar edge.",
+                    div().flex().items_center().gap(px(6.)).children(
+                        [("set-frame-show", "Show", false), ("set-frame-hide", "Hide", true)].map(
+                            |(id, label, hide)| {
+                                pill_btn(id, label, hide_frame == hide, theme).on_click(cx.listener(
+                                    move |this, _: &ClickEvent, _, cx| {
+                                        this.controller.update(cx, |c, cx| {
+                                            c.data.hide_frame = hide;
+                                            c.save_now();
+                                            cx.notify();
+                                        });
+                                    },
+                                ))
+                            },
+                        ),
+                    ),
+                    theme,
+                ))
+                .child(setting_row(
+                    "Top bar buttons",
+                    "Click a button to show or hide it. Highlighted buttons are shown.",
+                    pill_btn("set-app-tb-reset", "Reset", false, theme).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.controller.update(cx, |c, cx| c.reset_top_bar_items(cx));
+                        }),
+                    ),
+                    theme,
+                ))
+                .child(div().flex().flex_wrap().gap(px(6.)).children(topbar_btns)),
+        )
+        .child(
+            section_card(theme)
+                .child(card_title("App icon", theme))
+                .child(card_note(
+                    "The Arona icon shown on your window and in the Windows taskbar.",
+                    theme,
+                ))
+                .child(div().flex().flex_wrap().gap(px(8.)).children(browser_icon_btns)),
+        )
+        .children(super::appearance_ui::render_appearance_extra_cards(win, theme, cx))
+        .into_any_element()
+}

@@ -8,6 +8,9 @@ license.workspace = true
 arona_motion = { path = "../arona_motion" }
 arona_core = { path = "../arona_core" }
 arona_engine = { path = "../arona_engine" }
+arona_ui_kit = { path = "../arona_ui_kit" }
+arona_state = { path = "../arona_state" }
+arona_pages = { path = "../arona_pages" }
 gpui.workspace = true
 unicode-segmentation.workspace = true
 raw-window-handle.workspace = true
@@ -16,8 +19,10 @@ chrono.workspace = true
 dirs.workspace = true
 uuid.workspace = true
 tracing.workspace = true
-rfd.workspace = true
 flume.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rfd.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
