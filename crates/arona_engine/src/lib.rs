@@ -194,15 +194,6 @@ pub struct PageContextMenuInfo {
     pub spelling_suggestions: Vec<String>,
 }
 
-/// Action recorded by the uBO-style Request Logger.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AdblockLogAction {
-    Blocked,
-    Redirected,
-    Stripped,
-    Allowed,
-}
-
 /// Answers from the first-time setup page (`setup_done` bridge message). Search engine and
 /// theme are preset labels/names; unknown values are ignored.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
@@ -313,15 +304,6 @@ pub enum WebEvent {
         tab_id: TabId,
         url: String,
         host: String,
-    },
-    /// Network or popup filtering decision emitted for the uBO-style Request Logger.
-    NetworkLogged {
-        tab_id: TabId,
-        url: String,
-        host: String,
-        kind: String,
-        action: AdblockLogAction,
-        matched_rule: Option<String>,
     },
     /// User created a cosmetic filter rule via the built-in Element Picker overlay.
     AdblockFilterPicked {
@@ -479,7 +461,6 @@ pub trait WebEngine {
 
     fn close_view(&self, tab_id: TabId);
     fn update_adblock(&self, engine: Arc<AdblockEngine>);
-    fn set_network_logging(&self, _enabled: bool) {}
     fn has_view(&self, tab_id: TabId) -> bool;
     fn is_view_live(&self, tab_id: TabId) -> bool;
 

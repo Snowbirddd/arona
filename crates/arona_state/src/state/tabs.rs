@@ -514,13 +514,9 @@ impl BrowserController {
         );
     }
 
-    /// Drops a closed tab's per-tab adblock stats (blocked counter + Request Logger history).
+    /// Drops a closed tab's per-tab adblock stats (blocked counter).
     pub(super) fn clear_tab_runtime_stats(&mut self, tab_id: TabId) {
         self.tab_blocked_counts.remove(&tab_id);
-        self.tab_network_logs.remove(&tab_id);
-        if self.logger_tab_id == Some(tab_id) {
-            self.logger_tab_id = None;
-        }
     }
 
     pub(super) fn close_tab_inner(&mut self, tab_id: TabId, switch_fallback: bool, cx: &mut Context<Self>) {

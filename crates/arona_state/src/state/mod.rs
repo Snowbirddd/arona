@@ -123,17 +123,6 @@ pub enum DrawerTab {
     Library,
 }
 
-/// One network/popup event recorded for the built-in uBO Request Logger.
-#[derive(Debug, Clone)]
-pub struct NetworkLogEntry {
-    pub url: String,
-    pub host: String,
-    pub kind: String,
-    pub action: arona_engine::AdblockLogAction,
-    pub matched_rule: Option<String>,
-    pub timestamp: String,
-}
-
 /// Active category inside the full-viewport Settings page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
@@ -144,7 +133,6 @@ pub enum SettingsSection {
     Passwords,
     HistoryPrivacy,
     Adblock,
-    AdblockLogger,
     ControlPanelYouTube,
     ControlPanelX,
     ControlPanelReddit,
@@ -162,7 +150,6 @@ impl SettingsSection {
         Self::Passwords,
         Self::HistoryPrivacy,
         Self::Adblock,
-        Self::AdblockLogger,
         Self::ControlPanelYouTube,
         Self::ControlPanelX,
         Self::ControlPanelReddit,
@@ -180,7 +167,6 @@ impl SettingsSection {
             Self::Passwords => Icon::Key,
             Self::HistoryPrivacy => Icon::Shield,
             Self::Adblock => Icon::Ban,
-            Self::AdblockLogger => Icon::Reader,
             Self::ControlPanelYouTube => Icon::Play,
             Self::ControlPanelX => Icon::Close,
             Self::ControlPanelReddit => Icon::Globe,
@@ -199,7 +185,6 @@ impl SettingsSection {
             Self::Passwords => "Passwords",
             Self::HistoryPrivacy => "History & Privacy",
             Self::Adblock => "Ad Blocker",
-            Self::AdblockLogger => "Request Log",
             Self::ControlPanelYouTube => "YouTube Tweaks",
             Self::ControlPanelX => "X (Twitter) Tweaks",
             Self::ControlPanelReddit => "Reddit Tweaks",
@@ -207,6 +192,36 @@ impl SettingsSection {
             Self::Import => "Import Browser Data",
             Self::Extensions => "Extensions",
         }
+    }
+
+    /// Words for the Settings search box besides the label: what the page lets you change.
+    pub const fn keywords(self) -> &'static str {
+        match self {
+            Self::General => "search engine suggestions spell check spelling languages writing \
+                videos picture-in-picture pip playback media controls pictures images hover zoom \
+                enlarge performance sleep tabs efficiency memory default browser updates version",
+            Self::Appearance => "theme colors colours accent dark light font text size sidebar \
+                top bar page frame app icon space name motion animation",
+            Self::Profiles => "profiles spaces add remove delete rename",
+            Self::Shortcuts => "keyboard shortcuts hotkeys keys bindings",
+            Self::Passwords => "passwords logins autofill addresses cards payment vault generate",
+            Self::HistoryPrivacy => "history privacy clear browsing data cookies site permissions \
+                camera microphone location notifications",
+            Self::Adblock => "ad blocker ads filters filter lists rules allowlist popups cosmetic \
+                element picker zapper",
+            Self::ControlPanelYouTube => "youtube videos ads oled shorts",
+            Self::ControlPanelX => "x twitter tweets download",
+            Self::ControlPanelReddit => "reddit",
+            Self::Sync => "sync server pairing encryption passphrase devices",
+            Self::Import => "import chrome firefox zen arc edge bookmarks passwords history",
+            Self::Extensions => "extensions add-ons addons chrome web store",
+        }
+    }
+
+    /// True when every word of `query` appears in the label or keywords (case-insensitive).
+    pub fn matches_search(self, query: &str) -> bool {
+        let hay = format!("{} {}", self.label(), self.keywords()).to_lowercase();
+        query.to_lowercase().split_whitespace().all(|w| hay.contains(w))
     }
 }
 
@@ -307,10 +322,8 @@ pub struct BrowserController {
     pub site_info_window: Option<WindowHandle<crate::site_info_popover::SiteInfoWindow>>,
     pub mru_tabs: Vec<TabId>,
     pub tab_blocked_counts: HashMap<TabId, usize>,
-    pub tab_network_logs: HashMap<TabId, VecDeque<NetworkLogEntry>>,
     pub last_adblock_notify: Option<Instant>,
     tab_init_script_hashes: HashMap<TabId, u64>,
-    pub logger_tab_id: Option<TabId>,
     /// One-shot token armed by `start_element_picker`; a picked rule is accepted only with it.
     pub picker_armed: Option<(TabId, String)>,
     /// Tab showing the full-window first-time setup page, while it is open.
@@ -534,10 +547,8 @@ impl BrowserController {
             site_info_window: None,
             mru_tabs,
             tab_blocked_counts: HashMap::new(),
-            tab_network_logs: HashMap::new(),
             last_adblock_notify: None,
             tab_init_script_hashes: HashMap::new(),
-            logger_tab_id: None,
             picker_armed: None,
             setup_tab: None,
             pending_sync_pairing: None,
@@ -760,6 +771,7 @@ impl BrowserController {
         let mut hw = HashWriter(&mut h);
         let host = extract_host(url).unwrap_or_default();
         host.hash(hw.0);
+        self.data.hover_zoom_enabled.hash(hw.0);
         if let Some(b) = self.data.boost_for_host(&host) {
             true.hash(hw.0);
             let _ = write!(hw, "{b:?}");
@@ -794,7 +806,7 @@ impl BrowserController {
         // are injected once per document by the engine; passing "" avoids injecting and
         // re-parsing duplicate cosmetic CSS here on load start, load end, and UrlChanged.
         let scripts = self.data.userscripts_for_host(&host);
-        let mut js = compile_init_script(&host, boost, "", &scripts);
+        let mut js = compile_init_script(&host, boost, "", &scripts, self.data.hover_zoom_enabled);
         if let Some(panel_js) = self.data.compile_site_controls_for_host(&host) {
             js.push('\n');
             js.push_str(&panel_js);
@@ -832,3 +844,18 @@ fn find_folder_children_mut(
 }
 
 pub(super) use crate::theme_util::clamp_bounds_to_display;
+
+#[cfg(test)]
+mod settings_search_tests {
+    use super::SettingsSection;
+
+    #[test]
+    fn settings_search_matches_labels_and_keywords() {
+        assert!(SettingsSection::General.matches_search(""));
+        assert!(SettingsSection::General.matches_search("hover ZOOM"));
+        assert!(SettingsSection::Passwords.matches_search("autofill"));
+        assert!(SettingsSection::Adblock.matches_search("ad blocker"));
+        assert!(!SettingsSection::Sync.matches_search("youtube"));
+        assert!(!SettingsSection::ALL.iter().any(|s| s.matches_search("request log")));
+    }
+}

@@ -292,7 +292,6 @@ impl SiteInfoWindow {
             format!("{blocked_count} blocked on this tab")
         };
 
-        let tab_id = self.tab_id;
         div()
             .flex()
             .flex_col()
@@ -386,31 +385,6 @@ impl SiteInfoWindow {
                                 this.close(false, window, cx);
                             }))
                             .child("Element Picker"),
-                    )
-                    .child(
-                        div()
-                            .id("site-info-open-logger")
-                            .flex_1()
-                            .h(spx(26.0))
-                            .px(px(8.0))
-                            .rounded_md()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(hex_rgba(linear_ctrl(), 0.96))
-                            .border_1()
-                            .border_color(subtle_white(0.08))
-                            .text_size(spx(11.0))
-                            .text_color(hex_rgba(theme.text_primary, 0.9))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(subtle_white(0.12)))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.controller.update(cx, |ctrl, cx| {
-                                    ctrl.open_adblock_logger(Some(tab_id), cx);
-                                });
-                                this.close(false, window, cx);
-                            }))
-                            .child("Open Logger"),
                     ),
             )
             .into_any_element()

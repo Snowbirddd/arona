@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::ptr;
 use std::sync::{Arc, OnceLock};
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, Ordering};
 
 use arona_core::adblock::{NetworkDecision, RequestKind};
 use arona_core::url_util::extract_host;
@@ -27,7 +27,7 @@ use super::{
     SitePermissionRules, apply_browser_bounds, apply_spellcheck_prefs, cef_str_to_string,
     cef_userfree_to_string, zoom_factor_to_cef_level,
 };
-use crate::{AdblockLogAction, PageContextMenuInfo, ShortcutKey, WebEvent, WebRect};
+use crate::{PageContextMenuInfo, ShortcutKey, WebEvent, WebRect};
 
 const BRIDGE_MSG_NAME: &str = "arona_bridge";
 const SCRIPTLET_MSG_NAME: &str = "arona_scriptlets";
@@ -784,27 +784,12 @@ wrap_request_handler! {
                     true,
                 )
             {
-                if self.shared.network_logging.load(Ordering::Acquire) {
-                    let _ = self.shared.tx.send(WebEvent::AdBlocked {
-                        tab_id: self.opener_tab_id,
-                        url: url.clone(),
-                        host: self.opener_host.clone(),
-                    });
-                    let _ = self.shared.tx.send(WebEvent::NetworkLogged {
-                        tab_id: self.opener_tab_id,
-                        url,
-                        host: self.opener_host.clone(),
-                        kind: "popup".to_owned(),
-                        action: AdblockLogAction::Blocked,
-                        matched_rule: None,
-                    });
-                } else {
-                    let _ = self.shared.tx.send(WebEvent::AdBlocked {
-                        tab_id: self.opener_tab_id,
-                        url,
-                        host: self.opener_host.clone(),
-                    });
-                }
+                let _ = self.shared.tx.send(WebEvent::AdBlocked {
+                    tab_id: self.opener_tab_id,
+                    url,
+                    host: self.opener_host.clone(),
+                });
+                
                 if let Some(host) = browser.and_then(|b| b.host()) {
                     host.close_browser(1);
                 }
@@ -1051,27 +1036,12 @@ wrap_life_span_handler! {
                 has_user_gesture,
                 is_popup_window,
             ) {
-                if self.shared.network_logging.load(Ordering::Acquire) {
-                    let _ = self.shared.tx.send(WebEvent::AdBlocked {
-                        tab_id: self.tab_id,
-                        url: url.clone(),
-                        host: page_host.clone(),
-                    });
-                    let _ = self.shared.tx.send(WebEvent::NetworkLogged {
-                        tab_id: self.tab_id,
-                        url,
-                        host: page_host,
-                        kind: "popup".to_owned(),
-                        action: AdblockLogAction::Blocked,
-                        matched_rule: None,
-                    });
-                } else {
-                    let _ = self.shared.tx.send(WebEvent::AdBlocked {
-                        tab_id: self.tab_id,
-                        url,
-                        host: page_host,
-                    });
-                }
+                let _ = self.shared.tx.send(WebEvent::AdBlocked {
+                    tab_id: self.tab_id,
+                    url,
+                    host: page_host,
+                });
+                
                 return 1;
             }
 
@@ -1432,7 +1402,6 @@ wrap_resource_request_handler! {
         tab_id: TabId,
         current_host: Arc<RwLock<String>>,
         adblock: Arc<RwLock<Arc<AdblockEngine>>>,
-        network_logging: Arc<AtomicBool>,
         tx: flume::Sender<WebEvent>,
     }
 
@@ -1447,7 +1416,6 @@ wrap_resource_request_handler! {
             let Some(req) = request else {
                 return ReturnValue::CONTINUE;
             };
-            let log_net = self.network_logging.load(Ordering::Acquire);
             let url = cef_userfree_to_string(&req.url());
             // Never adblock-filter extension pages/assets or inline data/blob URLs.
             if url.starts_with("chrome-extension://")
@@ -1462,24 +1430,18 @@ wrap_resource_request_handler! {
             let engine = Arc::clone(&*self.adblock.read());
             use cef::sys::cef_resource_type_t as Rt;
             let rt = cef::sys::cef_resource_type_t::from(req.resource_type());
-            let (kind, kind_label) = match rt {
+            let kind = match rt {
                 Rt::RT_SCRIPT | Rt::RT_WORKER | Rt::RT_SHARED_WORKER | Rt::RT_SERVICE_WORKER => {
-                    (RequestKind::Script, "script")
+                    RequestKind::Script
                 }
-                Rt::RT_IMAGE | Rt::RT_FAVICON => (RequestKind::Image, "image"),
-                Rt::RT_STYLESHEET => (RequestKind::Stylesheet, "stylesheet"),
-                Rt::RT_XHR => (RequestKind::Xhr, "xhr"),
-                Rt::RT_MEDIA => (RequestKind::Media, "media"),
-                Rt::RT_SUB_FRAME => (RequestKind::Subdocument, "frame"),
-                _ => (RequestKind::Other, "other"),
+                Rt::RT_IMAGE | Rt::RT_FAVICON => RequestKind::Image,
+                Rt::RT_STYLESHEET => RequestKind::Stylesheet,
+                Rt::RT_XHR => RequestKind::Xhr,
+                Rt::RT_MEDIA => RequestKind::Media,
+                Rt::RT_SUB_FRAME => RequestKind::Subdocument,
+                _ => RequestKind::Other,
             };
-            let (decision, matched_rule) = if log_net {
-                let outcome = engine.check_network_decision_detailed(&url, &page_host, kind);
-                (outcome.decision, outcome.matched_rule)
-            } else {
-                (engine.check_network_decision(&url, &page_host, kind), None)
-            };
-            match decision {
+            match engine.check_network_decision(&url, &page_host, kind) {
                 NetworkDecision::Block => {
                     if matches!(
                         rt,
@@ -1504,78 +1466,25 @@ wrap_resource_request_handler! {
                             let _ = post_delayed_task(ThreadId::UI, Some(&mut task), 100);
                         }
                     }
-                    if log_net {
-                        let _ = self.tx.send(WebEvent::AdBlocked {
-                            tab_id: self.tab_id,
-                            url: url.clone(),
-                            host: page_host.clone(),
-                        });
-                        let _ = self.tx.send(WebEvent::NetworkLogged {
-                            tab_id: self.tab_id,
-                            url,
-                            host: page_host,
-                            kind: kind_label.to_owned(),
-                            action: AdblockLogAction::Blocked,
-                            matched_rule,
-                        });
-                    } else {
-                        let _ = self.tx.send(WebEvent::AdBlocked {
-                            tab_id: self.tab_id,
-                            url,
-                            host: page_host,
-                        });
-                    }
+                    let _ = self.tx.send(WebEvent::AdBlocked {
+                        tab_id: self.tab_id,
+                        url,
+                        host: page_host,
+                    });
                     return ReturnValue::CANCEL;
                 }
                 NetworkDecision::Redirect(data_uri) => {
-                    if log_net {
-                        let _ = self.tx.send(WebEvent::AdBlocked {
-                            tab_id: self.tab_id,
-                            url: url.clone(),
-                            host: page_host.clone(),
-                        });
-                        let _ = self.tx.send(WebEvent::NetworkLogged {
-                            tab_id: self.tab_id,
-                            url,
-                            host: page_host,
-                            kind: kind_label.to_owned(),
-                            action: AdblockLogAction::Redirected,
-                            matched_rule,
-                        });
-                    } else {
-                        let _ = self.tx.send(WebEvent::AdBlocked {
-                            tab_id: self.tab_id,
-                            url,
-                            host: page_host,
-                        });
-                    }
+                    let _ = self.tx.send(WebEvent::AdBlocked {
+                        tab_id: self.tab_id,
+                        url,
+                        host: page_host,
+                    });
                     req.set_url(Some(&CefString::from(data_uri.as_str())));
                 }
                 NetworkDecision::RewriteUrl(rewritten) => {
-                    if log_net {
-                        let _ = self.tx.send(WebEvent::NetworkLogged {
-                            tab_id: self.tab_id,
-                            url,
-                            host: page_host,
-                            kind: kind_label.to_owned(),
-                            action: AdblockLogAction::Stripped,
-                            matched_rule,
-                        });
-                    }
                     req.set_url(Some(&CefString::from(rewritten.as_str())));
                 }
-                NetworkDecision::Allow => {
-                    if log_net {
-                        let _ = self.tx.send(WebEvent::NetworkLogged {
-                            tab_id: self.tab_id,
-                            url,
-                            host: page_host,
-                            kind: kind_label.to_owned(),
-                            action: AdblockLogAction::Allowed,
-                            matched_rule,
-                        });
-                    }
-                }
+                NetworkDecision::Allow => {}
             }
             ReturnValue::CONTINUE
         }
@@ -1587,7 +1496,6 @@ wrap_request_handler! {
         tab_id: TabId,
         current_host: Arc<RwLock<String>>,
         adblock: Arc<RwLock<Arc<AdblockEngine>>>,
-        network_logging: Arc<AtomicBool>,
         tx: flume::Sender<WebEvent>,
     }
 
@@ -1637,27 +1545,12 @@ wrap_request_handler! {
                     net_out.decision,
                     NetworkDecision::Block | NetworkDecision::Redirect(_)
                 ) {
-                    if self.network_logging.load(Ordering::Acquire) {
-                        let _ = self.tx.send(WebEvent::AdBlocked {
-                            tab_id: self.tab_id,
-                            url: url.clone(),
-                            host: page_host.clone(),
-                        });
-                        let _ = self.tx.send(WebEvent::NetworkLogged {
-                            tab_id: self.tab_id,
-                            url,
-                            host: page_host,
-                            kind: "popup".to_owned(),
-                            action: AdblockLogAction::Blocked,
-                            matched_rule: net_out.matched_rule,
-                        });
-                    } else {
-                        let _ = self.tx.send(WebEvent::AdBlocked {
-                            tab_id: self.tab_id,
-                            url,
-                            host: page_host,
-                        });
-                    }
+                    let _ = self.tx.send(WebEvent::AdBlocked {
+                        tab_id: self.tab_id,
+                        url,
+                        host: page_host,
+                    });
+                    
                     return 1;
                 }
             }
@@ -1670,16 +1563,6 @@ wrap_request_handler! {
             if let NetworkDecision::RewriteUrl(new_url) = doc_out.decision
                 && new_url != url
             {
-                if self.network_logging.load(Ordering::Acquire) {
-                    let _ = self.tx.send(WebEvent::NetworkLogged {
-                        tab_id: self.tab_id,
-                        url,
-                        host: page_host,
-                        kind: "document".to_owned(),
-                        action: AdblockLogAction::Stripped,
-                        matched_rule: doc_out.matched_rule,
-                    });
-                }
                 frame.load_url(Some(&CefString::from(new_url.as_str())));
                 return 1;
             }
@@ -1720,27 +1603,12 @@ wrap_request_handler! {
                     user_gesture != 0,
                     target_disposition == WindowOpenDisposition::NEW_WINDOW,
                 ) {
-                    if self.network_logging.load(Ordering::Acquire) {
-                        let _ = self.tx.send(WebEvent::AdBlocked {
-                            tab_id: self.tab_id,
-                            url: url.clone(),
-                            host: page_host.clone(),
-                        });
-                        let _ = self.tx.send(WebEvent::NetworkLogged {
-                            tab_id: self.tab_id,
-                            url,
-                            host: page_host,
-                            kind: "popup".to_owned(),
-                            action: AdblockLogAction::Blocked,
-                            matched_rule: None,
-                        });
-                    } else {
-                        let _ = self.tx.send(WebEvent::AdBlocked {
-                            tab_id: self.tab_id,
-                            url,
-                            host: page_host,
-                        });
-                    }
+                    let _ = self.tx.send(WebEvent::AdBlocked {
+                        tab_id: self.tab_id,
+                        url,
+                        host: page_host,
+                    });
+                    
                     return 1;
                 }
                 if !url.is_empty() && !url.eq_ignore_ascii_case("about:blank") {
@@ -1769,7 +1637,7 @@ wrap_request_handler! {
             if is_navigation != 0 && frame.as_ref().is_none_or(|f| f.is_main() != 0) {
                 return None;
             }
-            if !self.network_logging.load(Ordering::Acquire) && !self.adblock.read().is_enabled() {
+            if !self.adblock.read().is_enabled() {
                 return None;
             }
             if let Some(req) = request {
@@ -1787,7 +1655,6 @@ wrap_request_handler! {
                 self.tab_id,
                 Arc::clone(&self.current_host),
                 Arc::clone(&self.adblock),
-                Arc::clone(&self.network_logging),
                 self.tx.clone(),
             ))
         }
@@ -2265,7 +2132,6 @@ wrap_client! {
                 self.tab_id,
                 Arc::clone(&self.current_host),
                 Arc::clone(&self.shared.adblock),
-                Arc::clone(&self.shared.network_logging),
                 self.shared.tx.clone(),
             ))
         }

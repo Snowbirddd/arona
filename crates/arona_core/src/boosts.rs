@@ -1105,6 +1105,7 @@ pub fn compile_init_script(
     boost: Option<&Boost>,
     cosmetic_css: &str,
     userscripts: &[&Userscript],
+    hover_zoom: bool,
 ) -> String {
     let style_css = build_combined_css(boost, cosmetic_css);
     let custom_js = boost
@@ -1499,7 +1500,7 @@ if (document.readyState === 'loading') {{
         css_json = css_json,
         host_json = host_json,
         autofill_bridge = AUTOFILL_BRIDGE_JS,
-        hover_zoom_bridge = HOVER_ZOOM_JS,
+        hover_zoom_bridge = if hover_zoom { HOVER_ZOOM_JS } else { "" },
         user_code_iife = user_code_iife,
     )
 }
@@ -2325,7 +2326,7 @@ mod tests {
         assert!(css.contains("#cookie-banner, .sidebar-promo { display: none !important; }"));
         assert!(css.contains("font-size: 18px"));
 
-        let init = compile_init_script("example.com", Some(&boost), "", &[]);
+        let init = compile_init_script("example.com", Some(&boost), "", &[], true);
         assert!(init.contains("__arcZapMode"));
         assert!(init.contains("Shift+Click") || init.contains("shiftKey"));
         assert!(init.contains("console.log('boost')"));
@@ -2378,7 +2379,7 @@ mod tests {
 
     #[test]
     fn compiles_autofill_scripts_without_leaking_passwords_in_init_or_candidates() {
-        let init = compile_init_script("example.com", None, "", &[]);
+        let init = compile_init_script("example.com", None, "", &[], true);
         assert!(init.contains("__arcSetAutofillCandidates"));
         assert!(init.contains("__arcApplyAutofill"));
         assert!(init.contains("attachShadow({ mode: 'closed' })"));
@@ -2421,8 +2422,10 @@ mod tests {
 
     #[test]
     fn compiles_hover_zoom_bridge() {
-        let init = compile_init_script("example.com", None, "", &[]);
+        let init = compile_init_script("example.com", None, "", &[], true);
         assert!(init.contains("__arona_hover_zoom_host"));
+        let off = compile_init_script("example.com", None, "", &[], false);
+        assert!(!off.contains("__arona_hover_zoom_host"), "toggle off must drop the zoom script");
         assert!(init.contains("attachShadow({ mode: 'closed' })"));
         assert!(init.contains("largestFromSrcset"));
         assert!(init.contains("placeCard"));
@@ -2432,7 +2435,7 @@ mod tests {
 
     #[test]
     fn autofill_bridge_locks_globals_and_requires_trusted_events() {
-        let init = compile_init_script("example.com", None, "", &[]);
+        let init = compile_init_script("example.com", None, "", &[], true);
         assert!(init.contains("Object.defineProperty(window, name"));
         assert!(init.contains("writable: false"));
         assert!(init.contains("configurable: false"));
@@ -2463,7 +2466,7 @@ mod tests {
             enabled: true,
             js: "window.__usMarker = 2;".to_owned(),
         };
-        let init = compile_init_script("example.com", Some(&boost), "", &[&us]);
+        let init = compile_init_script("example.com", Some(&boost), "", &[&us], true);
         let bridge_end = init
             .find("initCwsBridge();\n}\n})();")
             .expect("bridge IIFE should close right after initCwsBridge");
@@ -2513,7 +2516,7 @@ mod tests {
 
     #[test]
     fn media_probe_polls_only_while_playing() {
-        let init = compile_init_script("example.com", None, "", &[]);
+        let init = compile_init_script("example.com", None, "", &[], true);
         assert!(!init.contains("setInterval(reportMedia, 1500);"));
         assert!(init.contains("startMediaPoll()"));
         assert!(init.contains("stopMediaPoll()"));

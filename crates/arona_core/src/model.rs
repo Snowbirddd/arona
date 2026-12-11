@@ -1431,6 +1431,9 @@ pub struct BrowserData {
     /// Joke cosmetic mode offered in first-time setup (Comic Sans UI, silly toasts).
     #[serde(default)]
     pub retard_mode: bool,
+    /// Enlarged preview when the pointer rests on an image or image link.
+    #[serde(default = "default_true")]
+    pub hover_zoom_enabled: bool,
     /// Selected desktop window/taskbar icon ID (`APP_ICON_PRESETS`).
     #[serde(default)]
     pub app_icon: String,
@@ -1601,6 +1604,7 @@ impl BrowserData {
             reddit_control_panel: crate::site_controls::RedditControlPanelSettings::default(),
             setup_completed: false,
             retard_mode: false,
+            hover_zoom_enabled: true,
             app_icon: "default".to_owned(),
             custom_theme: None,
             theme_names: HashMap::new(),
@@ -3039,16 +3043,11 @@ impl BrowserData {
             .collect()
     }
 
-    /// Fingerprint of everything `rebuild_adblock_engine_with_debug` reads, so callers can skip
+    /// Fingerprint of everything `rebuild_adblock_engine` reads, so callers can skip
     /// a rebuild (re-reading and re-parsing every filter list) when nothing relevant changed.
     pub fn adblock_source_key(&self) -> u64 {
-        self.adblock_source_key_with_debug(false)
-    }
-
-    pub fn adblock_source_key_with_debug(&self, debug_rules: bool) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        debug_rules.hash(&mut h);
         self.active_profile().adblock_enabled.hash(&mut h);
         self.adblock_rules.hash(&mut h);
         self.adblock_allowlist.hash(&mut h);
@@ -3061,11 +3060,7 @@ impl BrowserData {
     }
 
     pub fn rebuild_adblock_engine(&self) -> AdblockEngine {
-        self.rebuild_adblock_engine_with_debug(false)
-    }
-
-    pub fn rebuild_adblock_engine_with_debug(&self, debug_rules: bool) -> AdblockEngine {
-        let key = self.adblock_source_key_with_debug(debug_rules);
+        let key = self.adblock_source_key();
         let enabled = self.active_profile().adblock_enabled;
         let lists: Vec<String> = if enabled {
             self.filter_subscriptions
@@ -3081,7 +3076,7 @@ impl BrowserData {
             &self.adblock_rules,
             &self.adblock_allowlist,
             &lists,
-            debug_rules,
+            false,
         )
         .with_source_key(key);
         engine.set_options(

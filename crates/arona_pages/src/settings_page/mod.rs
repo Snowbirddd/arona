@@ -44,6 +44,7 @@ pub struct SettingsInputs {
     pub space_name: Entity<TextField>,
     pub new_profile_name: Entity<TextField>,
     pub password_search: Entity<TextField>,
+    pub settings_search: Entity<TextField>,
     pub new_pw_url: Entity<TextField>,
     pub new_pw_user: Entity<TextField>,
     pub new_pw_pass: Entity<TextField>,
@@ -84,6 +85,20 @@ impl SettingsInputs {
         let history_search =
             cx.new(|cx| TextField::new("Search browsing history...", false, window, cx));
 
+        let settings_search =
+            cx.new(|cx| TextField::new("Search settings", false, window, cx));
+        // Typing filters the left rail; Enter opens the first matching page.
+        let sub_settings_search = cx.subscribe_in(&settings_search, window, |this: &mut PagesView, _, ev, _, cx| {
+            match ev {
+                TextFieldEvent::Changed(_) => cx.notify(),
+                TextFieldEvent::Submit(q) => {
+                    if let Some(sec) = SettingsSection::ALL.iter().copied().find(|s| s.matches_search(q)) {
+                        this.controller.update(cx, |c, cx| c.open_settings_page(Some(sec), cx));
+                    }
+                }
+                _ => {}
+            }
+        });
         let sub_pw = cx.subscribe_in(&password_search, window, |_, _, ev, _, cx| {
             if matches!(ev, TextFieldEvent::Changed(_)) {
                 cx.notify();
@@ -188,6 +203,7 @@ impl SettingsInputs {
             space_name: cx.new(|cx| TextField::new("Space name", false, window, cx)),
             new_profile_name: cx.new(|cx| TextField::new("New profile name", false, window, cx)),
             password_search,
+            settings_search,
             new_pw_url: cx.new(|cx| TextField::new("https://example.com", false, window, cx)),
             new_pw_user: cx.new(|cx| TextField::new("Username or email", false, window, cx)),
             new_pw_pass: cx.new(|cx| TextField::new("Password", false, window, cx)),
@@ -259,6 +275,7 @@ impl SettingsInputs {
         (
             inputs,
             vec![
+                sub_settings_search,
                 sub_pw,
                 sub_hist,
                 sub_ext_store,
@@ -302,6 +319,7 @@ impl SettingsInputs {
             &self.space_name,
             &self.new_profile_name,
             &self.password_search,
+            &self.settings_search,
             &self.new_pw_url,
             &self.new_pw_user,
             &self.new_pw_pass,
@@ -514,12 +532,21 @@ pub fn render_settings_page(
         (ctrl.settings_section, theme)
     };
 
+    let search_tf = win
+        .settings_inputs
+        .as_ref()
+        .map(|i| i.settings_search.clone())
+        .expect("settings_inputs initialized");
+    let search_query = search_tf.read(cx).text().trim().to_owned();
+    let any_match = SettingsSection::ALL.iter().any(|s| s.matches_search(&search_query));
+
     let hover_bg = subtle_white(0.055);
     let make_nav_group = |group_label: &'static str,
                           items: &[SettingsSection],
                           cx: &mut Context<PagesView>| {
         let rows: Vec<_> = items
             .iter()
+            .filter(|s| s.matches_search(&search_query))
             .map(|&sec| {
                 let active = sec == section;
                 div()
@@ -575,10 +602,12 @@ pub fn render_settings_page(
             })
             .collect();
 
+        let empty = rows.is_empty();
         div()
             .flex()
             .flex_col()
             .gap(px(2.))
+            .when(empty, |d| d.hidden())
             .child(
                 div()
                     .px(px(10.))
@@ -625,7 +654,6 @@ pub fn render_settings_page(
         ],
         cx,
     );
-    let nav_advanced = make_nav_group("ADVANCED", &[SettingsSection::AdblockLogger], cx);
 
     let left_rail = div()
         .flex()
@@ -668,11 +696,20 @@ pub fn render_settings_page(
                                 .child("Customize your browser"),
                         ),
                 )
+                .child(search_tf)
+                .when(!any_match, |d| {
+                    d.child(
+                        div()
+                            .px(px(10.))
+                            .text_xs()
+                            .text_color(hex_rgba(ink(0x8A8F9E, true), 0.95))
+                            .child("No settings match your search."),
+                    )
+                })
                 .child(nav_browser)
                 .child(nav_privacy)
                 .child(nav_data)
-                .child(nav_addons)
-                .child(nav_advanced),
+                .child(nav_addons),
         )
         .child(
             div()
@@ -693,9 +730,6 @@ pub fn render_settings_page(
         SettingsSection::Passwords => passwords::render_passwords_section(win, &theme, cx),
         SettingsSection::HistoryPrivacy => privacy::render_history_privacy_section(win, &theme, cx),
         SettingsSection::Adblock => adblock::render_adblock_section(win, &theme, cx).into_any_element(),
-        SettingsSection::AdblockLogger => {
-            adblock::render_adblock_logger_section(win, &theme, cx).into_any_element()
-        }
         SettingsSection::ControlPanelYouTube => {
             control_panels::render_youtube_control_panel_section(win, &theme, cx).into_any_element()
         }

@@ -157,7 +157,6 @@ struct CefSharedState {
     user_data_dir: PathBuf,
     tx: flume::Sender<WebEvent>,
     adblock: Arc<RwLock<Arc<AdblockEngine>>>,
-    network_logging: Arc<AtomicBool>,
     site_permissions: Arc<RwLock<SitePermissionRules>>,
     pending: Mutex<HashMap<TabId, PendingView>>,
     views: Mutex<HashMap<TabId, LiveView>>,
@@ -411,7 +410,6 @@ impl CefEngine {
             user_data_dir,
             tx,
             adblock: Arc::new(RwLock::new(adblock)),
-            network_logging: Arc::new(AtomicBool::new(false)),
             site_permissions: Arc::new(RwLock::new(HashMap::new())),
             pending: Mutex::new(HashMap::new()),
             views: Mutex::new(HashMap::new()),
@@ -1201,10 +1199,6 @@ impl WebEngine for CefEngine {
 
     fn update_adblock(&self, engine: Arc<AdblockEngine>) {
         *self.shared.adblock.write() = engine;
-    }
-
-    fn set_network_logging(&self, enabled: bool) {
-        self.shared.network_logging.store(enabled, Ordering::Release);
     }
 
     fn has_view(&self, tab_id: TabId) -> bool {

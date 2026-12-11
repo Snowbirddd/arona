@@ -209,6 +209,7 @@ fn render_browser_pref_cards(
     };
     let is_default = arona_core::default_browser::is_default_browser();
     let auto_pip_on = win.controller.read(cx).data.auto_pip;
+    let hover_zoom_on = win.controller.read(cx).data.hover_zoom_enabled;
     let efficiency_on = win.controller.read(cx).data.efficiency_mode;
     let game_mode_on = win.controller.read(cx).data.game_mode;
 
@@ -283,6 +284,22 @@ fn render_browser_pref_cards(
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.controller
                             .update(cx, |c, cx| c.set_auto_pip(!auto_pip_on, cx));
+                    })),
+                theme,
+            ))
+            .into_any_element(),
+        section_card(theme)
+            .child(card_title("Pictures", theme))
+            .child(setting_row(
+                "Enlarge pictures on hover",
+                "Rest the pointer on a picture or picture link to see it larger. Applies to pages you open or reload.",
+                pill_btn("set-hover-zoom", if hover_zoom_on { "On" } else { "Off" }, hover_zoom_on, theme)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.controller.update(cx, |c, cx| {
+                            c.data.hover_zoom_enabled = !hover_zoom_on;
+                            c.save_now();
+                            cx.notify();
+                        });
                     })),
                 theme,
             ))

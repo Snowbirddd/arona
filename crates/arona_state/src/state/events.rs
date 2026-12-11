@@ -847,7 +847,6 @@ impl BrowserController {
             }
             WebEvent::NavigationStarting { tab_id, url } => {
                 self.tab_blocked_counts.remove(&tab_id);
-                self.tab_network_logs.remove(&tab_id);
                 if let Some(peek) = self.peek_sessions.get_mut(&tab_id) {
                     peek.url = url;
                     peek.is_loading = true;
@@ -1119,10 +1118,7 @@ impl BrowserController {
                     false
                 };
                 let adblock_ui_open = (self.settings_page_open
-                    && matches!(
-                        self.settings_section,
-                        SettingsSection::Adblock | SettingsSection::AdblockLogger
-                    ))
+                    && self.settings_section == SettingsSection::Adblock)
                     || (!self.settings_page_open
                         && !self.downloads_page_open
                         && self.active_drawer == Some(DrawerTab::Adblock))
@@ -1132,32 +1128,6 @@ impl BrowserController {
                     .is_none_or(|t| t.elapsed() >= Duration::from_millis(500));
                 if adblock_ui_open || throttle_elapsed {
                     self.last_adblock_notify = Some(Instant::now());
-                    cx.notify();
-                }
-            }
-            WebEvent::NetworkLogged {
-                tab_id,
-                url,
-                host,
-                kind,
-                action,
-                matched_rule,
-            } => {
-                let log = self.tab_network_logs.entry(tab_id).or_default();
-                if log.len() >= 200 {
-                    log.pop_back();
-                }
-                log.push_front(NetworkLogEntry {
-                    url,
-                    host,
-                    kind,
-                    action,
-                    matched_rule,
-                    timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
-                });
-                if self.settings_page_open
-                    && self.settings_section == SettingsSection::AdblockLogger
-                {
                     cx.notify();
                 }
             }

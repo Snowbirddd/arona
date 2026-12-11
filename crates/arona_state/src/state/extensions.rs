@@ -99,13 +99,10 @@ impl BrowserController {
 
     pub fn sync_adblock_to_engine(&self) {
         // Space switches etc. call this often; only rebuild when the inputs actually changed.
-        // Only retain raw rule strings (debug mode) while the Request Logger page is open.
-        let debug_rules =
-            self.settings_page_open && self.settings_section == SettingsSection::AdblockLogger;
-        if self.adblock.read().source_key() == self.data.adblock_source_key_with_debug(debug_rules) {
+        if self.adblock.read().source_key() == self.data.adblock_source_key() {
             return;
         }
-        let next = Arc::new(self.data.rebuild_adblock_engine_with_debug(debug_rules));
+        let next = Arc::new(self.data.rebuild_adblock_engine());
         *self.adblock.write() = Arc::clone(&next);
         self.engine.update_adblock(next);
     }
@@ -232,22 +229,6 @@ impl BrowserController {
         self.engine.execute_script(tid, &js);
         self.engine.focus_view(tid);
         self.show_toast("Element Picker active — click any element to block", cx);
-    }
-
-    /// Opens the built-in uBO-style Request Logger inside Settings for `tab_id` (or active tab).
-    pub fn open_adblock_logger(&mut self, tab_id: Option<TabId>, cx: &mut Context<Self>) {
-        self.logger_tab_id = tab_id.or_else(|| self.data.active_tab_id());
-        self.open_settings_page(Some(SettingsSection::AdblockLogger), cx);
-    }
-
-    pub fn clear_adblock_logger(&mut self, tab_id: Option<TabId>, cx: &mut Context<Self>) {
-        if let Some(tid) = tab_id
-            .or(self.logger_tab_id)
-            .or_else(|| self.data.active_tab_id())
-        {
-            self.tab_network_logs.remove(&tid);
-        }
-        cx.notify();
     }
 
     /// Appends a custom adblock rule to My Filters, rebuilds the engine, and applies live.

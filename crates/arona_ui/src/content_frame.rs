@@ -470,11 +470,6 @@ pub fn render_top_bar(
                 )
             })
             .collect();
-        // Request Logger events cost per-request allocations + main-loop wakeups, so the engine
-        // only emits them while the Logger page is on screen (cheap atomic store per render).
-        ctrl.engine.set_network_logging(
-            ctrl.settings_page_open && ctrl.settings_section == SettingsSection::AdblockLogger,
-        );
         (
             theme,
             data.sidebar_collapsed,
