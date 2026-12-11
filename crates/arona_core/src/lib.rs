@@ -27,6 +27,7 @@ pub mod shortcuts;
 pub mod site_controls;
 pub mod store;
 pub mod sync;
+pub mod updater;
 pub mod url_util;
 #[cfg(windows)]
 pub(crate) mod winhttp;

@@ -396,6 +396,7 @@ impl BrowserWindow {
                         let now = Utc::now();
                         // Hibernate idle background non-audio tabs to save RAM/CPU.
                         ctrl.sleep_idle_tabs();
+                        ctrl.auto_check_for_updates_once(_cx);
                         if arona_core::filter_lists::auto_refresh_due(now) {
                             ctrl.refresh_filter_lists(None, false, _cx);
                         }

@@ -36,6 +36,7 @@ pub(super) fn render_general_section(
             theme,
         ))
         .children(render_browser_pref_cards(win, theme, cx))
+        .child(render_update_card(win, theme, cx))
         .child(
             section_card(theme)
                 .child(card_title("Just for fun", theme))
@@ -56,6 +57,52 @@ pub(super) fn render_general_section(
                 )),
         )
         .into_any_element()
+}
+
+/// Version line plus check / install buttons for the small self-updater.
+fn render_update_card(
+    win: &PagesView,
+    theme: &SpaceTheme,
+    cx: &mut Context<PagesView>,
+) -> Div {
+    use arona_state::UpdateStatus;
+    let status = win.controller.read(cx).update_status.clone();
+    let current = env!("CARGO_PKG_VERSION");
+    let (note, install) = match &status {
+        UpdateStatus::Idle => (format!("Version {current}."), false),
+        UpdateStatus::Checking => (format!("Version {current}. Checking..."), false),
+        UpdateStatus::UpToDate => (format!("Version {current}. You are up to date."), false),
+        UpdateStatus::Downloading => (format!("Version {current}. Downloading the update..."), false),
+        UpdateStatus::Error(e) => (format!("Version {current}. {e}"), false),
+        UpdateStatus::Available(info) if info.small => (
+            format!("Version {} is available (small download). Arona restarts to apply it.", info.manifest.version),
+            true,
+        ),
+        UpdateStatus::Available(info) => (
+            format!(
+                "Version {} changes the browser engine and needs the full installer: {}",
+                info.manifest.version,
+                if info.manifest.full_url.is_empty() { "see the GitHub releases page" } else { &info.manifest.full_url }
+            ),
+            false,
+        ),
+    };
+    let control = if install {
+        pill_btn("update-install", "Install and restart", true, theme)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.controller.update(cx, |c, cx| c.install_update(cx));
+            }))
+            .into_any_element()
+    } else {
+        pill_btn("update-check", "Check for updates", false, theme)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.controller.update(cx, |c, cx| c.check_for_updates(true, cx));
+            }))
+            .into_any_element()
+    };
+    section_card(theme)
+        .child(card_title("Updates", theme))
+        .child(setting_row("Arona updates", note, control, theme))
 }
 
 /// One setting: bold label and one plain sentence on the left, its control on the right.

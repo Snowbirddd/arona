@@ -616,6 +616,7 @@ fn main() {
     }
 
     let (own_flags, _) = split_cli_args();
+    arona_core::updater::cleanup_after_update();
     let smoke_test = own_flags.iter().any(|a| a == "--smoke-test");
     let reset_appearance = own_flags.iter().any(|a| a == "--reset-appearance");
 

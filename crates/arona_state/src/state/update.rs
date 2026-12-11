@@ -1,0 +1,96 @@
+//! Self-update methods on BrowserController (see `arona_core::updater`).
+
+use super::*;
+use arona_core::updater::{self, UpdateInfo};
+
+#[derive(Clone, Debug, Default)]
+pub enum UpdateStatus {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available(UpdateInfo),
+    Downloading,
+    Error(String),
+}
+
+impl BrowserController {
+    /// Look for a newer release. `manual` checks report every outcome with a toast; the
+    /// automatic one only speaks up when an update exists.
+    pub fn check_for_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if matches!(self.update_status, UpdateStatus::Checking | UpdateStatus::Downloading) {
+            return;
+        }
+        self.update_status = UpdateStatus::Checking;
+        cx.notify();
+        let (tx, rx) = flume::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send(updater::check(env!("CARGO_PKG_VERSION")));
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(res) = rx.recv_async().await else { return };
+            let _ = this.update(cx, |c, cx| {
+                match res {
+                    Ok(Some(info)) => {
+                        let v = info.manifest.version.clone();
+                        c.update_status = UpdateStatus::Available(info);
+                        c.show_toast(format!("Arona {v} is available (Settings > General)"), cx);
+                    }
+                    Ok(None) => {
+                        c.update_status = UpdateStatus::UpToDate;
+                        if manual {
+                            c.show_toast("Arona is up to date", cx);
+                        }
+                    }
+                    Err(e) => {
+                        c.update_status = if manual { UpdateStatus::Error(e.clone()) } else { UpdateStatus::Idle };
+                        if manual {
+                            c.show_toast(e, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Download the small update, swap it in, and restart. Quits the app on success.
+    pub fn install_update(&mut self, cx: &mut Context<Self>) {
+        let UpdateStatus::Available(info) = self.update_status.clone() else { return };
+        self.update_status = UpdateStatus::Downloading;
+        cx.notify();
+        let (tx, rx) = flume::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send(updater::download(&info));
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(res) = rx.recv_async().await else { return };
+            let _ = this.update(cx, |c, cx| {
+                let outcome = res.and_then(|staged| updater::install_and_restart(&staged));
+                match outcome {
+                    Ok(()) => {
+                        c.save_now();
+                        cx.quit();
+                    }
+                    Err(e) => {
+                        c.update_status = UpdateStatus::Error(e.clone());
+                        c.show_toast(format!("Update failed: {e}"), cx);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+impl BrowserController {
+    /// Called from the periodic timer; only the first call does anything.
+    pub fn auto_check_for_updates_once(&mut self, cx: &mut Context<Self>) {
+        if !self.update_auto_checked {
+            self.update_auto_checked = true;
+            self.check_for_updates(false, cx);
+        }
+    }
+}

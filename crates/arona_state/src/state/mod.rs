@@ -283,6 +283,8 @@ pub struct BrowserController {
     pub zap_mode_active: bool,
     pub toast: Option<(String, Instant)>,
     toast_seq: u64,
+    pub update_status: UpdateStatus,
+    update_auto_checked: bool,
     pub main_window_handle: Option<AnyWindowHandle>,
     pub main_hwnd: Option<ParentWindowHandle>,
     pub window_hosts: HashMap<WindowId, (Option<ParentWindowHandle>, AnyWindowHandle)>,
@@ -448,6 +450,8 @@ mod events;
 mod extensions;
 mod sync;
 mod tabs;
+mod update;
+pub use update::UpdateStatus;
 
 impl BrowserController {
     pub fn new(
@@ -506,6 +510,8 @@ impl BrowserController {
             zap_mode_active: false,
             toast: None,
             toast_seq: 0,
+            update_status: UpdateStatus::Idle,
+            update_auto_checked: false,
             main_window_handle: None,
             main_hwnd: None,
             window_hosts: HashMap::new(),
