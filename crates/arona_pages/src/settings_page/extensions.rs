@@ -1019,6 +1019,20 @@ pub(super) fn render_extensions_section(
         })
         .child(
             section_card(theme)
+                .child(card_title("Updates", theme))
+                .child(super::general::setting_row(
+                    "Extension updates",
+                    "Web Store and Edge Add-ons extensions are checked once after Arona starts. Disabled ones are left alone.",
+                    pill_btn("ext-check-updates", "Check for updates", false, theme).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.controller.update(cx, |c, cx| c.check_extension_updates(true, cx));
+                        }),
+                    ),
+                    theme,
+                )),
+        )
+        .child(
+            section_card(theme)
                 .child(card_header(
                     "Add an extension",
                     "Paste a Chrome Web Store or Edge Add-ons link, or just the extension's ID.",

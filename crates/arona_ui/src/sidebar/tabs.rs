@@ -1006,18 +1006,7 @@ fn tab_row(
                     &s.theme,
                 )),
         )
-        .child(label_or_rename(
-            s,
-            win,
-            SidebarRename::Tab(tid),
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(hex_rgba(s.theme.text_primary, text_alpha))
-                .when(is_focused, |d| d.font_weight(FontWeight::SEMIBOLD))
-                .child(SharedString::from(title.to_owned())),
-        ))
+        // Left of the title: the split/close buttons appear over the right end on hover.
         .when(tab.is_playing_audio || tab.is_muted, |d| {
             let muted = tab.is_muted;
             d.child(
@@ -1036,6 +1025,18 @@ fn tab_row(
                     .on_click(on_ctrl(cx, move |c, cx| c.toggle_mute_tab(tid, cx))),
             )
         })
+        .child(label_or_rename(
+            s,
+            win,
+            SidebarRename::Tab(tid),
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(hex_rgba(s.theme.text_primary, text_alpha))
+                .when(is_focused, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .child(SharedString::from(title.to_owned())),
+        ))
         .child({
             let split_btn = square_btn(SharedString::from(format!("{id_prefix}-split")), 24.0, pal)
                 .tooltip(pal.tip("Open in Split View"))

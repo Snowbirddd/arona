@@ -605,7 +605,12 @@ impl BrowserController {
             self.show_toast(msg, cx);
             return;
         };
+        self.install_store_extension(store_kind, ext_id, cx);
+    }
 
+    /// Downloads `ext_id` from its store and installs it; for an installed extension this is
+    /// the update (same ID, so the new copy replaces the old one).
+    fn install_store_extension(&mut self, store_kind: StoreKind, ext_id: String, cx: &mut Context<Self>) {
         let source = match store_kind {
             StoreKind::ChromeWebStore => ExtensionSource::ChromeWebStore,
             StoreKind::EdgeAddons => ExtensionSource::EdgeAddons,
@@ -625,6 +630,74 @@ impl BrowserController {
             }
             Ok((manifest, source, Some(ext_id)))
         });
+    }
+
+    /// Asks the stores whether the active profile's enabled store extensions have newer versions
+    /// and installs those. `manual` reports every outcome; the automatic check only reports updates.
+    pub fn check_extension_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
+        let profile = self.data.active_profile().clone();
+        if profile.incognito {
+            return;
+        }
+        // Disabled ones are skipped: reinstalling would switch them back on.
+        let targets: Vec<(StoreKind, String, String)> = self
+            .data
+            .extensions_for_profile(profile.id)
+            .into_iter()
+            .filter(|e| e.enabled && e.managed_by_app)
+            .filter_map(|e| {
+                let store = match e.source {
+                    ExtensionSource::ChromeWebStore => StoreKind::ChromeWebStore,
+                    ExtensionSource::EdgeAddons => StoreKind::EdgeAddons,
+                    _ => return None,
+                };
+                Some((store, e.store_id.clone()?, e.version.clone()))
+            })
+            .collect();
+        if targets.is_empty() {
+            if manual {
+                self.show_toast("No Web Store extensions to update", cx);
+            }
+            return;
+        }
+        if manual {
+            self.show_toast("Checking extensions for updates…", cx);
+        }
+        let (tx, rx) = flume::bounded(1);
+        std::thread::spawn(move || {
+            let res: Vec<_> = targets
+                .into_iter()
+                .map(|(store, id, ver)| {
+                    let r = arona_core::extensions::check_store_update(store, &id, &ver);
+                    (store, id, r)
+                })
+                .collect();
+            let _ = tx.send(res);
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(res) = rx.recv_async().await else { return };
+            let _ = this.update(cx, |c, cx| {
+                let mut updates = 0;
+                let mut errors = Vec::new();
+                for (store, id, r) in res {
+                    match r {
+                        Ok(Some(_)) => {
+                            updates += 1;
+                            c.install_store_extension(store, id, cx);
+                        }
+                        Ok(None) => {}
+                        Err(e) => errors.push(e),
+                    }
+                }
+                if updates == 0 && manual {
+                    match errors.first() {
+                        Some(e) => c.show_toast(format!("Extension update check failed: {e}"), cx),
+                        None => c.show_toast("Extensions are up to date", cx),
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// Extracts and installs a local `.crx` or `.zip` extension archive into managed storage.

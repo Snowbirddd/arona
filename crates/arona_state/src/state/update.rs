@@ -66,18 +66,29 @@ impl BrowserController {
         });
         cx.spawn(async move |this, cx| {
             let Ok(res) = rx.recv_async().await else { return };
+            if let Err(e) = res.and_then(|staged| updater::install_and_restart(&staged)) {
+                let _ = this.update(cx, |c, cx| {
+                    c.update_status = UpdateStatus::Error(e.clone());
+                    c.show_toast(format!("Update failed: {e}"), cx);
+                    cx.notify();
+                });
+                return;
+            }
+            // Exit the way the close button does: save, then close every window so Chromium
+            // tears its views down while the message loop still runs; the app quits after the
+            // last window. Calling `cx.quit()` with live views hung the UI thread in CEF shutdown.
             let _ = this.update(cx, |c, cx| {
-                let outcome = res.and_then(|staged| updater::install_and_restart(&staged));
-                match outcome {
-                    Ok(()) => {
-                        c.save_now();
-                        cx.quit();
-                    }
-                    Err(e) => {
-                        c.update_status = UpdateStatus::Error(e.clone());
-                        c.show_toast(format!("Update failed: {e}"), cx);
-                        cx.notify();
-                    }
+                c.force_save();
+                c.close_pip(cx);
+            });
+            // The restart helper waits for this process to end, so make sure it does.
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                std::process::exit(0);
+            });
+            let _ = cx.update(|cx| {
+                for w in cx.windows() {
+                    let _ = w.update(cx, |_, window, _| window.remove_window());
                 }
             });
         })
@@ -91,6 +102,7 @@ impl BrowserController {
         if !self.update_auto_checked {
             self.update_auto_checked = true;
             self.check_for_updates(false, cx);
+            self.check_extension_updates(false, cx);
         }
     }
 }

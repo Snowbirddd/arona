@@ -347,6 +347,59 @@ pub fn download_store_crx(store: StoreKind, ext_id: &str) -> Result<Vec<u8>, Str
     winhttp_download_with_redirects(&initial_url, MAX_STORE_CRX_BYTES)
 }
 
+/// Store update-check URL (Omaha protocol, no download): the reply names the newest version.
+fn store_update_check_url(store: StoreKind, id: &str, current_version: &str) -> String {
+    let v: String = current_version.chars().filter(|c| c.is_ascii_digit() || *c == '.').collect();
+    match store {
+        StoreKind::ChromeWebStore => format!(
+            "https://clients2.google.com/service/update2/crx?prodversion=150.0.7871.287&acceptformat=crx3&x=id%3D{id}%26v%3D{v}%26uc"
+        ),
+        StoreKind::EdgeAddons => format!(
+            "https://edge.microsoft.com/extensionwebstorebase/v1/crx?prod=chromiumcrx&prodchannel=&x=id%3D{id}%26v%3D{v}%26uc"
+        ),
+    }
+}
+
+/// Newest version the store offers for `id` in an update-check reply, or `None` when the
+/// reply says there is no update (or does not mention `id`).
+pub fn parse_update_check_version(xml: &str, id: &str) -> Option<String> {
+    let app = &xml[xml.find(&format!("appid=\"{id}\""))?..];
+    let app = &app[..app.find("</app>").unwrap_or(app.len())];
+    let check = &app[app.find("<updatecheck")?..];
+    let check = &check[..check.find('>').unwrap_or(check.len())];
+    let attr = |name: &str| {
+        let start = check.find(&format!(" {name}=\""))? + name.len() + 3;
+        let len = check[start..].find('"')?;
+        Some(check[start..start + len].to_owned())
+    };
+    (attr("status").as_deref() == Some("ok")).then(|| attr("version")).flatten()
+}
+
+/// True when dotted version `candidate` is higher than `current` (Chrome extension rules).
+pub fn is_newer_extension_version(candidate: &str, current: &str) -> bool {
+    let (a, b) = (parse_version_parts(candidate), parse_version_parts(current));
+    (0..a.len().max(b.len()))
+        .map(|i| (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0)))
+        .find(|(x, y)| x != y)
+        .is_some_and(|(x, y)| x > y)
+}
+
+/// Asks the store whether `id` has a newer version than `current_version`.
+#[cfg(windows)]
+pub fn check_store_update(store: StoreKind, id: &str, current_version: &str) -> Result<Option<String>, String> {
+    if !is_valid_extension_id(id) {
+        return Err("Invalid extension ID".to_owned());
+    }
+    let body = winhttp_download_with_redirects(&store_update_check_url(store, id, current_version), 256 * 1024)?;
+    let newest = parse_update_check_version(&String::from_utf8_lossy(&body), id);
+    Ok(newest.filter(|v| is_newer_extension_version(v, current_version)))
+}
+
+#[cfg(not(windows))]
+pub fn check_store_update(_store: StoreKind, _id: &str, _current_version: &str) -> Result<Option<String>, String> {
+    Err("Extension updates require Windows".to_owned())
+}
+
 /// Non-Windows fallback returning a clear unsupported error.
 #[cfg(not(windows))]
 pub fn download_store_crx(_store: StoreKind, _ext_id: &str) -> Result<Vec<u8>, String> {
@@ -1682,6 +1735,21 @@ mod tests {
         assert_eq!(parsed.name, "Tiny Ext");
         assert_eq!(fs::read_to_string(dest.join("tiny.txt")).unwrap(), "hello");
         let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn reads_store_update_replies() {
+        let id = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
+        let ok = format!(r#"<?xml version="1.0"?><gupdate protocol="2.0"><app appid="{id}" status="ok"><updatecheck _esbAllowlist="true" codebase="https://x.test/a.crx" fp="1.ab" hash_sha256="ab" protected="0" size="9" status="ok" version="1.62.0"/></app></gupdate>"#);
+        assert_eq!(parse_update_check_version(&ok, id).as_deref(), Some("1.62.0"));
+        let none = format!(r#"<gupdate><app appid="{id}" status="ok"><updatecheck status="noupdate"/></app></gupdate>"#);
+        assert_eq!(parse_update_check_version(&none, id), None);
+        assert_eq!(parse_update_check_version(&ok, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), None);
+        assert!(is_newer_extension_version("1.62.0", "1.61.2"));
+        assert!(is_newer_extension_version("1.10", "1.9.9"));
+        assert!(!is_newer_extension_version("1.61.2", "1.61.2"));
+        assert!(!is_newer_extension_version("1.61", "1.61.0"));
+        assert!(store_update_check_url(StoreKind::ChromeWebStore, id, "1.2.3").contains("%26v%3D1.2.3%26"));
     }
 
     #[test]

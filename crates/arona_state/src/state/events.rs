@@ -1421,12 +1421,18 @@ impl BrowserController {
                     .extensions
                     .iter()
                     .any(|e| e.profile_id == profile_id && e.runtime_id == extension.id);
-                let prev_pinned = self
+                let prev = self
                     .data
                     .extensions
                     .iter()
-                    .find(|e| e.profile_id == profile_id && e.runtime_id == extension.id)
-                    .map(|e| e.pinned_to_toolbar);
+                    .find(|e| e.profile_id == profile_id && e.runtime_id == extension.id);
+                let prev_pinned = prev.map(|e| e.pinned_to_toolbar);
+                // An update installs into a new folder; the old managed copy is no longer used.
+                let old_folder = prev
+                    .filter(|e| e.managed_by_app && e.folder_path != folder_path)
+                    .map(|e| PathBuf::from(&e.folder_path))
+                    .filter(|p| is_strict_subpath(p, &self.extensions_dir));
+                let prev_version = prev.map(|e| e.version.clone());
                 let name = if parsed.name.trim().is_empty() {
                     extension.name.clone()
                 } else {
@@ -1451,10 +1457,18 @@ impl BrowserController {
                     badge_text: parsed.default_badge,
                     badge_color: None,
                 };
+                let new_version = installed.version.clone();
                 self.cache_extension_icon(&installed);
                 self.data.upsert_extension(installed);
                 self.engine.hot_inject_extension(&profile_name, &hot_id);
-                if was_pending || !already_present {
+                if let Some(old) = old_folder {
+                    let _ = std::fs::remove_dir_all(old);
+                }
+                if was_pending && already_present && prev_version.as_deref() != Some(new_version.as_str()) {
+                    self.extension_status_msg = Some(format!("Updated \"{name}\" to {new_version}"));
+                    self.save_now();
+                    self.show_toast(format!("Updated extension \"{name}\" to {new_version}"), cx);
+                } else if was_pending || !already_present {
                     self.extension_status_msg = Some(format!("Installed \"{name}\""));
                     self.save_now();
                     self.show_toast(format!("Installed extension \"{name}\""), cx);

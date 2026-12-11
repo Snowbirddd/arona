@@ -201,12 +201,22 @@ pub fn install_and_restart(staged: &Path) -> Result<(), String> {
         let _ = std::fs::rename(&old, &exe);
         return Err(format!("Cannot put the new exe in place: {e}"));
     }
-    // Wait for this process (and the single-instance listener) to exit, then start the new one.
+    // Start the new exe only once this process is gone: while it lives, its single-instance
+    // listener would take the new launch and the app would close with nothing reopened.
+    // The path goes in through an environment variable, never spliced into the script.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
-    std::process::Command::new("cmd")
-        .arg("/C")
-        .arg(format!("timeout /t 3 /nobreak >nul & start \"\" \"{}\"", exe.display()))
+    let system_root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    let powershell =
+        Path::new(&system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    std::process::Command::new(powershell)
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command"])
+        .arg(format!(
+            "Wait-Process -Id {} -Timeout 60 -ErrorAction SilentlyContinue; \
+             Start-Process -FilePath $env:ARONA_RESTART_EXE",
+            std::process::id()
+        ))
+        .env("ARONA_RESTART_EXE", &exe)
         .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
         .spawn()
         .map_err(|e| format!("Updated, but could not restart: {e}"))?;
