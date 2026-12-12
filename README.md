@@ -1,7 +1,9 @@
 # Arona
 
 Fully Vibecoded dont know coding for shit, beware. [Aronaring](https://youtu.be/i0MmYvlQfgE?si=BN0E8bTyovZY_ATm)
+
 Audited with https://github.com/cloudflare/security-audit-skill
+
 A fast, zero-AI, zero-telemetry, sidebar-first desktop browser for Windows. Written in Rust with
 [GPUI](https://www.gpui.rs/) for the interface and spring-physics animation, and
 [Chromium Embedded Framework (CEF)](https://bitbucket.org/chromiumembedded/cef) for web pages.
