@@ -531,9 +531,9 @@ const X_DOWNLOAD_RUNTIME: &str = r#"(() => {
     const download = async (art, btn) => {
       const v = art.querySelector('video');
       const url = v && mediaUrl(v);
-      if (!url) { toast('Video link not found. Reload the page and try again.'); return; }
-      const a0 = art.querySelector('time') && art.querySelector('time').closest('a');
-      const id = a0 && /\/status\/(\d+)/.exec(a0.getAttribute('href') || '');
+      if (!url) { console.warn('[arona] no video link', v && v.poster, v && v.currentSrc, Object.keys(vids)); toast('Video link not found. Reload the page and try again.'); return; }
+      const a0 = art.querySelector('a[href*="/status/"]');
+      const id = /\/status\/(\d+)/.exec((a0 && a0.getAttribute('href')) || location.pathname);
       btn.style.opacity = '0.5';
       try {
         const r = await fetch(url);
@@ -553,14 +553,13 @@ const X_DOWNLOAD_RUNTIME: &str = r#"(() => {
     };
     window.__aronaXDlApply = () => {
       const on = window.__aronaCpXCfg && window.__aronaCpXCfg.download_media;
-      document.querySelectorAll('article[data-testid="tweet"]').forEach((art) => { try {
+      document.querySelectorAll('article').forEach((art) => { try {
         const has = art.querySelector('.arona-x-dl');
         if (!on) { if (has) has.remove(); return; }
         if (has || !art.querySelector('video')) return;
-        // The action row is the group holding the reply button. The player's own controls are
-        // also role="group", so "last group in the post" can pick the wrong one.
-        const reply = art.querySelector('[data-testid="reply"]');
-        const bar = reply && reply.closest('[role="group"]');
+        // X dropped its data-testid attributes. The action row is the last role="group" with
+        // several children (reply, repost, like, bookmark); the player controls group has one.
+        const bar = [...art.querySelectorAll('[role="group"]')].filter((g) => g.children.length >= 3 && !g.querySelector('video')).pop();
         if (!bar) return;
         const gif = /\/tweet_video\//.test(art.querySelector('video').currentSrc || art.querySelector('video').src || '');
         const btn = document.createElement('div');
@@ -580,12 +579,8 @@ const X_DOWNLOAD_RUNTIME: &str = r#"(() => {
         svg.appendChild(path);
         btn.appendChild(svg);
         btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); download(art, btn); });
-        // Put it right after the like button, in the open row, away from the bookmark/share cluster.
-        const like = art.querySelector('[data-testid="like"], [data-testid="unlike"]');
-        let slot = like;
-        while (slot && slot.parentElement !== bar) slot = slot.parentElement;
-        if (slot) bar.insertBefore(btn, slot.nextSibling);
-        else bar.insertBefore(btn, bar.lastElementChild);
+        // After the third button (like), before the bookmark/share cluster.
+        bar.insertBefore(btn, bar.children[3] || null);
       } catch (e) { console.warn('[arona] download button', e); } });
     };
     window.__aronaXDlApply();
