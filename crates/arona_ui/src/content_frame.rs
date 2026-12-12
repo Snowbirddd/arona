@@ -289,7 +289,7 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
         .active_space()
         .and_then(|s| s.split.as_ref())
         .map_or(&[][..], |sp| sp.ratios.as_slice());
-    let (page, panes) = compute_layout(&LayoutInput {
+    let input = LayoutInput {
         viewport: (f32::from(vp.width), f32::from(vp.height)),
         sidebar_w,
         drawer_w,
@@ -301,7 +301,16 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
         split_h: SPLIT_PANE_HEADER_HEIGHT * ts(),
         panes: visible_ids.len(),
         ratios,
-    });
+    };
+    let (page, mut panes) = compute_layout(&input);
+    // Sliding the sidebar only moves the page: keep its final size so a heavy site lays out once
+    // at the end instead of every frame (the overhang past the window edge is clipped).
+    // ponytail: single pane, no drawer; the page shows shifted, not reflowed, until the slide ends.
+    let target_sb = win.sidebar_width_spring.target();
+    if panes.len() == 1 && drawer_w <= 2.0 && (sidebar_w - target_sb).abs() > 0.5 {
+        let (_, fin) = compute_layout(&LayoutInput { sidebar_w: target_sb, ..input });
+        panes[0][2] = fin[0][2];
+    }
 
     if page[2] < MIN_PAGE || page[3] < MIN_PAGE {
         for tab_id in visible_ids {
@@ -645,10 +654,75 @@ pub fn render_top_bar(
     };
 
     let top_bar_collapsed_mode = sidebar_collapsed && !win.sidebar_hover_reveal;
+    let url_pill = top_bar_collapsed_mode.then(|| {
+        let url_text = active_tab
+            .as_ref()
+            .map(|t| display_host(&t.url))
+            .filter(|h| !h.is_empty() && h != "about:blank" && h != "newtab")
+            .unwrap_or_else(|| "New Tab".to_owned());
+        let url_badge = active_tab
+            .as_ref()
+            .and_then(|t| crate::sidebar::address_kind(&t.url).1);
+        // Centred in the bar; never wide enough to run into the buttons on either side.
+        let url_pill_w = (300.0 * ts()).min(((f32::from(window.viewport_size().width) / 2.0) - 340.0 * ts()).max(0.0) * 2.0);
+        let url_pill_top = (top_chrome_h() - 24.0 * ts()) / 2.0 + if window.is_maximized() { 0.0 } else { 2.0 };
+        // 0 while the sidebar is open, 1 once it has slid away.
+        let collapse_t = (1.0 - win.sidebar_width_spring.value() / win.sidebar_open_w.max(1.0))
+            .clamp(0.0, 1.0);
+        // The sidebar's address bar, moved up here: it grows out as the sidebar slides away.
+        div()
+                .id("top-url-pill")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .w(px(url_pill_w * collapse_t))
+                .absolute()
+                .left(gpui::relative(0.5))
+                .ml(px(-url_pill_w * collapse_t / 2.0))
+                .top(px(url_pill_top))
+                .opacity(collapse_t)
+                .overflow_hidden()
+                .h(spx(24.))
+                .px_2p5()
+                .rounded_md()
+                .bg(hex_rgba(theme.surface_bg, 0.85))
+                .text_size(spx(13.))
+                .text_color(hex_rgba(theme.text_primary, 0.92))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .tooltip(tip("Search or Edit URL (Ctrl+L)"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(SharedString::from(url_text)),
+                )
+                .when_some(url_badge, |d, b| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .px(px(6.))
+                            .rounded(px(5.))
+                            .bg(subtle_white(0.08))
+                            .text_size(spx(10.))
+                            .text_color(hex_rgba(theme.text_muted, 0.95))
+                            .child(b),
+                    )
+                })
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.controller.update(cx, |c, cx| {
+                        let cur = c.data.active_tab().map(|t| t.url.clone()).unwrap_or_default();
+                        c.open_command_bar(cur, CommandBarMode::EditCurrentUrl, cx);
+                    });
+                }))
+    });
     // Top Frameless Drag & Window Controls Strip (34px, full width across content + drawer).
     // Only empty drag spacers and non-interactive title text carry WindowControlArea::Drag so button clicks always fire.
     let bar = div()
         .id("top-bar-chrome")
+        .relative()
         .flex()
         .items_center()
         .justify_between()
@@ -667,11 +741,6 @@ pub fn render_top_bar(
                 .when(top_bar_collapsed_mode, |d| {
                     let can_back = active_tab.as_ref().is_some_and(|t| t.can_go_back);
                     let can_fwd = active_tab.as_ref().is_some_and(|t| t.can_go_forward);
-                    let url_text = active_tab
-                        .as_ref()
-                        .map(|t| display_host(&t.url))
-                        .unwrap_or_else(|| "Command Bar (Ctrl+T)".to_owned());
-
                     d.child(
                         svg_icon_btn(
                             "top-expand-sb",
@@ -778,26 +847,6 @@ pub fn render_top_bar(
                     .when_some(shield, |d, (paused, blocked)| {
                         d.child(shield_btn("top-shield-col", paused, blocked, cx))
                     })
-                    .child(
-                        div()
-                            .id("top-url-pill")
-                            .px_2p5()
-                            .py_0p5()
-                            .rounded_md()
-                            .bg(hex_rgba(theme.surface_bg, 0.85))
-                            .text_xs()
-                            .text_color(hex_rgba(theme.text_primary, 0.92))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg))
-                            .tooltip(tip("Edit URL / Command Bar (Ctrl+L)"))
-                            .child(SharedString::from(url_text))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.controller.update(cx, |c, cx| {
-                                    let cur = c.data.active_tab().map(|t| t.url.clone()).unwrap_or_default();
-                                    c.open_command_bar(cur, CommandBarMode::EditCurrentUrl, cx);
-                                });
-                            })),
-                    )
                     .when_some(active_zoom_pct, |d, pct| {
                         d.child(zoom_badge("top-zoom-col", pct, cx))
                     })
@@ -928,6 +977,7 @@ pub fn render_top_bar(
                     })
                 }),
         )
+        .when_some(url_pill, |d, pill| d.child(pill))
         .child(
             attach_top_bar_ctx(
                 div()

@@ -22,7 +22,7 @@ fn is_local_host(host: &str) -> bool {
 
 /// Leading icon and optional badge for the address pill. Badges only state facts:
 /// "Local" for local-network hosts, "Not secure" for plain http on a public host.
-pub(super) fn address_kind(url: &str) -> (Icon, Option<&'static str>) {
+pub(crate) fn address_kind(url: &str) -> (Icon, Option<&'static str>) {
     let lower = url.trim().to_ascii_lowercase();
     if arona_core::url_util::is_new_tab_url(url) {
         return (Icon::Search, None);

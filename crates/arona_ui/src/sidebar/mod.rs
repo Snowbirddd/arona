@@ -3,6 +3,7 @@
 
 mod footer;
 mod header;
+pub(crate) use header::address_kind;
 mod media;
 mod tabs;
 
