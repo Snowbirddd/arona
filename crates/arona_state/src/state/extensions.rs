@@ -97,14 +97,29 @@ impl BrowserController {
         .detach();
     }
 
-    pub fn sync_adblock_to_engine(&self) {
+    /// Rebuilds the ad-block engine on a background thread when its inputs changed. The
+    /// current engine keeps filtering until the new one is ready (~0.6 s with big lists).
+    pub fn sync_adblock_to_engine(&self, cx: &mut Context<Self>) {
         // Space switches etc. call this often; only rebuild when the inputs actually changed.
-        if self.adblock.read().source_key() == self.data.adblock_source_key() {
+        let key = self.data.adblock_source_key();
+        if self.adblock.read().source_key() == key || self.adblock_pending_key.get() == key {
             return;
         }
-        let next = Arc::new(self.data.rebuild_adblock_engine());
-        *self.adblock.write() = Arc::clone(&next);
-        self.engine.update_adblock(next);
+        self.adblock_pending_key.set(key);
+        let job = self.data.adblock_build_job(true);
+        let build = cx.background_executor().spawn(async move { job() });
+        cx.spawn(async move |this, cx| {
+            let next = Arc::new(build.await);
+            let _ = this.update(cx, |c, _| {
+                // Inputs changed again while building: a newer build is on its way.
+                if c.data.adblock_source_key() != key {
+                    return;
+                }
+                *c.adblock.write() = Arc::clone(&next);
+                c.engine.update_adblock(next);
+            });
+        })
+        .detach();
     }
 
     /// Downloads filter lists off the UI thread. `only`: refresh just that URL/path;
@@ -152,7 +167,7 @@ impl BrowserController {
                             Err(e) => errors.push(e),
                         }
                     }
-                    c.sync_adblock_to_engine();
+                    c.sync_adblock_to_engine(cx);
                     c.apply_boost_live_to_active_tab();
                     c.save_now();
                     if force || only.is_some() {
@@ -204,7 +219,7 @@ impl BrowserController {
             self.data.adblock_allowlist.push(clean.clone());
             self.show_toast(format!("Shield paused on {clean}"), cx);
         }
-        self.sync_adblock_to_engine();
+        self.sync_adblock_to_engine(cx);
         self.apply_boost_live_to_active_tab();
         self.save_now();
         cx.notify();
@@ -240,7 +255,7 @@ impl BrowserController {
         if !self.data.adblock_rules.iter().any(|r| r == &trimmed) {
             self.data.adblock_rules.push(trimmed);
         }
-        self.sync_adblock_to_engine();
+        self.sync_adblock_to_engine(cx);
         self.apply_boost_live_to_active_tab();
         self.save_now();
         cx.notify();
@@ -957,7 +972,7 @@ impl BrowserController {
     ) {
         f(&mut self.data.adblock_extra);
         // block_popups / cosmetic_filtering live on the engine (part of its source key).
-        self.sync_adblock_to_engine();
+        self.sync_adblock_to_engine(cx);
         self.apply_boost_live_to_active_tab();
         self.apply_site_controls_to_open_tabs();
         self.mark_dirty(cx);
@@ -1020,7 +1035,7 @@ impl BrowserController {
                 ));
             true
         };
-        self.sync_adblock_to_engine();
+        self.sync_adblock_to_engine(cx);
         self.mark_dirty(cx);
         cx.notify();
         if now_enabled {

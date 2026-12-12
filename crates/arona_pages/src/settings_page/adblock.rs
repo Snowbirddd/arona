@@ -119,7 +119,7 @@ pub(super) fn render_adblock_section(
                         this.controller.update(cx, |c, cx| {
                             if i < c.data.adblock_rules.len() {
                                 c.data.adblock_rules.remove(i);
-                                c.sync_adblock_to_engine();
+                                c.sync_adblock_to_engine(cx);
                                 c.apply_boost_live_to_active_tab();
                                 c.save_now();
                                 cx.notify();
@@ -160,7 +160,7 @@ pub(super) fn render_adblock_section(
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.controller.update(cx, |c, cx| {
                             c.data.adblock_allowlist.retain(|h| h != &h_clone);
-                            c.sync_adblock_to_engine();
+                            c.sync_adblock_to_engine(cx);
                             c.apply_boost_live_to_active_tab();
                             c.apply_site_controls_to_open_tabs();
                             c.save_now();
@@ -200,7 +200,7 @@ pub(super) fn render_adblock_section(
                             if let Some(p) = c.data.profile_mut(pid) {
                                 p.adblock_enabled = !p.adblock_enabled;
                             }
-                            c.sync_adblock_to_engine();
+                            c.sync_adblock_to_engine(cx);
                             c.apply_site_controls_to_open_tabs();
                             c.mark_dirty(cx);
                             cx.notify();

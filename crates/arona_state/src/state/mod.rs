@@ -282,6 +282,8 @@ pub struct BrowserController {
     pub revealed_password_ids: HashSet<Uuid>,
     /// Until when a successful OS re-authentication keeps password reveal/copy/export unlocked.
     pub(crate) reauth_until: Option<std::time::Instant>,
+    /// Source key of the ad-block build in flight, so repeated syncs don't start another.
+    pub(crate) adblock_pending_key: std::cell::Cell<u64>,
     pub browser_profiles: Vec<DetectedBrowserProfile>,
     pub last_import_summary: Option<String>,
     pub confirm_clear_passwords: bool,
@@ -510,6 +512,7 @@ impl BrowserController {
             password_vault_path,
             revealed_password_ids: HashSet::new(),
             reauth_until: None,
+            adblock_pending_key: std::cell::Cell::new(0),
             browser_profiles: Vec::new(),
             last_import_summary: None,
             confirm_clear_passwords: false,

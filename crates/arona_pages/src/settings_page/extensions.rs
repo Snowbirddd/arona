@@ -193,7 +193,7 @@ pub(super) fn render_profiles_section(
                                 if let Some(sp) = c.data.active_space_mut() {
                                     sp.profile_id = pid;
                                 }
-                                c.sync_adblock_to_engine();
+                                c.sync_adblock_to_engine(cx);
                                 c.save_now();
                                 cx.notify();
                             });
@@ -327,7 +327,7 @@ pub(super) fn render_profiles_section(
                                             if let Some(sp) = c.data.active_space_mut() {
                                                 sp.profile_id = pid;
                                             }
-                                            c.sync_adblock_to_engine();
+                                            c.sync_adblock_to_engine(cx);
                                             c.save_now();
                                             cx.notify();
                                         });

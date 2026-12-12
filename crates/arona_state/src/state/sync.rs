@@ -304,7 +304,7 @@ impl BrowserController {
                             }
                             ctrl.sync_config = new_cfg;
                             ctrl.save_sync_config();
-                            ctrl.sync_adblock_to_engine();
+                            ctrl.sync_adblock_to_engine(cx);
                             ctrl.ensure_visible_views_created();
                             ctrl.mark_dirty(cx);
                             let summary = format!("Synced: {}", outcome.synced.join(", "));
@@ -583,7 +583,7 @@ impl BrowserController {
                 );
                 self.last_zen_import_summary = Some(summary.clone());
                 self.last_import_summary = Some(summary.clone());
-                self.sync_adblock_to_engine();
+                self.sync_adblock_to_engine(cx);
                 self.save_now();
                 self.ensure_visible_views_created();
                 self.show_toast(summary, cx);
@@ -744,7 +744,7 @@ impl BrowserController {
                         "Zen {} spaces, {} favs, {} pins",
                         z.spaces_imported, z.favorites_imported, z.pinned_tabs_imported
                     ));
-                    self.sync_adblock_to_engine();
+                    self.sync_adblock_to_engine(cx);
                     self.ensure_visible_views_created();
                 }
                 Err(e) => errs.push(format!("Workspace: {e}")),

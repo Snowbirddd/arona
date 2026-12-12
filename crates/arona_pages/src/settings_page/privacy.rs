@@ -360,7 +360,7 @@ pub(super) fn render_filter_lists_card(
                             if needs_fetch {
                                 c.refresh_filter_lists(Some(u_toggle.clone()), true, cx);
                             } else {
-                                c.sync_adblock_to_engine();
+                                c.sync_adblock_to_engine(cx);
                                 c.apply_boost_live_to_active_tab();
                             }
                             c.save_now();
@@ -385,7 +385,7 @@ pub(super) fn render_filter_lists_card(
                                     let _ = std::fs::remove_file(s.cache_path());
                                 }
                                 c.data.filter_subscriptions.retain(|s| s.url != u_del);
-                                c.sync_adblock_to_engine();
+                                c.sync_adblock_to_engine(cx);
                                 c.apply_boost_live_to_active_tab();
                                 c.save_now();
                                 cx.notify();

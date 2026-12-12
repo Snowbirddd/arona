@@ -403,7 +403,7 @@ impl BrowserController {
             self.revealed_password_ids.clear();
         }
         if self.data.active_space_id != prev_space {
-            self.sync_adblock_to_engine();
+            self.sync_adblock_to_engine(cx);
             }
         self.mark_dirty(cx);
         self.ensure_visible_views_created();
@@ -502,7 +502,7 @@ impl BrowserController {
             self.data.effective_app_icon(),
         );
         self.set_spellcheck_enabled(c.spellcheck, cx);
-        self.sync_adblock_to_engine();
+        self.sync_adblock_to_engine(cx);
         self.apply_site_controls_to_open_tabs();
         self.close_tab_inner(tab_id, true, cx);
         self.save_now();
@@ -569,7 +569,7 @@ impl BrowserController {
             .data
             .active_tab()
             .is_some_and(|t| arona_core::url_util::is_downloads_url(&t.url));
-        self.sync_adblock_to_engine();
+        self.sync_adblock_to_engine(cx);
     }
 
     pub fn reopen_last_archived(&mut self, cx: &mut Context<Self>) {
@@ -730,7 +730,7 @@ impl BrowserController {
             .unwrap_or_default();
         self.settings_page_open = arona_core::url_util::is_settings_url(&active_url);
         self.downloads_page_open = arona_core::url_util::is_downloads_url(&active_url);
-        self.sync_adblock_to_engine();
+        self.sync_adblock_to_engine(cx);
         self.mark_dirty(cx);
         self.ensure_visible_views_created();
         cx.notify();
@@ -751,7 +751,7 @@ impl BrowserController {
             .unwrap_or_default();
         self.settings_page_open = arona_core::url_util::is_settings_url(&active_url);
         self.downloads_page_open = arona_core::url_util::is_downloads_url(&active_url);
-        self.sync_adblock_to_engine();
+        self.sync_adblock_to_engine(cx);
         self.mark_dirty(cx);
         self.ensure_visible_views_created();
         cx.notify();
@@ -789,7 +789,7 @@ impl BrowserController {
                 }
                 if active_space_changed {
                     self.zap_mode_active = false;
-                    self.sync_adblock_to_engine();
+                    self.sync_adblock_to_engine(cx);
                             }
                 self.ensure_visible_views_created();
                 self.push_autofill_candidates_all_visible();
@@ -815,7 +815,7 @@ impl BrowserController {
                     self.clear_tab_runtime_stats(*tid);
                     self.engine.close_view(*tid);
                 }
-                self.sync_adblock_to_engine();
+                self.sync_adblock_to_engine(cx);
                 self.ensure_visible_views_created();
                 self.push_autofill_candidates_all_visible();
                 self.save_now();
@@ -1308,7 +1308,7 @@ impl BrowserController {
             self.revealed_password_ids.clear();
         }
         if self.data.active_space_id != prev_space {
-            self.sync_adblock_to_engine();
+            self.sync_adblock_to_engine(cx);
             }
         self.mark_dirty(cx);
         self.ensure_visible_views_created();
@@ -1392,7 +1392,7 @@ impl BrowserController {
         self.settings_page_open = false;
         self.downloads_page_open = false;
         self.revealed_password_ids.clear();
-        self.sync_adblock_to_engine();
+        self.sync_adblock_to_engine(cx);
         if self.active_drawer == Some(tab) {
             self.active_drawer = None;
         } else {
@@ -1466,7 +1466,7 @@ impl BrowserController {
             }
         }
         self.mark_dirty(cx);
-        self.sync_adblock_to_engine();
+        self.sync_adblock_to_engine(cx);
         cx.notify();
     }
 
@@ -1491,7 +1491,7 @@ impl BrowserController {
         self.revealed_password_ids.clear();
         self.confirm_clear_passwords = false;
         self.confirm_clear_history = false;
-        self.sync_adblock_to_engine();
+        self.sync_adblock_to_engine(cx);
         cx.notify();
     }
 
@@ -1517,7 +1517,7 @@ impl BrowserController {
         self.record_mru(tid);
         self.downloads_page_open = true;
         self.settings_page_open = false;
-        self.sync_adblock_to_engine();
+        self.sync_adblock_to_engine(cx);
         self.active_drawer = None;
         self.zap_mode_active = false;
         self.revealed_password_ids.clear();

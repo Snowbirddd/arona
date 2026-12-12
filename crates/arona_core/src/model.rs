@@ -3065,30 +3065,33 @@ impl BrowserData {
     }
 
     pub fn rebuild_adblock_engine(&self) -> AdblockEngine {
-        let key = self.adblock_source_key();
+        self.adblock_build_job(true)()
+    }
+
+    /// Owns everything the build reads, so the slow part (reading and parsing ~36 MB of
+    /// filter lists, ~0.6 s) can run off the UI thread. `with_lists: false` builds only the
+    /// user's own rules and allowlist (milliseconds) and gets source key 0, so the next
+    /// `sync_adblock_to_engine` still sees it as stale and builds the full engine.
+    pub fn adblock_build_job(&self, with_lists: bool) -> impl FnOnce() -> AdblockEngine + Send + 'static {
+        let key = if with_lists { self.adblock_source_key() } else { 0 };
         let enabled = self.active_profile().adblock_enabled;
-        let lists: Vec<String> = if enabled {
-            self.filter_subscriptions
-                .iter()
-                .filter(|s| s.enabled)
-                .filter_map(|s| s.load_cached())
-                .collect()
+        let subs: Vec<_> = if enabled && with_lists {
+            self.filter_subscriptions.iter().filter(|s| s.enabled).cloned().collect()
         } else {
             Vec::new()
         };
-        let mut engine = AdblockEngine::with_lists_debug(
-            enabled,
-            &self.adblock_rules,
-            &self.adblock_allowlist,
-            &lists,
-            false,
-        )
-        .with_source_key(key);
-        engine.set_options(
-            self.adblock_extra.block_popups,
-            self.adblock_extra.cosmetic_filtering,
-        );
-        engine
+        let rules = self.adblock_rules.clone();
+        let allowlist = self.adblock_allowlist.clone();
+        let (block_popups, cosmetic) =
+            (self.adblock_extra.block_popups, self.adblock_extra.cosmetic_filtering);
+        move || {
+            let lists: Vec<String> = subs.iter().filter_map(|s| s.load_cached()).collect();
+            let mut engine =
+                AdblockEngine::with_lists_debug(enabled, &rules, &allowlist, &lists, false)
+                    .with_source_key(key);
+            engine.set_options(block_popups, cosmetic);
+            engine
+        }
     }
 
     /// Returns any background tab currently playing audio (for the Mini Media Player).

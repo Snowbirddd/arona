@@ -703,7 +703,8 @@ fn main() {
         arona_core::appearance::reset_all(&mut data);
         let _ = store::save(&store_path, &data);
     }
-    let adblock = Arc::new(RwLock::new(Arc::new(data.rebuild_adblock_engine())));
+    // Only the user's own rules here; the filter lists (~0.6 s) build in the background below.
+    let adblock = Arc::new(RwLock::new(Arc::new(data.adblock_build_job(false)())));
     let data_load_ms = launch_started.elapsed().as_millis() as u64;
 
     let window_bounds_path = store_path.with_file_name("window-bounds.json");
@@ -746,6 +747,7 @@ fn main() {
             BrowserController::new(data, store_path.clone(), engine, adblock)
         });
         cx.set_global(SharedBrowser(controller.clone()));
+        controller.update(cx, |c, cx| c.sync_adblock_to_engine(cx));
 
         let root_controller = controller.clone();
         let main_window = cx.open_window(options, move |window, cx| {

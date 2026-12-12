@@ -824,7 +824,7 @@ fn render_adblock_panel(
                             this.controller.update(cx, |c, cx| {
                                 if i < c.data.adblock_rules.len() {
                                     c.data.adblock_rules.remove(i);
-                                    c.sync_adblock_to_engine();
+                                    c.sync_adblock_to_engine(cx);
                                     c.apply_boost_live_to_active_tab();
                                     c.save_now();
                                     cx.notify();
@@ -896,7 +896,7 @@ fn render_adblock_panel(
                             if let Some(p) = c.data.profile_mut(pid) {
                                 p.adblock_enabled = !p.adblock_enabled;
                             }
-                            c.sync_adblock_to_engine();
+                            c.sync_adblock_to_engine(cx);
                             c.apply_boost_live_to_active_tab();
                             c.save_now();
                             cx.notify();
