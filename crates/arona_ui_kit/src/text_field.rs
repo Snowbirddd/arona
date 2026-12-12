@@ -90,6 +90,7 @@ pub struct TextField {
     focus_handle: FocusHandle,
     placeholder: String,
     multiline: bool,
+    borderless: bool,
     content: String,
     selected_range: Range<usize>,
     selection_reversed: bool,
@@ -137,6 +138,7 @@ impl TextField {
             focus_handle,
             placeholder: placeholder.into(),
             multiline,
+            borderless: false,
             content: String::new(),
             selected_range: 0..0,
             selection_reversed: false,
@@ -156,6 +158,11 @@ impl TextField {
             muted_rgb: 0x94a3c8,
             _blur_subscription: blur_subscription,
         }
+    }
+
+    pub fn borderless(mut self) -> Self {
+        self.borderless = true;
+        self
     }
 
     pub fn with_colors(
@@ -582,6 +589,7 @@ impl TextField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        crate::win_util::reclaim_win32_focus(window);
         window.focus(&self.focus_handle, cx);
         window.request_virtual_keyboard();
 
@@ -1452,21 +1460,23 @@ impl Render for TextField {
             .flex()
             .w_full()
             .min_w_0()
-            .rounded_lg()
-            .px(px(12.))
             .text_sm()
             .text_color(hex_rgba(self.text_rgb, 0.98))
-            .bg(hex_rgba(self.bg_rgb, 0.92))
-            .border_1()
-            .border_color(border_col)
             .cursor(CursorStyle::IBeam)
             .key_context("TextInput")
             .track_focus(&self.focus_handle)
-            .when(!is_focused, move |this| {
-                this.hover(move |s| {
-                    s.bg(hex_rgba(hover_bg, 0.96))
-                        .border_color(hex_rgba(hover_border, 0.9))
-                })
+            .when(!self.borderless, |this| {
+                this.rounded_lg()
+                    .px(px(12.))
+                    .bg(hex_rgba(self.bg_rgb, 0.92))
+                    .border_1()
+                    .border_color(border_col)
+                    .when(!is_focused, move |d| {
+                        d.hover(move |s| {
+                            s.bg(hex_rgba(hover_bg, 0.96))
+                                .border_color(hex_rgba(hover_border, 0.9))
+                        })
+                    })
             })
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))

@@ -858,15 +858,7 @@ impl Render for BrowserWindow {
         if let Some(text) = rename_text {
             // Clicking the sidebar leaves Windows keyboard focus on the web page, so typing
             // would go there. Take it back before focusing the rename field.
-            #[cfg(windows)]
-            if let Some(arona_engine::ParentWindowHandle::Win32(raw)) = hwnd_from_window(window) {
-                // SAFETY: plain Win32 call on this window's own handle.
-                unsafe {
-                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(
-                        windows::Win32::Foundation::HWND(raw as *mut std::ffi::c_void),
-                    ));
-                }
-            }
+            arona_ui_kit::win_util::reclaim_win32_focus(window);
             self.rename_input.update(cx, |tf, cx| {
                 tf.set_text(text, window, cx);
                 tf.select_all_text(window, cx);
@@ -883,11 +875,13 @@ impl Render for BrowserWindow {
             self.controller.update(cx, |c, _| c.fullscreen = want);
         }
         if focus_find {
+            arona_ui_kit::win_util::reclaim_win32_focus(window);
             self.find_input.update(cx, |tf, cx| {
                 tf.select_all_text(window, cx);
                 tf.focus(window, cx);
             });
         } else if focus_new_tab {
+            arona_ui_kit::win_util::reclaim_win32_focus(window);
             self.pages_view.update(cx, |p, cx| p.focus_new_tab(window, cx));
         }
 

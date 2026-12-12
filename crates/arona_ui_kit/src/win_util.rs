@@ -19,6 +19,21 @@ pub fn hwnd_from_window(window: &Window) -> Option<ParentWindowHandle> {
     }
 }
 
+/// Moves Win32 keyboard focus back from a child webview HWND to the host GPUI window.
+pub fn reclaim_win32_focus(window: &Window) {
+    #[cfg(windows)]
+    if let Some(ParentWindowHandle::Win32(raw)) = hwnd_from_window(window) {
+        // SAFETY: plain Win32 call on this window's own handle.
+        unsafe {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(
+                windows::Win32::Foundation::HWND(raw as *mut std::ffi::c_void),
+            ));
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
 /// Resolves `<id>.ico` from `<exe dir>/setup/icons/` or the repo dev assets directory.
 pub fn resolve_app_icon_path(icon_id: &str) -> Option<PathBuf> {
     let valid_id = arona_core::model::APP_ICON_PRESETS

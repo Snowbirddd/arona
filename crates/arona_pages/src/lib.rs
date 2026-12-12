@@ -73,13 +73,15 @@ impl PagesView {
         };
 
         let new_tab_input = cx.new(|cx| {
-            TextField::new("Search or enter URL...", false, window, cx).with_colors(
-                theme.surface_bg,
-                theme.border,
-                theme.accent,
-                theme.text_primary,
-                theme.text_muted,
-            )
+            TextField::new("Search or enter URL...", false, window, cx)
+                .borderless()
+                .with_colors(
+                    theme.surface_bg,
+                    theme.border,
+                    theme.accent,
+                    theme.text_primary,
+                    theme.text_muted,
+                )
         });
 
         let sub_new_tab = cx.subscribe_in(&new_tab_input, window, |this, tf, ev, window, cx| {
@@ -247,7 +249,7 @@ impl Render for PagesView {
                 easels_page::render_easels_page(self, frame_bg, accent, window, cx)
             }
             ActivePage::NewTab => {
-                new_tab_page::render_new_tab_page(self, frame_bg, accent, cx)
+                new_tab_page::render_new_tab_page(self, frame_bg, accent, window, cx)
             }
         };
         div().flex().flex_1().size_full().overflow_hidden().child(content)

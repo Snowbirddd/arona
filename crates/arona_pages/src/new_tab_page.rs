@@ -9,8 +9,9 @@ use arona_core::TabId;
 use arona_motion::ColorRgba;
 use chrono::Local;
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, Image, ImageFormat, InteractiveElement, ObjectFit,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, img, prelude::*, px,
+    AnyElement, ClickEvent, Context, Focusable, FontWeight, Image, ImageFormat, InteractiveElement,
+    ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, img,
+    prelude::*, px,
 };
 
 use crate::PagesView;
@@ -33,6 +34,7 @@ pub fn render_new_tab_page(
     win: &PagesView,
     frame_bg: ColorRgba,
     accent: ColorRgba,
+    window: &Window,
     cx: &mut Context<PagesView>,
 ) -> AnyElement {
     let frame_gpui = to_gpui_rgba(frame_bg);
@@ -157,16 +159,25 @@ pub fn render_new_tab_page(
         });
 
     // 2. Centered search / URL pill wrapping `win.new_tab_input`.
+    let input_focused = win
+        .new_tab_input
+        .read(cx)
+        .focus_handle(cx)
+        .is_focused(window);
     let search_pill = div()
         .w_full()
         .flex()
         .items_center()
         .gap(px(10.))
         .px(px(12.))
-        .py(px(8.))
+        .py(px(6.))
         .rounded_xl()
         .border_1()
-        .border_color(subtle_white(0.10))
+        .border_color(if input_focused {
+            hex_rgba(theme.accent, 0.95)
+        } else {
+            subtle_white(0.10)
+        })
         .bg(hex_rgba(theme.surface_bg, 0.85))
         .child(ctrl_svg(Icon::Search, 16., accent_gpui).opacity(0.85))
         .child(div().flex_1().min_w_0().child(win.new_tab_input.clone()));
