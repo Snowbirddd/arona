@@ -6,7 +6,9 @@ A fast, zero-AI, zero-telemetry, sidebar-first desktop browser for Windows. Writ
 [GPUI](https://www.gpui.rs/) for the interface and spring-physics animation, and
 [Chromium Embedded Framework (CEF)](https://bitbucket.org/chromiumembedded/cef) for web pages.
 
-> Work in progress (v0.1). Windows only. The Android client is parked on the `android` branch.
+> Work in progress (v0.2). Windows only. The Android client is parked on the `android` branch.
+>
+> **Download:** grab `AronaSetup.exe` from the [latest release](https://github.com/Snowbirddd/arona/releases/latest). Installed copies update themselves.
 
 ## Features
 
@@ -22,6 +24,12 @@ A fast, zero-AI, zero-telemetry, sidebar-first desktop browser for Windows. Writ
 - **Self-hosted sync**: end-to-end encrypted sync between your devices with your own server
   (`arona_sync_server`).
 - **Extensions**: Chrome Web Store extensions through CEF.
+- **Built-in site tweaks**: native control panels for X and YouTube (hide ads, Grok and other clutter), plus a
+  download button for videos and GIFs on X posts.
+- **Layout**: auto-hiding sidebar; when it is hidden the address bar moves up into the title bar. Custom themes,
+  character theme presets and adjustable favorite sizes.
+- **Performance**: game mode, efficiency mode, and an option to keep your open tabs across restarts.
+- **Self-updating**: signed updates from GitHub Releases, installed and restarted from inside the browser.
 - **First-run setup** and a reorganised Settings page.
 
 No AI features, no telemetry, and Chromium's background services are switched off.
@@ -113,14 +121,19 @@ runtime files, locales, the first-run setup page, and a SHA-256 (`ARONASF2`) che
 A normal install goes to `%LOCALAPPDATA%\Programs\Arona` and registers the `arona://` protocol and the
 browser capabilities (it does not change your default browser by itself).
 
-**Publishing to GitHub Releases** (installers are >100 MB and cannot be committed to git):
+**Publishing a release** (installers are >100 MB and cannot be committed to git). Build from a clean checkout at a
+short path (for example `git worktree add --detach C:\rb <sha>` with `.cef` linked in), because deep paths break the
+CEF C++ build and the installer refuses an exe that contains your user folder:
 
 ```powershell
-$sha = git rev-parse HEAD
-$short = git rev-parse --short HEAD
-$tag = "installer-$(Get-Date -Format 'yyyyMMdd')-$short"
-gh release create $tag .\dist\AronaSetup.exe --repo Snowbirddd/arona --target $sha --latest
+scripts\build-release.ps1                                    # release exe + installer
+scripts\release-update.ps1 -Version 0.2.1 -Tag v0.2.1        # update payload and signed latest.json
+gh release create v0.2.1 dist\update\arona.exe.gz dist\update\latest.json dist\AronaSetup.exe `
+    --repo Snowbirddd/arona --target <full sha> --latest
 ```
+
+Bump the version in `Cargo.toml` and in `$AppVersion` in `installer/install.ps1` first. Installed copies read
+`releases/latest/download/latest.json` to find updates.
 
 ## Your data
 
