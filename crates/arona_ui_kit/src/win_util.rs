@@ -24,10 +24,14 @@ pub fn reclaim_win32_focus(window: &Window) {
     #[cfg(windows)]
     if let Some(ParentWindowHandle::Win32(raw)) = hwnd_from_window(window) {
         // SAFETY: plain Win32 call on this window's own handle.
+        // Only when a webview child holds focus: SetFocus across the CEF thread's attached input
+        // queue waits on that thread, and doing it on every new tab / field click stalls input.
         unsafe {
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(
-                windows::Win32::Foundation::HWND(raw as *mut std::ffi::c_void),
-            ));
+            use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+            let hwnd = windows::Win32::Foundation::HWND(raw as *mut std::ffi::c_void);
+            if GetFocus() != hwnd {
+                let _ = SetFocus(Some(hwnd));
+            }
         }
     }
     #[cfg(not(windows))]

@@ -703,8 +703,9 @@ fn main() {
         arona_core::appearance::reset_all(&mut data);
         let _ = store::save(&store_path, &data);
     }
-    // Only the user's own rules here; the filter lists (~0.6 s) build in the background below.
-    let adblock = Arc::new(RwLock::new(Arc::new(data.adblock_build_job(false)())));
+    // Full lists before any tab loads (~0.6 s): restored tabs that load on a list-free engine
+    // stay unfiltered after the swap. Later rule/list changes still rebuild in the background.
+    let adblock = Arc::new(RwLock::new(Arc::new(data.rebuild_adblock_engine())));
     let data_load_ms = launch_started.elapsed().as_millis() as u64;
 
     let window_bounds_path = store_path.with_file_name("window-bounds.json");

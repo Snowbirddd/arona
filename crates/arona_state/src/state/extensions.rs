@@ -110,9 +110,15 @@ impl BrowserController {
         let build = cx.background_executor().spawn(async move { job() });
         cx.spawn(async move |this, cx| {
             let next = Arc::new(build.await);
-            let _ = this.update(cx, |c, _| {
-                // Inputs changed again while building: a newer build is on its way.
+            let _ = this.update(cx, |c, cx| {
+                if c.adblock_pending_key.get() == key {
+                    c.adblock_pending_key.set(0);
+                }
+                // Inputs changed while building (not every change calls sync, e.g. restoring the
+                // active space at launch): start a build for the current inputs, unless one is
+                // already running. Otherwise the old engine stays for the whole session.
                 if c.data.adblock_source_key() != key {
+                    c.sync_adblock_to_engine(cx);
                     return;
                 }
                 *c.adblock.write() = Arc::clone(&next);

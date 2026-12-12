@@ -110,6 +110,12 @@ pub const PRESET_FILTER_LISTS: &[(&str, &str, &str)] = &[
         "https://easylist.to/easylist/easyprivacy.txt",
         "Standard web tracker blocking list",
     ),
+    // ponytail: uBO auto-enables regional lists by browser locale; here it's a manual toggle.
+    (
+        "EasyList Germany",
+        "https://easylist.to/easylistgermany/easylistgermany.txt",
+        "Regional list for German-language sites (kicker.de, spiegel.de, …)",
+    ),
 ];
 
 /// Defaults: EasyList + EasyPrivacy, present but disabled.
