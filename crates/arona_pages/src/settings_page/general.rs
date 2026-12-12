@@ -212,6 +212,7 @@ fn render_browser_pref_cards(
     let hover_zoom_on = win.controller.read(cx).data.hover_zoom_enabled;
     let efficiency_on = win.controller.read(cx).data.efficiency_mode;
     let game_mode_on = win.controller.read(cx).data.game_mode;
+    let restore_on = win.controller.read(cx).data.restore_tabs;
 
     let lang_btns: Vec<_> = SPELLCHECK_LANGUAGES
         .iter()
@@ -314,6 +315,16 @@ fn render_browser_pref_cards(
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.controller
                             .update(cx, |c, cx| c.set_efficiency_mode(!efficiency_on, cx));
+                    })),
+                theme,
+            ))
+            .child(setting_row(
+                "Keep open tabs after restart",
+                "Saves your open tabs, pinned or not, and brings them back the next time Arona starts.",
+                pill_btn("set-restore-tabs", if restore_on { "On" } else { "Off" }, restore_on, theme)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.controller
+                            .update(cx, |c, cx| c.set_restore_tabs(!restore_on, cx));
                     })),
                 theme,
             ))

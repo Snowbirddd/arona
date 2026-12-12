@@ -464,18 +464,22 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
     let active_is_easels = data
         .active_tab()
         .is_some_and(|t| arona_core::url_util::is_easels_url(&t.url));
+    let has_profile_btn = data.profiles.len() > 1;
     let footer_row = div()
         .flex()
         .flex_none()
         .items_center()
         .gap(px(2.))
-        .when(data.profiles.len() > 1, |d| d.child(profile_btn))
-        .child(
-            div()
-                .flex_1()
-                .h_full()
-                .window_control_area(WindowControlArea::Drag),
-        )
+        // Without the profile switcher the icons spread over the full width instead of hugging the right.
+        .when(!has_profile_btn, |d| d.justify_between())
+        .when(has_profile_btn, |d| {
+            d.child(profile_btn).child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag),
+            )
+        })
         .child(downloads_btn)
         .child(
             tool("dock-easels", Icon::Easels, active_is_easels)

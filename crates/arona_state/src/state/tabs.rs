@@ -120,6 +120,11 @@ impl BrowserController {
         self.enforce_live_tab_cap();
     }
 
+    pub fn set_restore_tabs(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.data.restore_tabs = enabled;
+        self.save_now();
+        cx.notify();
+    }
     pub fn set_game_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.data.game_mode = enabled;
         if !enabled {

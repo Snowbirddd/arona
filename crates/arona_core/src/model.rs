@@ -1396,6 +1396,9 @@ pub struct BrowserData {
     /// Efficiency mode: background tabs sleep sooner and fewer stay loaded.
     #[serde(default)]
     pub efficiency_mode: bool,
+    /// Keep open (unpinned) tabs across restarts instead of dropping them on save/load.
+    #[serde(default)]
+    pub restore_tabs: bool,
     /// Yield GPU and CPU time while a game is on screen.
     #[serde(default = "default_game_mode")]
     pub game_mode: bool,
@@ -1592,6 +1595,7 @@ impl BrowserData {
             site_permissions: HashMap::new(),
             search_suggestions: false,
             efficiency_mode: false,
+            restore_tabs: false,
             game_mode: true,
             game_running: false,
             shortcut_overrides: HashMap::new(),
@@ -3610,6 +3614,12 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 }
 
 impl BrowserData {
+    /// What gets written to disk and loaded at startup: everything when `restore_tabs` is on,
+    /// otherwise without the unpinned tabs.
+    pub fn persisted(&self) -> Self {
+        if self.restore_tabs { self.clone() } else { self.without_unpinned_tabs() }
+    }
+
     /// Returns a persistence snapshot with all unpinned (`today`) tabs removed across all Spaces,
     /// keeping Favorites, Pinned tabs/folders, history, archive, and settings intact.
     pub fn without_unpinned_tabs(&self) -> Self {
@@ -3763,6 +3773,15 @@ mod tests {
     }
 
     #[test]
+    fn persisted_keeps_open_tabs_only_when_restore_tabs_is_on() {
+        let mut data = BrowserData::default_workspace();
+        let today = data.open_tab_in_active_space("https://a.example".into(), "A".into(), true);
+        assert!(!data.persisted().tabs.contains_key(&today));
+        data.restore_tabs = true;
+        assert!(data.persisted().tabs.contains_key(&today));
+    }
+
+    #[test]
     fn split_view_and_pinned_folders_work() {
         let mut data = BrowserData::default_workspace();
         let first = data.active_tab_id().unwrap();
@@ -3778,6 +3797,23 @@ mod tests {
         let space = data.active_space().unwrap();
         assert!(space.contains_pinned_tab(second));
         assert!(!space.today.contains(&second));
+    }
+
+    #[test]
+    fn split_with_pinned_tabs_does_not_hang_or_panic() {
+        let mut data = BrowserData::default_workspace();
+        let a = data.active_tab_id().unwrap();
+        let b = data.open_tab_in_active_space("https://example.net".into(), "Net".into(), false);
+        data.pin_tab(a, None);
+        data.pin_tab(b, None);
+        data.toggle_split_with_tab(Some(b));
+        assert_eq!(data.visible_tab_ids().len(), 2);
+        data.toggle_split_with_tab(None);
+        let c = data.open_tab_in_active_space("https://example.org".into(), "Org".into(), false);
+        data.toggle_split_with_tab(Some(c));
+        assert_eq!(data.visible_tab_ids().len(), 2);
+        let json = serde_json::to_string(&data).unwrap();
+        assert!(!json.is_empty());
     }
 
     #[test]

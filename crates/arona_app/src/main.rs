@@ -616,6 +616,22 @@ fn main() {
     }
 
     let (own_flags, _) = split_cli_args();
+    // Restarted by the self-updater: wait (max 60 s) for the old process so its single-instance
+    // mutex is free, otherwise this launch would just be forwarded to it and exit.
+    #[cfg(windows)]
+    if let Some(pid) = own_flags
+        .iter()
+        .find_map(|a| a.strip_prefix(arona_core::updater::WAIT_PID_FLAG))
+        .and_then(|p| p.parse::<u32>().ok())
+    {
+        use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+        unsafe {
+            if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+                WaitForSingleObject(h, 60_000);
+                let _ = windows::Win32::Foundation::CloseHandle(h);
+            }
+        }
+    }
     arona_core::updater::cleanup_after_update();
     let smoke_test = own_flags.iter().any(|a| a == "--smoke-test");
     let reset_appearance = own_flags.iter().any(|a| a == "--reset-appearance");
@@ -637,6 +653,20 @@ fn main() {
         .as_ref()
         .map(|d| d.join("cef"))
         .unwrap_or_else(store::default_cef_data_dir);
+
+    // The release build has no console, so a panic would vanish without a trace. Keep the last one.
+    let crash_log = store_path.with_file_name("crash.log");
+    std::panic::set_hook(Box::new(move |info| {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let line = format!("unix {secs} thread {:?}\n{info}\n\n", std::thread::current().name());
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&crash_log)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+    }));
 
     let launch_urls = if smoke_test {
         Vec::new()
@@ -667,7 +697,7 @@ fn main() {
     let mut data = if smoke_test {
         store::load_or_default(&store_path)
     } else {
-        store::load_or_default(&store_path).without_unpinned_tabs()
+        store::load_or_default(&store_path).persisted()
     };
     if reset_appearance {
         arona_core::appearance::reset_all(&mut data);

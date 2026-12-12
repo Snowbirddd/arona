@@ -188,6 +188,9 @@ pub fn download(info: &UpdateInfo) -> Result<PathBuf, String> {
     Ok(staged)
 }
 
+/// Flag the restarted exe gets: `--wait-pid=<old pid>` makes it wait for that process to exit.
+pub const WAIT_PID_FLAG: &str = "--wait-pid=";
+
 /// Swap the staged exe in and start it again once this process is gone. The caller must quit
 /// right after. Windows lets a running exe be renamed but not overwritten, hence the rename.
 #[cfg(windows)]
@@ -201,23 +204,15 @@ pub fn install_and_restart(staged: &Path) -> Result<(), String> {
         let _ = std::fs::rename(&old, &exe);
         return Err(format!("Cannot put the new exe in place: {e}"));
     }
-    // Start the new exe only once this process is gone: while it lives, its single-instance
-    // listener would take the new launch and the app would close with nothing reopened.
-    // The path goes in through an environment variable, never spliced into the script.
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    // Start the new exe now but have it wait for this process to end (`--wait-pid`, handled at the
+    // top of main): while this one lives its single-instance mutex would swallow the new launch.
+    // No PowerShell helper: hidden PowerShell is blocked or killed by some security setups, which
+    // left the app closed with nothing reopened.
     const DETACHED_PROCESS: u32 = 0x0000_0008;
-    let system_root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    let powershell =
-        Path::new(&system_root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    std::process::Command::new(powershell)
-        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command"])
-        .arg(format!(
-            "Wait-Process -Id {} -Timeout 60 -ErrorAction SilentlyContinue; \
-             Start-Process -FilePath $env:ARONA_RESTART_EXE",
-            std::process::id()
-        ))
-        .env("ARONA_RESTART_EXE", &exe)
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+    std::process::Command::new(&exe)
+        .arg(format!("{WAIT_PID_FLAG}{}", std::process::id()))
+        .current_dir(exe.parent().unwrap_or(Path::new(".")))
+        .creation_flags(DETACHED_PROCESS)
         .spawn()
         .map_err(|e| format!("Updated, but could not restart: {e}"))?;
     Ok(())

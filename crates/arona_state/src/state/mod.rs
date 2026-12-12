@@ -666,7 +666,7 @@ impl BrowserController {
         if self.dirty {
             self.dirty = false;
             let path = self.store_path.clone();
-            let snapshot = self.data.without_unpinned_tabs();
+            let snapshot = self.data.persisted();
             std::thread::spawn(move || {
                 if let Err(err) = store::save(&path, &snapshot) {
                     tracing::warn!("failed to save workspace state: {err}");
@@ -677,7 +677,7 @@ impl BrowserController {
 
     pub fn force_save(&mut self) {
         self.dirty = false;
-        let snapshot = self.data.without_unpinned_tabs();
+        let snapshot = self.data.persisted();
         if let Err(err) = store::save(&self.store_path, &snapshot) {
             tracing::warn!("failed to save workspace state: {err}");
         }
@@ -685,7 +685,7 @@ impl BrowserController {
 
     pub fn save_now(&mut self) {
         self.dirty = false;
-        let snapshot = self.data.without_unpinned_tabs();
+        let snapshot = self.data.persisted();
         if let Err(err) = store::save(&self.store_path, &snapshot) {
             tracing::warn!("failed to save workspace state: {err}");
         }
