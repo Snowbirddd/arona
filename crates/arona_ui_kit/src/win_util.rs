@@ -49,12 +49,18 @@ pub fn resolve_app_icon_path(icon_id: &str) -> Option<PathBuf> {
             return Some(installed);
         }
     }
-    let dev = PathBuf::from(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../arona_app/assets/setup/icons"
-    ))
-    .join(&filename);
-    dev.is_file().then_some(dev)
+    // Repo copy for dev builds only: release binaries must not embed the build machine's paths.
+    #[cfg(debug_assertions)]
+    {
+        let dev = PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../arona_app/assets/setup/icons"
+        ))
+        .join(&filename);
+        return dev.is_file().then_some(dev);
+    }
+    #[cfg(not(debug_assertions))]
+    None
 }
 
 /// Screen and logical bounds of the browser client area and website viewport.

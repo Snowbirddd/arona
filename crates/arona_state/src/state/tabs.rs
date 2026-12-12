@@ -2276,11 +2276,15 @@ fn first_run_setup_url() -> Option<String> {
         .parent()?
         .join("setup")
         .join("index.html");
-    let dev = std::path::PathBuf::from(concat!(
+    // Repo copy for dev builds only: release binaries must not embed the build machine's paths.
+    #[cfg(debug_assertions)]
+    let dev = Some(std::path::PathBuf::from(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../arona_app/assets/setup/index.html"
-    ));
-    let page = [installed, dev].into_iter().find(|p| p.is_file())?;
+    )));
+    #[cfg(not(debug_assertions))]
+    let dev: Option<std::path::PathBuf> = None;
+    let page = [Some(installed), dev].into_iter().flatten().find(|p| p.is_file())?;
     let canon = std::fs::canonicalize(page).ok()?;
     let s = canon.to_string_lossy().replace('\\', "/");
     let s = s.strip_prefix("//?/").unwrap_or(&s).replace(' ', "%20");
