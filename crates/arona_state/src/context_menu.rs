@@ -263,6 +263,11 @@ fn push_section_item(
     items.push(item);
 }
 
+fn is_http_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
 /// Builds the context menu shown when right-clicking inside a web page.
 pub fn build_page_context_menu(info: &arona_engine::PageContextMenuInfo) -> Vec<ContextMenuItem> {
     let mut items = Vec::new();
@@ -297,7 +302,12 @@ pub fn build_page_context_menu(info: &arona_engine::PageContextMenuInfo) -> Vec<
                 ContextMenuAction::CopyUrl(link_url.to_owned()),
             ),
         ];
-        for (icon, label, action) in link_items {
+        // Page-controlled URL: only http(s) may be opened; anything else can only be copied.
+        let web = is_http_url(link_url);
+        for (icon, label, action) in link_items
+            .into_iter()
+            .filter(|(_, _, a)| web || matches!(a, ContextMenuAction::CopyUrl(_)))
+        {
             push_section_item(
                 &mut items,
                 &mut started,
@@ -326,7 +336,11 @@ pub fn build_page_context_menu(info: &arona_engine::PageContextMenuInfo) -> Vec<
                 ContextMenuAction::CopyUrl(image_url.to_owned()),
             ),
         ];
-        for (icon, label, action) in image_items {
+        let web = is_http_url(image_url);
+        for (icon, label, action) in image_items
+            .into_iter()
+            .filter(|(_, _, a)| web || matches!(a, ContextMenuAction::CopyUrl(_)))
+        {
             push_section_item(
                 &mut items,
                 &mut started,

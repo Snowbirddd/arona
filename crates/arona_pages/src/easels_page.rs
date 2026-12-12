@@ -360,6 +360,11 @@ fn render_easel_card(
             .hover(move |s| s.bg(hover_bg).border_color(hex_rgba(badge_col, 0.45)))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 let target = open_url.clone();
+                // Card URLs can come from synced data: web pages only.
+                let lower = target.trim().to_ascii_lowercase();
+                if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+                    return;
+                }
                 this.controller
                     .update(cx, |c, cx| c.open_url_in_new_tab(target, true, cx));
             }))

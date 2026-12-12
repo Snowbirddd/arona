@@ -191,77 +191,28 @@ pub fn is_web_url(raw_url: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://")
 }
 
-/// Zero-allocation registrable-domain (eTLD+1) extractor handling common two-label public suffixes.
+/// Registrable domain (eTLD+1) from the Public Suffix List, private suffixes (`github.io`) included.
+/// IPs, `localhost` and bare suffixes have none and are returned whole.
 pub fn registrable_domain(host: &str) -> &str {
     let trimmed = host.trim_matches('.');
-    let Some(last_dot) = trimmed.rfind('.') else {
+    if trimmed.parse::<std::net::IpAddr>().is_ok() || trimmed.starts_with('[') {
         return trimmed;
-    };
-    let before_last = &trimmed[..last_dot];
-    let Some(prev_dot) = before_last.rfind('.') else {
-        return trimmed;
-    };
-    let last_two = &trimmed[prev_dot + 1..];
-    let is_two_label_psl = matches!(
-        last_two,
-        "co.uk"
-            | "org.uk"
-            | "ac.uk"
-            | "gov.uk"
-            | "com.au"
-            | "net.au"
-            | "org.au"
-            | "edu.au"
-            | "co.jp"
-            | "ac.jp"
-            | "ne.jp"
-            | "or.jp"
-            | "com.br"
-            | "com.cn"
-            | "co.nz"
-            | "net.nz"
-            | "co.kr"
-            | "co.in"
-            | "co.za"
-            | "com.mx"
-            | "com.tr"
-            | "com.sg"
-            | "com.tw"
-            | "com.hk"
-            | "com.ar"
-            | "com.co"
-            | "com.ua"
-            | "github.io"
-            | "gitlab.io"
-            | "workers.dev"
-            | "pages.dev"
-            | "azurewebsites.net"
-            | "appspot.com"
-            | "cloudfront.net"
-            | "blogspot.com"
-            | "vercel.app"
-            | "netlify.app"
-            | "herokuapp.com"
-            | "railway.app"
-            | "onrender.com"
-            | "fly.dev"
-            | "web.app"
-            | "firebaseapp.com"
-            | "amazonaws.com"
-    );
-    if is_two_label_psl {
-        let before_prev = &trimmed[..prev_dot];
-        match before_prev.rfind('.') {
-            Some(d) => &trimmed[d + 1..],
-            None => trimmed,
-        }
-    } else {
-        last_two
     }
+    psl::domain_str(trimmed).unwrap_or(trimmed)
 }
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn registrable_domain_uses_the_public_suffix_list() {
+        assert_eq!(registrable_domain("a.b.example.co.uk"), "example.co.uk");
+        assert_eq!(registrable_domain("evil.github.io"), "evil.github.io");
+        assert_eq!(registrable_domain("www.example.com"), "example.com");
+        assert_eq!(registrable_domain("evil.myshopify.com"), "evil.myshopify.com");
+        assert_eq!(registrable_domain("localhost"), "localhost");
+        assert_eq!(registrable_domain("127.0.0.1"), "127.0.0.1");
+    }
     use super::*;
 
     #[test]

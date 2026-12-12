@@ -2994,7 +2994,8 @@ impl BrowserData {
         };
         if let Some(existing) = self.boosts.iter_mut().find(|b| b.host == clean_host) {
             existing.enabled = true;
-            if !existing.zapped_selectors.contains(&selector) {
+            // ponytail: fixed cap so a page cannot grow persisted boost data without bound.
+            if existing.zapped_selectors.len() < 500 && !existing.zapped_selectors.contains(&selector) {
                 existing.zapped_selectors.push(selector);
             }
         } else {

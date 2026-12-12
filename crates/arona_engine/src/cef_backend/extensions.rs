@@ -24,6 +24,10 @@ pub(super) struct StoredExtension {
     pub(super) enabled: bool,
     #[serde(default)]
     pub(super) content_scripts: Vec<StoredContentScript>,
+    /// `web_accessible_resources` path patterns: the only files a web page may load from the
+    /// extension. Empty for registries saved before this field existed (re-add to refresh).
+    #[serde(default)]
+    pub(super) web_accessible: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -290,12 +294,27 @@ pub(super) fn parse_unpacked_extension(folder_path: &str) -> Result<StoredExtens
         }
     }
 
+    // MV2: ["a.png", ...]; MV3: [{"resources": ["a.png", ...], "matches": [...]}, ...].
+    // ponytail: the per-entry `matches` of MV3 is ignored, so any web page may load them.
+    let mut web_accessible = Vec::new();
+    if let Some(arr) = val.get("web_accessible_resources").and_then(|v| v.as_array()) {
+        for item in arr {
+            let list = item.get("resources").and_then(|r| r.as_array());
+            for s in list.map(Vec::as_slice).unwrap_or(std::slice::from_ref(item)) {
+                if let Some(p) = s.as_str() {
+                    web_accessible.push(p.trim_start_matches('/').to_owned());
+                }
+            }
+        }
+    }
+
     Ok(StoredExtension {
         id: arona_core::extensions::compute_chromium_extension_id(dir),
         name,
         folder_path: folder_path.to_owned(),
         enabled: true,
         content_scripts,
+        web_accessible,
     })
 }
 
@@ -686,10 +705,13 @@ wrap_scheme_handler_factory! {
         fn create(
             &self,
             _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
+            frame: Option<&mut Frame>,
             _scheme_name: Option<&CefString>,
             request: Option<&mut Request>,
         ) -> Option<ResourceHandler> {
+            let frame_url = frame
+                .map(|f| cef_userfree_to_string(&f.url()).to_ascii_lowercase())
+                .unwrap_or_default();
             let url = request
                 .map(|r| cef_userfree_to_string(&r.url()))
                 .unwrap_or_default();
@@ -707,14 +729,29 @@ wrap_scheme_handler_factory! {
                 .unwrap_or("")
                 .trim_start_matches('/');
 
-            let folder_opt = {
+            let (folder_opt, web_accessible) = {
                 let guard = self.extensions.read();
                 guard
                     .values()
                     .flatten()
                     .find(|e| e.enabled && e.id.eq_ignore_ascii_case(&ext_id))
-                    .map(|e| e.folder_path.clone())
+                    .map(|e| (Some(e.folder_path.clone()), e.web_accessible.clone()))
+                    .unwrap_or_default()
             };
+
+            // A web page may only load what the manifest lists in `web_accessible_resources`;
+            // otherwise it could read any extension file (and fingerprint installed extensions).
+            let web_initiated =
+                frame_url.starts_with("http://") || frame_url.starts_with("https://");
+            if web_initiated && !web_accessible.iter().any(|p| wildcard_match(p, rel_path)) {
+                return Some(AronaExtResourceHandler::new(
+                    Arc::new(b"Extension asset not found".to_vec()),
+                    "text/plain; charset=utf-8".to_owned(),
+                    404,
+                    Arc::new(Mutex::new(0)),
+                    false,
+                ));
+            }
 
             if folder_opt.is_some() && rel_path == ARONA_SHIM_PATH {
                 return Some(AronaExtResourceHandler::new(

@@ -407,6 +407,21 @@ if (window === window.top) {
     }
   };
 
+  // Stricter than isElementVisible: the field's centre is inside the viewport and not covered by
+  // another element, so a page can't harvest card/address values via off-screen or hidden fields.
+  const isOnScreenUncovered = (el) => {
+    try {
+      const r = el.getBoundingClientRect();
+      const x = r.left + r.width / 2;
+      const y = r.top + r.height / 2;
+      if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) return false;
+      const top = (el.ownerDocument || document).elementFromPoint(x, y);
+      return !!top && (top === el || el.contains(top) || top.contains(el));
+    } catch (_) {
+      return false;
+    }
+  };
+
   const labelTextForInput = (el) => {
     const parts = [];
     if (el.name) parts.push(el.name);
@@ -1033,7 +1048,7 @@ if (window === window.top) {
     const derived = { given: parts[0] || '', family: parts.slice(1).join(' ') };
     let filled = 0;
     for (const el of fillScope(anchor)) {
-      if (el.disabled || el.readOnly || !isElementVisible(el)) continue;
+      if (el.disabled || el.readOnly || !isElementVisible(el) || !isOnScreenUncovered(el)) continue;
       const f = formFieldKind(el);
       if (!f || fieldGroup(f) !== group) continue;
       const v = values[f] !== undefined ? values[f] : derived[f];
@@ -1064,7 +1079,7 @@ if (window === window.top) {
     } catch (_) {
       return false;
     }
-    if (action.protocol === 'javascript:') return true;
+    if (action.protocol === 'javascript:') return false;
     if (location.protocol === 'https:' && action.protocol !== 'https:') return false;
     if (action.protocol !== 'https:' && action.protocol !== 'http:') return false;
     const site = (h) => h.split('.').slice(-2).join('.');
@@ -1276,7 +1291,8 @@ const onZapKey = (e) => {{
   }}
 }};
 
-window.__arcZapMode = (enabled, nonce) => {{
+// Non-writable so page script cannot wrap it and capture the nonce.
+const zapMode = (enabled, nonce) => {{
   zapActive = !!enabled;
   zapNonce = typeof nonce === 'string' ? nonce : '';
   if (zapActive) {{
@@ -1294,6 +1310,9 @@ window.__arcZapMode = (enabled, nonce) => {{
     zapHovered = null;
   }}
 }};
+try {{
+  Object.defineProperty(window, '__arcZapMode', {{ value: zapMode, writable: false, configurable: false, enumerable: false }});
+}} catch (_) {{}}
 
 // 4. Local Mini Media Player probe
 let lastMedia = null;

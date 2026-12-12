@@ -1045,8 +1045,13 @@ wrap_life_span_handler! {
                 return 1;
             }
 
-            let is_oauth_or_js_popup = is_popup_window
-                || AdblockEngine::is_trusted_oauth_or_checkout_url(&url);
+            // Extension URLs never get a native popup: they go through the tab path, which only
+            // lets extension pages open their own extension's pages.
+            let lower_url = url.trim().to_ascii_lowercase();
+            let is_ext_url = lower_url.starts_with("arona-ext://")
+                || lower_url.starts_with("chrome-extension://");
+            let trusted_url = AdblockEngine::is_trusted_oauth_or_checkout_url(&url);
+            let is_oauth_or_js_popup = !is_ext_url && (is_popup_window || trusted_url);
 
             if is_oauth_or_js_popup {
                 // Keep native popup alive so `window.opener` stays connected for OAuth/SSO
@@ -1060,8 +1065,14 @@ wrap_life_span_handler! {
                         .filter(|f| f.height_set != 0 && f.height > 200)
                         .map(|f| f.height)
                         .unwrap_or(680);
+                    // A page-chosen window must not look like Arona's own sign-in UI.
+                    let title = if trusted_url {
+                        "Arona — Sign In"
+                    } else {
+                        "Arona — Popup from a website"
+                    };
                     let mut popup_wi = WindowInfo::default()
-                        .set_as_popup(cef::sys::HWND(ptr::null_mut()), "Arona — Sign In");
+                        .set_as_popup(cef::sys::HWND(ptr::null_mut()), title);
                     popup_wi.bounds = Rect {
                         x: 120,
                         y: 80,

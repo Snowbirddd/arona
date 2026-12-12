@@ -493,7 +493,7 @@ impl PasswordVault {
             out.push(',');
             out.push_str(&csv_escape(&e.username));
             out.push(',');
-            out.push_str(&csv_escape(&e.password));
+            out.push_str(&csv_quote(&e.password));
             out.push(',');
             out.push_str(&csv_escape(&e.note));
             out.push('\n');
@@ -502,7 +502,17 @@ impl PasswordVault {
     }
 }
 
+/// Quotes a text column and neutralises spreadsheet formulas (`=`, `+`, `-`, `@`, tab, CR).
 fn csv_escape(field: &str) -> String {
+    if field.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        csv_quote(&format!("'{field}"))
+    } else {
+        csv_quote(field)
+    }
+}
+
+/// Plain RFC-4180 quoting; used as-is for the password column so a round trip stays exact.
+fn csv_quote(field: &str) -> String {
     if field.contains([',', '"', '\n', '\r']) {
         let escaped = field.replace('"', "\"\"");
         format!("\"{escaped}\"")
@@ -644,6 +654,13 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn csv_export_defuses_formulas_but_keeps_passwords_exact() {
+        assert_eq!(csv_escape("=HYPERLINK(\"x\")"), "\"'=HYPERLINK(\"\"x\"\")\"");
+        assert_eq!(csv_escape("plain"), "plain");
+        assert_eq!(csv_quote("=pw"), "=pw");
+    }
 
     #[test]
     fn generated_password_has_every_class_and_no_ambiguous_chars() {

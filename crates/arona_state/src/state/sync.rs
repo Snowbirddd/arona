@@ -789,6 +789,9 @@ impl BrowserController {
     }
 
     pub fn export_passwords_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !self.reauth_ok(cx) {
+            return;
+        }
         let csv = self.password_vault.export_csv();
         match std::fs::write(&path, csv) {
             Ok(()) => {

@@ -233,14 +233,21 @@ fn infer_request_type(url: &str) -> &'static str {
     }
 }
 
+/// Scriptlets that write page state; only the user's own rules may use them, not subscribed lists.
+const TRUSTED_PERMISSION: PermissionMask = PermissionMask::from_bits(1);
+
 fn scriptlet_resource(name: &str, aliases: &[&str], js_template: &str) -> Resource {
+    let trusted_only = matches!(
+        name,
+        "trusted-set-constant.js" | "cookie-remover.js" | "set-local-storage-item.js"
+    );
     Resource {
         name: name.to_owned(),
         aliases: aliases.iter().map(|s| (*s).to_owned()).collect(),
         kind: ResourceType::Template,
         content: BASE64.encode(js_template),
         dependencies: Vec::new(),
-        permission: PermissionMask::default(),
+        permission: if trusted_only { TRUSTED_PERMISSION } else { PermissionMask::default() },
     }
 }
 
@@ -924,12 +931,12 @@ fn preprocess_filter_lines<'a>(
         // `@@||host^$document` / `$doc`: allowlist the whole site in O(1)
         if let Some(rest) = line.strip_prefix("@@||")
             && let Some((host_pat, opts)) = rest.rsplit_once('$')
-            && opts
-                .split(',')
-                .any(|o| matches!(o.trim().to_ascii_lowercase().as_str(), "document" | "doc"))
+            // Only an unconditional exception: `$document,domain=x.com` / `$badfilter` stay scoped.
+            && matches!(opts.trim().to_ascii_lowercase().as_str(), "document" | "doc")
         {
             let raw_host = host_pat.trim_end_matches('^');
-            if !raw_host.contains(['/', '*']) {
+            // ponytail: no public-suffix check, so `@@||co.uk^$document` is still accepted.
+            if !raw_host.contains(['/', '*']) && raw_host.contains('.') {
                 let h = normalize_host(raw_host);
                 if !h.is_empty() {
                     allowlisted_hosts.insert(h);
@@ -1081,7 +1088,8 @@ impl AdblockEngine {
                 &mut popup_rules,
                 &mut allowlisted_hosts,
             );
-            filter_set.add_filter_list(cleaned, opts);
+            let user_opts = ParseOptions { permissions: TRUSTED_PERMISSION, ..opts };
+            filter_set.add_filter_list(cleaned, user_opts);
         }
 
         // 4. Site allowlist (both fast host-set check and Brave `@@||host^$document`)
@@ -1322,22 +1330,25 @@ impl AdblockEngine {
     /// Returns true if `url` is a recognized OAuth, SSO, or payment checkout popup URL.
     pub fn is_trusted_oauth_or_checkout_url(url: &str) -> bool {
         let lower = url.trim().to_ascii_lowercase();
-        if lower.starts_with("chrome-extension://") || lower.starts_with("arona-ext://") {
-            return true;
-        }
-        if let Some(host) = extract_host(&lower) {
+        Self::is_trusted_popup_host(&lower) || Self::has_oauth_path(&lower)
+    }
+
+    fn is_trusted_popup_host(lower: &str) -> bool {
+        extract_host(lower).is_some_and(|host| {
             let norm = normalize_host(&host);
-            if TRUSTED_POPUP_HOSTS
+            TRUSTED_POPUP_HOSTS
                 .iter()
                 .any(|&h| norm == h || norm.ends_with(&format!(".{h}")))
-            {
-                return true;
-            }
-        }
-        lower.contains("/oauth")
-            || lower.contains("/sso")
-            || lower.contains("oauth2")
-            || lower.contains("authorize?")
+        })
+    }
+
+    /// Path-only OAuth/SSO heuristic: a query or fragment like `?x=/sso` must not match.
+    fn has_oauth_path(lower: &str) -> bool {
+        let before_query = lower.split(['?', '#']).next().unwrap_or(lower);
+        before_query.contains("/oauth")
+            || before_query.contains("/sso")
+            || before_query.contains("oauth2")
+            || lower.contains("/authorize?")
     }
 
     /// Evaluates whether a popup / new-window navigation should be blocked using Brave's
@@ -1360,10 +1371,9 @@ impl AdblockEngine {
         let trimmed = target_url.trim();
         let lower = trimmed.to_ascii_lowercase();
 
-        if lower.starts_with("arona-ext://")
-            || lower.starts_with("chrome-extension://")
-            || lower.starts_with("devtools://")
-        {
+        // Extension targets are not exempt: a web page must not open them as popups. Extension
+        // pages opening their own pages are checked later in `is_web_openable_url`.
+        if lower.starts_with("devtools://") {
             return false;
         }
 
@@ -1375,10 +1385,12 @@ impl AdblockEngine {
             return false;
         }
 
-        if Self::is_trusted_oauth_or_checkout_url(&lower) {
+        if Self::is_trusted_popup_host(&lower) {
             return false;
         }
 
+        // A URL-shaped OAuth hint is attacker-controlled, so it only skips the
+        // signature/cross-site heuristics below, never the gesture or `$popup` rules.
         if !has_user_gesture {
             self.blocked_count.fetch_add(1, Ordering::Relaxed);
             return true;
@@ -1388,6 +1400,10 @@ impl AdblockEngine {
             || self.should_block_kind(trimmed, page_host, RequestKind::Document)
         {
             return true;
+        }
+
+        if Self::has_oauth_path(&lower) {
+            return false;
         }
 
         if POPUP_URL_SIGNATURES.iter().any(|sig| lower.contains(sig)) {
@@ -1903,6 +1919,15 @@ mod tests {
     }
 
     #[test]
+    fn oauth_hint_is_path_only_and_extension_popups_are_not_exempt() {
+        assert!(AdblockEngine::is_trusted_oauth_or_checkout_url("https://x.test/oauth/cb"));
+        assert!(!AdblockEngine::is_trusted_oauth_or_checkout_url("https://ads.test/p?x=/sso"));
+        assert!(!AdblockEngine::is_trusted_oauth_or_checkout_url("arona-ext://abc/popup.html"));
+        let e = AdblockEngine::new(true, &[], &[]);
+        assert!(e.should_block_popup("arona-ext://abc/popup.html", "news.org", false, true));
+    }
+
+    #[test]
     fn popup_exception_and_path_scoped_document_rules() {
         let popup = "||partner.example^$popup".to_owned();
         let blocked = AdblockEngine::new(true, std::slice::from_ref(&popup), &[]);
@@ -2047,6 +2072,19 @@ mod tests {
         let (_, script) = e.cosmetic_and_scriptlets_for_url("https://example.com/feed");
         assert!(script.contains("has-text"), "procedural :has-text should compile");
         assert!(script.contains("Sponsored"), "procedural arg should be embedded");
+        // State-writing scriptlets from a subscribed list are refused; the user's own rules may use them.
+        assert!(!script.contains("adBlocked"), "list must not inject trusted-set-constant");
+        assert!(!script.contains("tracking_id"), "list must not inject cookie-remover");
+        let user = AdblockEngine::with_lists(
+            true,
+            &[
+                "example.com##+js(trusted-set-constant, adBlocked, false)".to_owned(),
+                "example.com##+js(cookie-remover, tracking_id)".to_owned(),
+            ],
+            &[],
+            &[],
+        );
+        let (_, script) = user.cosmetic_and_scriptlets_for_url("https://example.com/feed");
         assert!(script.contains("adBlocked"), "trusted-set-constant should inject");
         assert!(script.contains("tracking_id"), "cookie-remover should inject");
 
