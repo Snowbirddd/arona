@@ -277,7 +277,7 @@ dependencies = [
 
 [[package]]
 name = "arona_android"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "arona_core",
  "arona_engine",
@@ -290,7 +290,7 @@ dependencies = [
 
 [[package]]
 name = "arona_app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "arona_core",
  "arona_engine",
@@ -308,7 +308,7 @@ dependencies = [
 
 [[package]]
 name = "arona_core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "adblock",
  "aes",
@@ -336,7 +336,7 @@ dependencies = [
 
 [[package]]
 name = "arona_engine"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "arona_core",
  "cef",
@@ -354,11 +354,11 @@ dependencies = [
 
 [[package]]
 name = "arona_motion"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "arona_pages"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "arona_core",
  "arona_engine",
@@ -374,7 +374,7 @@ dependencies = [
 
 [[package]]
 name = "arona_state"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "arona_core",
  "arona_engine",
@@ -395,7 +395,7 @@ dependencies = [
 
 [[package]]
 name = "arona_sync_server"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "arona_core",
  "chrono",
@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "arona_ui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "arona_core",
  "arona_engine",
@@ -430,7 +430,7 @@ dependencies = [
 
 [[package]]
 name = "arona_ui_kit"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "arona_core",
  "arona_engine",
@@ -2246,7 +2246,7 @@ dependencies = [
 
 [[package]]
 name = "gpui_android"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "android-activity",
  "anyhow",
