@@ -1408,6 +1408,51 @@ wrap_load_handler! {
     }
 }
 
+/// Never adblock-filter extension pages/assets or inline data/blob URLs.
+fn skip_adblock_url(url: &str) -> bool {
+    ["chrome-extension://", "extension://", "arona-ext://", "data:", "blob:"]
+        .iter()
+        .any(|p| url.starts_with(p))
+}
+
+// Filters requests that belong to no tab (service and shared workers). CEF also asks this
+// handler when a tab's handler returned `None` on purpose, so tab requests are left alone.
+wrap_request_context_handler! {
+    pub(super) struct AronaRequestContextHandler {
+        adblock: Arc<RwLock<Arc<AdblockEngine>>>,
+        tx: flume::Sender<WebEvent>,
+    }
+
+    impl RequestContextHandler {
+        fn resource_request_handler(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            is_navigation: i32,
+            _is_download: i32,
+            request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut i32>,
+        ) -> Option<ResourceRequestHandler> {
+            if browser.is_some() || is_navigation != 0 || !self.adblock.read().is_enabled() {
+                return None;
+            }
+            let initiator = request_initiator.map(cef_str_to_string).unwrap_or_default();
+            // Extensions' own background workers are not page traffic.
+            if skip_adblock_url(&initiator) || skip_adblock_url(&cef_userfree_to_string(&request?.url())) {
+                return None;
+            }
+            // ponytail: no tab, so blocks are counted under a nil tab id (shows in the recent list only).
+            Some(AronaResourceRequestHandler::new(
+                TabId(Default::default()),
+                Arc::new(RwLock::new(extract_host(&initiator).unwrap_or_default())),
+                Arc::clone(&self.adblock),
+                self.tx.clone(),
+            ))
+        }
+    }
+}
+
 wrap_resource_request_handler! {
     struct AronaResourceRequestHandler {
         tab_id: TabId,
@@ -1428,13 +1473,7 @@ wrap_resource_request_handler! {
                 return ReturnValue::CONTINUE;
             };
             let url = cef_userfree_to_string(&req.url());
-            // Never adblock-filter extension pages/assets or inline data/blob URLs.
-            if url.starts_with("chrome-extension://")
-                || url.starts_with("extension://")
-                || url.starts_with("arona-ext://")
-                || url.starts_with("data:")
-                || url.starts_with("blob:")
-            {
+            if skip_adblock_url(&url) {
                 return ReturnValue::CONTINUE;
             }
             let page_host = self.current_host.read().clone();
@@ -1653,12 +1692,7 @@ wrap_request_handler! {
             }
             if let Some(req) = request {
                 let url = cef_userfree_to_string(&req.url());
-                if url.starts_with("chrome-extension://")
-                    || url.starts_with("extension://")
-                    || url.starts_with("arona-ext://")
-                    || url.starts_with("data:")
-                    || url.starts_with("blob:")
-                {
+                if skip_adblock_url(&url) {
                     return None;
                 }
             }
@@ -2330,6 +2364,19 @@ mod setup_message_tests {
         for (id, label) in arona_core::model::APP_ICON_PRESETS {
             assert!(html.contains(&format!("'{id}'")), "icon id {id}");
             assert!(html.contains(&format!("'{label}'")), "icon label {label}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod skip_adblock_url_tests {
+    #[test]
+    fn skips_extension_and_inline_urls_only() {
+        for u in ["chrome-extension://abc/bg.js", "arona-ext://x/y", "data:text/plain,hi", "blob:https://a.b/1"] {
+            assert!(super::skip_adblock_url(u), "{u}");
+        }
+        for u in ["https://ads.example/a.js", "http://x.y/", ""] {
+            assert!(!super::skip_adblock_url(u), "{u}");
         }
     }
 }

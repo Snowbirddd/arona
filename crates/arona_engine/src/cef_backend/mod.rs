@@ -55,7 +55,7 @@ use self::extensions::{
     parse_unpacked_extension, resolve_extension_for_hot_inject, sanitize_profile_dir,
     save_profile_extensions,
 };
-use self::handlers::{AronaCefApp, AronaCefClient};
+use self::handlers::{AronaCefApp, AronaCefClient, AronaRequestContextHandler};
 use crate::{
     ParentWindowHandle, RuntimeBrowserExtension, WebEngine, WebEvent, WebRect, WebViewConfig,
 };
@@ -230,19 +230,12 @@ impl CefSharedState {
     }
 
     fn get_or_create_context(&self, profile_name: &str, incognito: bool) -> Option<RequestContext> {
+        // Every context gets the ad-block handler for requests with no tab (service workers).
+        let mut handler = AronaRequestContextHandler::new(Arc::clone(&self.adblock), self.tx.clone());
         if incognito {
             // Empty cache_path creates a pure in-memory incognito RequestContext.
             let settings = RequestContextSettings::default();
-            return request_context_create_context(Some(&settings), None);
-        }
-
-        // The Default profile uses CEF's global RequestContext (`cache_path = profile_Default`)
-        // so `--load-extension` and native `profile_Default/Extensions` run in the exact same
-        // Chromium ExtensionRegistry as Default-profile tabs and extension windows.
-        if profile_name.eq_ignore_ascii_case("default")
-            && let Some(global) = request_context_get_global_context()
-        {
-            return Some(global);
+            return request_context_create_context(Some(&settings), Some(&mut handler));
         }
 
         {
@@ -250,6 +243,21 @@ impl CefSharedState {
             if let Some(ctx) = guard.get(profile_name) {
                 return Some(ctx.0.clone());
             }
+        }
+
+        // The Default profile shares CEF's global RequestContext storage (`profile_Default`)
+        // so `--load-extension` and native `profile_Default/Extensions` run in the exact same
+        // Chromium ExtensionRegistry as Default-profile tabs and extension windows. The global
+        // context itself can't take a handler, so tabs use a shared context that carries one.
+        if profile_name.eq_ignore_ascii_case("default")
+            && let Some(mut global) = request_context_get_global_context()
+        {
+            let ctx = request_context_cef_create_context_shared(Some(&mut global), Some(&mut handler))
+                .unwrap_or(global);
+            self.request_contexts
+                .lock()
+                .insert(profile_name.to_owned(), SendSync(ctx.clone()));
+            return Some(ctx);
         }
 
         let cache_dir = self
@@ -263,7 +271,7 @@ impl CefSharedState {
             persist_session_cookies: 1,
             ..Default::default()
         };
-        let ctx = request_context_create_context(Some(&settings), None)?;
+        let ctx = request_context_create_context(Some(&settings), Some(&mut handler))?;
         let mut factory = AronaExtSchemeHandlerFactory::new(Arc::clone(&self.extensions));
         let _ = ctx.register_scheme_handler_factory(
             Some(&CefString::from("arona-ext")),
