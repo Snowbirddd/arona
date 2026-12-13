@@ -487,6 +487,7 @@ icons! {
     SkipForward: r##"<path fill="#000" d="M5 4l10 8-10 8z"/><path d="M19 5v14"/>"##,
     RotateCcw: r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8 M3 3v5h5"/>"#,
     RotateCw: r#"<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8 M21 3v5h-5"/>"#,
+    Zap: r#"<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>"#,
 }
 
 /// True when `text` looks like an SVG document (sniffing an image payload, not authoring one).

@@ -47,9 +47,43 @@ pub struct Detector {
     game: Option<isize>,
 }
 
+/// Number of logical CPU cores available on this machine (at least 1).
+pub fn logical_cpu_count() -> u32 {
+    std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(1)
+}
+
+/// Builds an affinity bitmask choosing up to `core_limit` set bits from `sys_mask`.
+/// Returns `sys_mask` unchanged when `core_limit == 0` or `>= sys_mask.count_ones()`.
+fn compute_affinity_mask(sys_mask: usize, core_limit: u32) -> usize {
+    if core_limit == 0 || sys_mask == 0 || core_limit >= sys_mask.count_ones() {
+        return sys_mask;
+    }
+    let mut picked = 0usize;
+    let mut remaining = core_limit;
+    for bit in 0..usize::BITS {
+        let m = 1usize << bit;
+        if sys_mask & m != 0 {
+            picked |= m;
+            remaining -= 1;
+            if remaining == 0 {
+                break;
+            }
+        }
+    }
+    picked
+}
+
+/// Converts a `1..=100` CPU percentage cap to Windows' `CpuRate` hundredths-of-a-percent unit.
+fn cpu_rate_hundredths(pct: u8) -> u32 {
+    u32::from(pct.clamp(1, 100)) * 100
+}
+
 #[cfg(windows)]
 mod win {
     use std::ffi::c_void;
+    use std::sync::OnceLock;
 
     use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT};
     use windows::Win32::Graphics::Gdi::{
@@ -59,10 +93,18 @@ mod win {
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     };
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_CPU_RATE_CONTROL,
+        JOB_OBJECT_CPU_RATE_CONTROL_ENABLE, JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, JOB_OBJECT_LIMIT,
+        JOB_OBJECT_LIMIT_AFFINITY, JOBOBJECT_BASIC_LIMIT_INFORMATION,
+        JOBOBJECT_CPU_RATE_CONTROL_INFORMATION, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0,
+        JobObjectBasicLimitInformation, JobObjectCpuRateControlInformation, SetInformationJobObject,
+    };
     use windows::Win32::System::Threading::{
-        BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcessId, GetPriorityClass, NORMAL_PRIORITY_CLASS,
-        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_SET_INFORMATION, QueryFullProcessImageNameW, SetPriorityClass,
+        BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetCurrentProcessId, GetPriorityClass,
+        GetProcessAffinityMask, NORMAL_PRIORITY_CLASS, OpenProcess, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, QueryFullProcessImageNameW,
+        SetPriorityClass,
     };
     use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -231,6 +273,87 @@ mod win {
             D3DKMTSetProcessSchedulingPriorityClass(process.0, gpu_class);
         }
     }
+
+    static CPU_LIMIT_JOB: OnceLock<Option<isize>> = OnceLock::new();
+
+    fn ensure_cpu_limit_job() -> Option<HANDLE> {
+        let raw = *CPU_LIMIT_JOB.get_or_init(|| unsafe {
+            let Ok(job) = CreateJobObjectW(None, None) else {
+                tracing::warn!("CreateJobObjectW failed; CPU limits unavailable");
+                return None;
+            };
+            if let Err(err) = AssignProcessToJobObject(job, GetCurrentProcess()) {
+                tracing::warn!("AssignProcessToJobObject failed: {err}");
+                let _ = CloseHandle(job);
+                return None;
+            }
+            Some(job.0 as isize)
+        });
+        raw.map(|r| HANDLE(r as *mut c_void))
+    }
+
+    /// Applies a logical-core affinity limit (`0` = unlimited) and a hard CPU % cap (`0` = unlimited)
+    /// to Arona and all inherited CEF child processes via a Windows Job Object.
+    pub fn apply_cpu_limits(core_limit: u32, cpu_cap_pct: u8) {
+        let Some(job) = ensure_cpu_limit_job() else {
+            return;
+        };
+        unsafe {
+            let mut proc_mask = 0usize;
+            let mut sys_mask = 0usize;
+            if GetProcessAffinityMask(GetCurrentProcess(), &mut proc_mask, &mut sys_mask).is_ok()
+                && sys_mask != 0
+            {
+                let target_mask = super::compute_affinity_mask(sys_mask, core_limit);
+                let mut basic = JOBOBJECT_BASIC_LIMIT_INFORMATION {
+                    LimitFlags: JOB_OBJECT_LIMIT_AFFINITY,
+                    Affinity: target_mask,
+                    ..Default::default()
+                };
+                if let Err(err) = SetInformationJobObject(
+                    job,
+                    JobObjectBasicLimitInformation,
+                    (&basic as *const JOBOBJECT_BASIC_LIMIT_INFORMATION).cast(),
+                    size_of::<JOBOBJECT_BASIC_LIMIT_INFORMATION>() as u32,
+                ) {
+                    tracing::warn!("SetInformationJobObject(affinity) failed: {err}");
+                }
+                if core_limit == 0 {
+                    // Clear the job affinity flag after widening all member processes back to sys_mask.
+                    basic.LimitFlags = JOB_OBJECT_LIMIT(0);
+                    let _ = SetInformationJobObject(
+                        job,
+                        JobObjectBasicLimitInformation,
+                        (&basic as *const JOBOBJECT_BASIC_LIMIT_INFORMATION).cast(),
+                        size_of::<JOBOBJECT_BASIC_LIMIT_INFORMATION>() as u32,
+                    );
+                }
+            }
+
+            let rate_info = if cpu_cap_pct == 0 {
+                JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
+                    ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL(0),
+                    Anonymous: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 { CpuRate: 0 },
+                }
+            } else {
+                JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
+                    ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE
+                        | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+                    Anonymous: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 {
+                        CpuRate: super::cpu_rate_hundredths(cpu_cap_pct),
+                    },
+                }
+            };
+            if let Err(err) = SetInformationJobObject(
+                job,
+                JobObjectCpuRateControlInformation,
+                (&rate_info as *const JOBOBJECT_CPU_RATE_CONTROL_INFORMATION).cast(),
+                size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32,
+            ) {
+                tracing::warn!("SetInformationJobObject(cpu_rate) failed: {err}");
+            }
+        }
+    }
 }
 
 impl Detector {
@@ -257,14 +380,17 @@ impl Detector {
 }
 
 #[cfg(windows)]
-pub use win::set_yield;
+pub use win::{apply_cpu_limits, set_yield};
 
 #[cfg(not(windows))]
 pub fn set_yield(_on: bool) {}
 
+#[cfg(not(windows))]
+pub fn apply_cpu_limits(_core_limit: u32, _cpu_cap_pct: u8) {}
+
 #[cfg(test)]
 mod tests {
-    use super::looks_like_game;
+    use super::{compute_affinity_mask, cpu_rate_hundredths, looks_like_game};
 
     #[test]
     fn borderless_fullscreen_is_a_game_but_apps_and_maximized_windows_are_not() {
@@ -274,5 +400,17 @@ mod tests {
         assert!(!looks_like_game(true, true, false, "game.exe"));
         assert!(!looks_like_game(true, false, true, "game.exe"));
         assert!(!looks_like_game(true, false, false, "VLC.exe"));
+    }
+
+    #[test]
+    fn affinity_mask_and_cpu_rate_helpers_handle_bounds() {
+        assert_eq!(compute_affinity_mask(0b1111_1111, 0), 0b1111_1111);
+        assert_eq!(compute_affinity_mask(0b1111_1111, 4), 0b0000_1111);
+        assert_eq!(compute_affinity_mask(0b1010_1010, 2), 0b0000_1010);
+        assert_eq!(compute_affinity_mask(0b1111, 8), 0b1111);
+        assert_eq!(cpu_rate_hundredths(25), 2500);
+        assert_eq!(cpu_rate_hundredths(50), 5000);
+        assert_eq!(cpu_rate_hundredths(75), 7500);
+        assert_eq!(cpu_rate_hundredths(150), 10000);
     }
 }

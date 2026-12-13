@@ -215,34 +215,6 @@ fn render_browser_pref_cards(
         });
     let auto_pip_on = win.controller.read(cx).data.auto_pip;
     let hover_zoom_on = win.controller.read(cx).data.hover_zoom_enabled;
-    let efficiency_on = win.controller.read(cx).data.efficiency_mode;
-    let tab_sleep_timeout_mins = win.controller.read(cx).data.tab_sleep_timeout_mins;
-    let game_mode_on = win.controller.read(cx).data.game_mode;
-    let restore_on = win.controller.read(cx).data.restore_tabs;
-
-    let tab_timeout_btns: Vec<_> = [
-        (1, "1m"),
-        (5, "5m"),
-        (15, "15m"),
-        (30, "30m"),
-        (60, "1h"),
-        (0, "Never"),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(i, (mins, label))| {
-        pill_btn(
-            SharedString::from(format!("set-tab-timeout-{i}")),
-            label,
-            tab_sleep_timeout_mins == mins,
-            theme,
-        )
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.controller
-                .update(cx, |c, cx| c.set_tab_sleep_timeout_mins(mins, cx));
-        }))
-    })
-    .collect();
 
     let lang_btns: Vec<_> = SPELLCHECK_LANGUAGES
         .iter()
@@ -337,49 +309,6 @@ fn render_browser_pref_cards(
             .into_any_element(),
         render_playback_controls_card(win, theme, cx),
         section_card(theme)
-            .child(card_title("Performance", theme))
-            .child(setting_row(
-                "Efficiency mode",
-                "Uses less memory and power: background tabs sleep after 1 minute and at most 3 tabs stay loaded instead of 8. A sleeping tab reloads when you open it.",
-                pill_btn("set-efficiency", if efficiency_on { "On" } else { "Off" }, efficiency_on, theme)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.controller
-                            .update(cx, |c, cx| c.set_efficiency_mode(!efficiency_on, cx));
-                    })),
-                theme,
-            ))
-            .child(choice_group(
-                "Tab timeout",
-                if efficiency_on {
-                    "Currently overridden to 1 minute while Efficiency mode is on. Choose the timeout used when Efficiency mode is off."
-                } else {
-                    "Put idle background tabs to sleep after this long (up to 8 tabs stay loaded). A sleeping tab reloads when you open it."
-                },
-                tab_timeout_btns,
-                theme,
-            ))
-            .child(setting_row(
-                "Keep open tabs after restart",
-                "Saves your open tabs, pinned or not, and brings them back the next time Arona starts.",
-                pill_btn("set-restore-tabs", if restore_on { "On" } else { "Off" }, restore_on, theme)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.controller
-                            .update(cx, |c, cx| c.set_restore_tabs(!restore_on, cx));
-                    })),
-                theme,
-            ))
-            .child(setting_row(
-                "Game mode",
-                "While a full-screen or borderless game is on screen, Arona gives it priority on the graphics card and processor and puts idle tabs to sleep. Visible pages and videos keep playing.",
-                pill_btn("set-game-mode", if game_mode_on { "On" } else { "Off" }, game_mode_on, theme)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.controller
-                            .update(cx, |c, cx| c.set_game_mode(!game_mode_on, cx));
-                    })),
-                theme,
-            ))
-            .into_any_element(),
-        section_card(theme)
             .child(card_title("Default browser", theme))
             .child(if is_default {
                 setting_row(
@@ -405,6 +334,174 @@ fn render_browser_pref_cards(
             })
             .into_any_element(),
     ]
+}
+
+pub(super) fn render_performance_section(
+    win: &mut PagesView,
+    theme: &SpaceTheme,
+    cx: &mut Context<PagesView>,
+) -> AnyElement {
+    let (
+        efficiency_on,
+        tab_sleep_timeout_mins,
+        restore_on,
+        game_mode_on,
+        cpu_core_limit,
+        cpu_usage_cap_pct,
+    ) = {
+        let d = &win.controller.read(cx).data;
+        (
+            d.efficiency_mode,
+            d.tab_sleep_timeout_mins,
+            d.restore_tabs,
+            d.game_mode,
+            d.cpu_core_limit,
+            d.cpu_usage_cap_pct,
+        )
+    };
+    let available_cores = arona_ui_kit::game_mode::logical_cpu_count();
+
+    let tab_timeout_btns: Vec<_> = [
+        (1, "1m"),
+        (5, "5m"),
+        (15, "15m"),
+        (30, "30m"),
+        (60, "1h"),
+        (0, "Never"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (mins, label))| {
+        pill_btn(
+            SharedString::from(format!("set-tab-timeout-{i}")),
+            label,
+            tab_sleep_timeout_mins == mins,
+            theme,
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.controller
+                .update(cx, |c, cx| c.set_tab_sleep_timeout_mins(mins, cx));
+        }))
+    })
+    .collect();
+
+    let cpu_core_btns: Vec<_> = [
+        (2, "2"),
+        (4, "4"),
+        (6, "6"),
+        (8, "8"),
+        (0, "Unlimited"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (cores, label))| {
+        pill_btn(
+            SharedString::from(format!("set-cpu-cores-{i}")),
+            label,
+            cpu_core_limit == cores,
+            theme,
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.controller
+                .update(cx, |c, cx| c.set_cpu_core_limit(cores, cx));
+        }))
+    })
+    .collect();
+
+    let cpu_cap_btns: Vec<_> = [
+        (25, "25%"),
+        (50, "50%"),
+        (75, "75%"),
+        (0, "Unlimited"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (pct, label))| {
+        pill_btn(
+            SharedString::from(format!("set-cpu-cap-{i}")),
+            label,
+            cpu_usage_cap_pct == pct,
+            theme,
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.controller
+                .update(cx, |c, cx| c.set_cpu_usage_cap_pct(pct, cx));
+        }))
+    })
+    .collect();
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(16.))
+        .child(section_heading(
+            "Performance",
+            "Control memory usage, sleeping tabs, CPU limits, and gaming priority.",
+            theme,
+        ))
+        .child(
+            section_card(theme)
+                .child(card_title("Memory & tabs", theme))
+                .child(setting_row(
+                    "Efficiency mode",
+                    "Uses less memory and power: background tabs sleep after 1 minute and at most 3 tabs stay loaded instead of 8. A sleeping tab reloads when you open it.",
+                    pill_btn("set-efficiency", if efficiency_on { "On" } else { "Off" }, efficiency_on, theme)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.controller
+                                .update(cx, |c, cx| c.set_efficiency_mode(!efficiency_on, cx));
+                        })),
+                    theme,
+                ))
+                .child(choice_group(
+                    "Tab timeout",
+                    if efficiency_on {
+                        "Currently overridden to 1 minute while Efficiency mode is on. Choose the timeout used when Efficiency mode is off."
+                    } else {
+                        "Put idle background tabs to sleep after this long (up to 8 tabs stay loaded). A sleeping tab reloads when you open it."
+                    },
+                    tab_timeout_btns,
+                    theme,
+                ))
+                .child(setting_row(
+                    "Keep open tabs after restart",
+                    "Saves your open tabs, pinned or not, and brings them back the next time Arona starts.",
+                    pill_btn("set-restore-tabs", if restore_on { "On" } else { "Off" }, restore_on, theme)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.controller
+                                .update(cx, |c, cx| c.set_restore_tabs(!restore_on, cx));
+                        })),
+                    theme,
+                )),
+        )
+        .child(
+            section_card(theme)
+                .child(card_title("Processor & gaming", theme))
+                .child(choice_group(
+                    "Core count limit",
+                    &format!(
+                        "Limit Arona and all its background processes to at most this many logical CPU cores ({available_cores} available)."
+                    ),
+                    cpu_core_btns,
+                    theme,
+                ))
+                .child(choice_group(
+                    "CPU usage cap",
+                    "Hard cap on total CPU time across Arona and its web processes.",
+                    cpu_cap_btns,
+                    theme,
+                ))
+                .child(setting_row(
+                    "Game mode",
+                    "While a full-screen or borderless game is on screen, Arona gives it priority on the graphics card and processor and puts idle tabs to sleep. Visible pages and videos keep playing.",
+                    pill_btn("set-game-mode", if game_mode_on { "On" } else { "Off" }, game_mode_on, theme)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.controller
+                                .update(cx, |c, cx| c.set_game_mode(!game_mode_on, cx));
+                        })),
+                    theme,
+                )),
+        )
+        .into_any_element()
 }
 
 /// Site exclusion list for the sidebar Mini Media Player playback controls.

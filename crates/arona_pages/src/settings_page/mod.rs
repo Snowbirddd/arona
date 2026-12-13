@@ -644,6 +644,7 @@ pub fn render_settings_page(
         &[
             SettingsSection::General,
             SettingsSection::Appearance,
+            SettingsSection::Performance,
             SettingsSection::Profiles,
             SettingsSection::Shortcuts,
         ],
@@ -744,6 +745,7 @@ pub fn render_settings_page(
     let body = match section {
         SettingsSection::General => general::render_general_section(win, &theme, cx),
         SettingsSection::Appearance => general::render_appearance_section(win, &theme, cx),
+        SettingsSection::Performance => general::render_performance_section(win, &theme, cx),
         SettingsSection::Profiles => extensions::render_profiles_section(win, &theme, cx),
         SettingsSection::Shortcuts => extensions::render_shortcuts_section(win, &theme, cx),
         SettingsSection::Passwords => passwords::render_passwords_section(win, &theme, cx),

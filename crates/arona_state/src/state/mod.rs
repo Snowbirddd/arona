@@ -128,6 +128,7 @@ pub enum DrawerTab {
 pub enum SettingsSection {
     General,
     Appearance,
+    Performance,
     Profiles,
     Shortcuts,
     Passwords,
@@ -145,6 +146,7 @@ impl SettingsSection {
     pub const ALL: &'static [Self] = &[
         Self::General,
         Self::Appearance,
+        Self::Performance,
         Self::Profiles,
         Self::Shortcuts,
         Self::Passwords,
@@ -162,6 +164,7 @@ impl SettingsSection {
         match self {
             Self::General => Icon::Settings,
             Self::Appearance => Icon::Contrast,
+            Self::Performance => Icon::Zap,
             Self::Profiles => Icon::User,
             Self::Shortcuts => Icon::Keyboard,
             Self::Passwords => Icon::Key,
@@ -180,6 +183,7 @@ impl SettingsSection {
         match self {
             Self::General => "General",
             Self::Appearance => "Appearance",
+            Self::Performance => "Performance",
             Self::Profiles => "Profiles & Spaces",
             Self::Shortcuts => "Keyboard Shortcuts",
             Self::Passwords => "Passwords",
@@ -199,9 +203,11 @@ impl SettingsSection {
         match self {
             Self::General => "search engine suggestions spell check spelling languages writing \
                 videos picture-in-picture pip playback media controls pictures images hover zoom \
-                enlarge performance sleep tabs timeout efficiency memory default browser updates version",
+                enlarge default browser updates version",
             Self::Appearance => "theme colors colours accent dark light font text size sidebar \
                 top bar page frame app icon space name motion animation",
+            Self::Performance => "performance sleep tabs timeout efficiency memory restore tabs \
+                game mode cpu cores core limit usage cap throttle",
             Self::Profiles => "profiles spaces add remove delete rename",
             Self::Shortcuts => "keyboard shortcuts hotkeys keys bindings",
             Self::Passwords => "passwords logins autofill addresses cards payment vault generate",
@@ -603,6 +609,7 @@ impl BrowserController {
         engine.update_site_permissions(data.site_permissions.clone());
         engine.set_spellcheck(data.spellcheck_enabled, data.spellcheck_languages.clone());
         arona_core::shortcuts::set_overrides(&data.shortcut_overrides);
+        crate::game_mode::apply_cpu_limits(data.cpu_core_limit, data.cpu_usage_cap_pct);
         let favicon_cache_dir = store::favicon_cache_dir_for_state(&store_path);
         let favicons = HashMap::new();
         let extensions_dir = store::extensions_dir_for_state(&store_path);

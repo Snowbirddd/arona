@@ -1403,6 +1403,12 @@ pub struct BrowserData {
     /// Minutes an inactive background tab waits before sleeping (`0` = Never).
     #[serde(default = "default_tab_sleep_timeout_mins")]
     pub tab_sleep_timeout_mins: u32,
+    /// Maximum logical CPU cores Arona and its subprocesses may use (`0` = Unlimited).
+    #[serde(default)]
+    pub cpu_core_limit: u32,
+    /// Hard cap on total CPU usage percentage across all Arona processes (`0` = Unlimited).
+    #[serde(default)]
+    pub cpu_usage_cap_pct: u8,
     /// Keep open (unpinned) tabs across restarts instead of dropping them on save/load.
     #[serde(default)]
     pub restore_tabs: bool,
@@ -1603,6 +1609,8 @@ impl BrowserData {
             search_suggestions: false,
             efficiency_mode: false,
             tab_sleep_timeout_mins: default_tab_sleep_timeout_mins(),
+            cpu_core_limit: 0,
+            cpu_usage_cap_pct: 0,
             restore_tabs: false,
             game_mode: true,
             game_running: false,
