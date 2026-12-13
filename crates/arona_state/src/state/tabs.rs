@@ -415,6 +415,7 @@ impl BrowserController {
         let prev_tab = self.data.active_tab_id();
         self.zap_mode_active = false;
         self.zoom_badge_visible = false;
+        self.hover_link_url = None;
         self.data.activate_tab(tab_id);
         self.record_mru(tab_id);
         self.auto_pip_on_switch(prev_tab, tab_id, cx);
@@ -1894,10 +1895,122 @@ impl BrowserController {
 
     pub fn copy_active_url(&mut self, cx: &mut Context<Self>) {
         if let Some(tab) = self.data.active_tab() {
-            let url = tab.url.clone();
-            cx.write_to_clipboard(ClipboardItem::new_string(url));
-            self.show_toast("Copied URL to clipboard", cx);
+            let (clean, stripped) = arona_core::url_util::strip_tracking_params(&tab.url);
+            cx.write_to_clipboard(ClipboardItem::new_string(clean));
+            let msg = if stripped {
+                "Copied clean URL"
+            } else {
+                "Copied URL to clipboard"
+            };
+            self.show_toast(msg, cx);
         }
+    }
+
+    /// Opens a duplicate of the currently active tab (`Ctrl+Shift+D`).
+    pub fn duplicate_active_tab(&mut self, cx: &mut Context<Self>) {
+        let Some(url) = self.data.active_tab().map(|t| t.url.clone()) else {
+            return;
+        };
+        if url.is_empty() {
+            return;
+        }
+        self.open_url_in_new_tab(url, true, cx);
+    }
+
+    /// Closes duplicate unpinned Today tabs in the active Space, keeping the active/most recent copy.
+    pub fn close_duplicate_tabs(&mut self, cx: &mut Context<Self>) {
+        let Some(space) = self.data.active_space() else {
+            return;
+        };
+        let active_id = space.active_tab;
+        let today_ids = space.today.clone();
+        let mut by_url: HashMap<String, Vec<TabId>> = HashMap::new();
+        for tid in today_ids {
+            if let Some(tab) = self.data.tabs.get(&tid) {
+                let key = arona_core::url_util::normalize_dedupe_url(&tab.url);
+                by_url.entry(key).or_default().push(tid);
+            }
+        }
+        let mut to_close = Vec::new();
+        for (_, mut group) in by_url {
+            if group.len() <= 1 {
+                continue;
+            }
+            // Prefer keeping the active tab; otherwise keep the most recently active tab.
+            group.sort_by_key(|&tid| {
+                let is_active = active_id == Some(tid);
+                let ts = self
+                    .data
+                    .tabs
+                    .get(&tid)
+                    .map(|t| t.last_active_at.timestamp_millis())
+                    .unwrap_or(0);
+                (is_active, ts)
+            });
+            group.pop(); // keep the winner
+            to_close.extend(group);
+        }
+        let closed = to_close.len();
+        for tid in to_close {
+            self.close_tab_without_switching(tid, cx);
+        }
+        let msg = if closed == 0 {
+            "No duplicate tabs found".to_owned()
+        } else if closed == 1 {
+            "Closed 1 duplicate tab".to_owned()
+        } else {
+            format!("Closed {closed} duplicate tabs")
+        };
+        self.show_toast(msg, cx);
+    }
+
+    /// Immediately hibernates every eligible live background tab to free RAM.
+    pub fn sleep_all_inactive_tabs(&mut self, cx: &mut Context<Self>) {
+        let candidates: Vec<TabId> = self
+            .data
+            .tabs
+            .keys()
+            .copied()
+            .filter(|&tid| self.engine.has_view(tid) && self.data.can_hibernate(tid))
+            .collect();
+        let count = candidates.len();
+        for tid in candidates {
+            self.suspend_tab_view(tid);
+        }
+        let msg = if count == 0 {
+            "No inactive tabs to sleep".to_owned()
+        } else if count == 1 {
+            "Put 1 background tab to sleep".to_owned()
+        } else {
+            format!("Put {count} background tabs to sleep")
+        };
+        self.show_toast(msg, cx);
+    }
+
+    /// Copies the URLs of all open Today tabs in the active Space to the clipboard.
+    pub fn copy_all_tab_urls(&mut self, cx: &mut Context<Self>) {
+        let Some(space) = self.data.active_space() else {
+            return;
+        };
+        let urls: Vec<String> = space
+            .today
+            .iter()
+            .filter_map(|tid| self.data.tabs.get(tid))
+            .map(|t| arona_core::url_util::strip_tracking_params(&t.url).0)
+            .filter(|u| !u.is_empty() && !arona_core::url_util::is_new_tab_url(u))
+            .collect();
+        if urls.is_empty() {
+            self.show_toast("No open tab URLs to copy", cx);
+            return;
+        }
+        let count = urls.len();
+        cx.write_to_clipboard(ClipboardItem::new_string(urls.join("\n")));
+        let msg = if count == 1 {
+            "Copied 1 tab URL".to_owned()
+        } else {
+            format!("Copied {count} tab URLs")
+        };
+        self.show_toast(msg, cx);
     }
 
     /// Updates cached main window bounds and display metrics without re-entering `Window`.

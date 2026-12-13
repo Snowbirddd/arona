@@ -179,6 +179,23 @@ pub fn render_new_tab_page(
             subtle_white(0.10)
         })
         .bg(hex_rgba(theme.surface_bg, 0.85))
+        .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+            let m = &ev.keystroke.modifiers;
+            if (m.control || m.platform)
+                && m.shift
+                && !m.alt
+                && ev.keystroke.key.eq_ignore_ascii_case("v")
+            {
+                if let Some(raw) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    let pasted = raw.trim().to_owned();
+                    if !pasted.is_empty() {
+                        cx.stop_propagation();
+                        this.controller
+                            .update(cx, |c, cx| c.navigate_active_tab(pasted, cx));
+                    }
+                }
+            }
+        }))
         .child(ctrl_svg(Icon::Search, 16., accent_gpui).opacity(0.85))
         .child(div().flex_1().min_w_0().child(win.new_tab_input.clone()));
 

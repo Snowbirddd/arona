@@ -1251,6 +1251,14 @@ wrap_display_handler! {
             });
         }
 
+        fn on_status_message(&self, _browser: Option<&mut Browser>, value: Option<&CefString>) {
+            let text = value.map(cef_str_to_string).unwrap_or_default();
+            let _ = self.tx.send(WebEvent::StatusMessage {
+                tab_id: self.tab_id,
+                text,
+            });
+        }
+
         fn on_favicon_urlchange(
             &self,
             browser: Option<&mut Browser>,

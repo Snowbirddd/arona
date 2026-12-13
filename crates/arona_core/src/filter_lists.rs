@@ -79,6 +79,11 @@ pub const PRESET_FILTER_LISTS: &[(&str, &str, &str)] = &[
         "Core anti-popunder, scriptlet (##+js), and ad blocking rules used by Brave Shields",
     ),
     (
+        "uBlock Origin – Privacy",
+        "https://ublockorigin.github.io/uAssets/filters/privacy.txt",
+        "Blocks trackers, beacons, and error-monitoring SDKs (Sentry, Bugsnag, etc.)",
+    ),
+    (
         "uBlock Origin – Quick Fixes",
         "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt",
         "Fast-updating fixes for YouTube, streaming popups, and anti-adblock walls",

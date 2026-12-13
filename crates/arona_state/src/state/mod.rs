@@ -400,6 +400,8 @@ pub struct BrowserController {
     pub environment_error: Option<String>,
     pub recent_blocked: VecDeque<(String, String)>,
     pub adblock_log: VecDeque<AdblockLogEntry>,
+    /// Currently hovered link URL reported by CEF `DisplayHandler::on_status_message`.
+    pub hover_link_url: Option<String>,
     pub active_drawer: Option<DrawerTab>,
     pub settings_page_open: bool,
     pub settings_section: SettingsSection,
@@ -639,6 +641,7 @@ impl BrowserController {
             environment_error: None,
             recent_blocked: VecDeque::with_capacity(64),
             adblock_log: VecDeque::with_capacity(ADBLOCK_LOG_CAP),
+            hover_link_url: None,
             active_drawer: None,
             settings_page_open: initial_settings_open,
             settings_section: SettingsSection::General,

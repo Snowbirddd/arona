@@ -153,6 +153,77 @@ pub fn is_settings_url(raw_url: &str) -> bool {
     trimmed == "arona://settings" || trimmed.starts_with("arona://settings/")
 }
 
+/// Strips well-known tracking query parameters (`utm_*`, `fbclid`, `gclid`, `si`, etc.)
+/// while preserving functional query parameters and URL fragments.
+/// Returns `(cleaned_url, was_stripped)`.
+pub fn strip_tracking_params(raw_url: &str) -> (String, bool) {
+    let Ok(mut parsed) = Url::parse(raw_url) else {
+        return (raw_url.to_owned(), false);
+    };
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.query().is_none() {
+        return (raw_url.to_owned(), false);
+    }
+    let pairs: Vec<(String, String)> = parsed
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    let kept: Vec<(String, String)> = pairs
+        .iter()
+        .filter(|(k, _)| !is_tracking_param(k))
+        .cloned()
+        .collect();
+    if kept.len() == pairs.len() {
+        return (raw_url.to_owned(), false);
+    }
+    if kept.is_empty() {
+        parsed.set_query(None);
+    } else {
+        let mut ser = parsed.query_pairs_mut();
+        ser.clear();
+        for (k, v) in &kept {
+            ser.append_pair(k, v);
+        }
+    }
+    (parsed.to_string(), true)
+}
+
+fn is_tracking_param(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.starts_with("utm_")
+        || matches!(
+            lower.as_str(),
+            "fbclid"
+                | "gclid"
+                | "dclid"
+                | "gbraid"
+                | "wbraid"
+                | "msclkid"
+                | "si"
+                | "igshid"
+                | "mc_cid"
+                | "mc_eid"
+                | "yclid"
+                | "_hsenc"
+                | "_hsmi"
+                | "ref_src"
+                | "ref_url"
+        )
+}
+
+/// Normalizes a URL for duplicate-tab detection (lowercases scheme/host, strips trailing slash).
+pub fn normalize_dedupe_url(raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    if let Ok(mut u) = Url::parse(trimmed) {
+        let _ = u.set_fragment(None);
+        let mut s = u.to_string();
+        if s.ends_with('/') && u.path() == "/" && u.query().is_none() {
+            s.pop();
+        }
+        return s;
+    }
+    trimmed.trim_end_matches('/').to_ascii_lowercase()
+}
+
 /// Returns `true` for `arona://downloads` (or `arona://downloads/...`) internal downloads tab URLs.
 pub fn is_downloads_url(raw_url: &str) -> bool {
     let trimmed = raw_url.trim().to_ascii_lowercase();
@@ -272,5 +343,28 @@ mod tests {
             resolve_input("ARONA://Easels/", &SearchEngine::DuckDuckGo),
             EASELS_URL
         );
+    }
+
+    #[test]
+    fn strips_tracking_params_without_breaking_functional_queries() {
+        let (clean, stripped) = strip_tracking_params(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=abc123&utm_source=share#t=42",
+        );
+        assert!(stripped);
+        assert_eq!(clean, "https://www.youtube.com/watch?v=dQw4w9WgXcQ#t=42");
+
+        let (clean2, stripped2) =
+            strip_tracking_params("https://example.com/post?fbclid=xyz&utm_medium=social");
+        assert!(stripped2);
+        assert_eq!(clean2, "https://example.com/post");
+
+        let (unchanged, stripped3) =
+            strip_tracking_params("https://example.com/search?q=rust&page=2");
+        assert!(!stripped3);
+        assert_eq!(unchanged, "https://example.com/search?q=rust&page=2");
+
+        let (internal, stripped4) = strip_tracking_params("arona://settings?utm_source=x");
+        assert!(!stripped4);
+        assert_eq!(internal, "arona://settings?utm_source=x");
     }
 }

@@ -38,6 +38,7 @@ pub enum ShortcutKey {
     CycleToolbarLayout,
     NewWindow,
     CloseTab,
+    DuplicateTab,
     ReopenClosedTab,
     CopyUrl,
     FindInPage,
@@ -79,6 +80,7 @@ impl ShortcutKey {
             "cycle_toolbar_layout" => Self::CycleToolbarLayout,
             "new_window" => Self::NewWindow,
             "close_tab" => Self::CloseTab,
+            "duplicate_tab" => Self::DuplicateTab,
             "reopen_closed_tab" => Self::ReopenClosedTab,
             "copy_url" => Self::CopyUrl,
             "find_in_page" => Self::FindInPage,
@@ -225,6 +227,10 @@ pub enum WebEvent {
     },
     ViewFocused {
         tab_id: TabId,
+    },
+    StatusMessage {
+        tab_id: TabId,
+        text: String,
     },
     NavigationStarting {
         tab_id: TabId,

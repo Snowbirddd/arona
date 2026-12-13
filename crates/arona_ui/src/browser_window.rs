@@ -53,6 +53,8 @@ pub struct BrowserWindow {
     pub top_bar_height_spring: Spring,
     /// `0.0` = SingleToolbar (address bar in sidebar), `1.0` = MultipleToolbars / CollapsedSidebar (address bar in top bar).
     pub toolbar_mode_spring: Spring,
+    /// `1.0` = MultipleToolbars (lock & shield live inside the top address bar), `0.0` otherwise.
+    pub multiple_mode_spring: Spring,
     pub toast_spring: Spring,
     pub zoom_badge_spring: Spring,
     pub tab_switch_spring: Spring,
@@ -101,6 +103,8 @@ pub struct BrowserWindow {
     pub(crate) media_settled: Rc<Cell<bool>>,
     pub(crate) settled_folders: Rc<RefCell<HashSet<FolderId>>>,
     pub seen_tab_ids: HashSet<TabId>,
+    /// Debounce timestamp for Space switcher scroll-wheel cycling.
+    pub last_space_scroll: Option<std::time::Instant>,
     pub last_space_id: Option<SpaceId>,
     pub space_switch_seq: u64,
     pub space_switch_dir: i8,
@@ -172,6 +176,11 @@ impl BrowserWindow {
         };
         let init_top_bar = if hide_top_bar { 0.0 } else { top_chrome_h() };
         let init_toolbar_mode = if hide_top_bar { 0.0 } else { 1.0 };
+        let init_multiple_mode = if toolbar_layout == ToolbarLayout::MultipleToolbars {
+            1.0
+        } else {
+            0.0
+        };
 
         controller.update(cx, |ctrl, _| {
             ctrl.register_browser_window(window_id, main_hwnd, main_handle);
@@ -472,6 +481,7 @@ impl BrowserWindow {
             find_bar_height_spring: Spring::new(0.0, SpringPreset::Sidebar),
             top_bar_height_spring: Spring::new(init_top_bar, SpringPreset::Sidebar),
             toolbar_mode_spring: Spring::new(init_toolbar_mode, SpringPreset::Sidebar),
+            multiple_mode_spring: Spring::new(init_multiple_mode, SpringPreset::Sidebar),
             toast_spring: Spring::new(0.0, SpringPreset::Toast),
             zoom_badge_spring: Spring::new(0.0, SpringPreset::Toast),
             tab_switch_spring: Spring::new(1.0, SpringPreset::Toast),
@@ -516,6 +526,7 @@ impl BrowserWindow {
             media_settled: Rc::new(Cell::new(false)),
             settled_folders: Rc::new(RefCell::new(HashSet::new())),
             seen_tab_ids: HashSet::new(),
+            last_space_scroll: None,
             last_space_id: None,
             space_switch_seq: 0,
             space_switch_dir: 1,
@@ -596,6 +607,12 @@ impl BrowserWindow {
             self.top_bar_height_spring.set_target(tb);
             self.toolbar_mode_spring
                 .set_target(if hide_top_bar { 0.0 } else { 1.0 });
+            self.multiple_mode_spring
+                .set_target(if layout == ToolbarLayout::MultipleToolbars {
+                    1.0
+                } else {
+                    0.0
+                });
             let toast_on = ctrl.toast.is_some();
             let zoomed = ctrl.data.active_tab().is_some_and(|t| (t.zoom - 1.0).abs() > 0.004);
             let zoom_on = (ctrl.zoom_badge_visible || zoomed) && !internal_open && active_is_web;
@@ -669,6 +686,7 @@ impl BrowserWindow {
             || !self.find_bar_height_spring.is_settled()
             || !self.top_bar_height_spring.is_settled()
             || !self.toolbar_mode_spring.is_settled()
+            || !self.multiple_mode_spring.is_settled()
             || !self.toast_spring.is_settled()
             || !self.zoom_badge_spring.is_settled()
             || !self.tab_switch_spring.is_settled()
@@ -686,6 +704,7 @@ impl BrowserWindow {
             self.find_bar_height_spring.snap(self.find_bar_height_spring.target());
             self.top_bar_height_spring.snap(self.top_bar_height_spring.target());
             self.toolbar_mode_spring.snap(self.toolbar_mode_spring.target());
+            self.multiple_mode_spring.snap(self.multiple_mode_spring.target());
             self.toast_spring.snap(self.toast_spring.target());
             self.zoom_badge_spring.snap(self.zoom_badge_spring.target());
             self.tab_switch_spring.snap(self.tab_switch_spring.target());
@@ -713,6 +732,7 @@ impl BrowserWindow {
                 active |= this.find_bar_height_spring.step_scaled(dt, dur_scale, reduced);
                 active |= this.top_bar_height_spring.step_scaled(dt, dur_scale, reduced);
                 active |= this.toolbar_mode_spring.step_scaled(dt, dur_scale, reduced);
+                active |= this.multiple_mode_spring.step_scaled(dt, dur_scale, reduced);
                 active |= this.toast_spring.step_scaled(dt, dur_scale, reduced);
                 active |= this.zoom_badge_spring.step_scaled(dt, dur_scale, reduced);
                 active |= this.tab_switch_spring.step_scaled(dt, dur_scale, reduced);

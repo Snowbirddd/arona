@@ -615,6 +615,10 @@ impl BrowserController {
                 self.open_peek_window("https://duckduckgo.com".into(), PeekMode::MiniWindow, cx);
             }
             BrowserAction::ClearTodayTabs => self.clear_today_tabs(cx),
+            BrowserAction::DuplicateTab => self.duplicate_active_tab(cx),
+            BrowserAction::CloseDuplicateTabs => self.close_duplicate_tabs(cx),
+            BrowserAction::SleepInactiveTabs => self.sleep_all_inactive_tabs(cx),
+            BrowserAction::CopyAllTabUrls => self.copy_all_tab_urls(cx),
             BrowserAction::ReopenClosedTab => self.reopen_last_archived(cx),
             BrowserAction::CopyCurrentUrl => self.copy_active_url(cx),
             BrowserAction::CaptureScreenshot => self.capture_active_tab_screenshot(cx),
@@ -710,6 +714,7 @@ impl BrowserController {
                     self.close_tab(tid, cx);
                 }
             }
+            ShortcutKey::DuplicateTab => self.duplicate_active_tab(cx),
             ShortcutKey::ReopenClosedTab => self.reopen_last_archived(cx),
             ShortcutKey::CopyUrl => self.copy_active_url(cx),
             ShortcutKey::FindInPage => self.execute_action(BrowserAction::ToggleFindInPage, cx),
@@ -834,6 +839,16 @@ impl BrowserController {
                 self.environment_error = Some(err.clone());
                 tracing::error!("{err}");
                 cx.notify();
+            }
+            WebEvent::StatusMessage { tab_id, text } => {
+                if self.data.active_tab_id() == Some(tab_id) {
+                    let trimmed = text.trim();
+                    let next = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                    if self.hover_link_url != next {
+                        self.hover_link_url = next;
+                        cx.notify();
+                    }
+                }
             }
             WebEvent::ViewReady { tab_id } => {
                 self.tab_init_script_hashes.remove(&tab_id);
@@ -1263,7 +1278,7 @@ impl BrowserController {
                     cx.notify();
                     return;
                 }
-                let mut completed_name: Option<String> = None;
+                let mut completed_name: Option<(bool, String)> = None;
                 let mut matched_id: Option<Uuid> = None;
                 if let Some(entry) = self
                     .data
@@ -1294,7 +1309,9 @@ impl BrowserController {
                     if next_status != DownloadStatus::InProgress {
                         entry.cef_download_id = None;
                         if was_in_progress && next_status == DownloadStatus::Completed {
-                            completed_name = Some(entry.filename.clone());
+                            completed_name = Some((true, entry.filename.clone()));
+                        } else if was_in_progress && next_status == DownloadStatus::Interrupted {
+                            completed_name = Some((false, entry.filename.clone()));
                         }
                     }
                 } else {
@@ -1326,8 +1343,13 @@ impl BrowserController {
                 if next_status != DownloadStatus::InProgress {
                     self.mark_dirty(cx);
                 }
-                if let Some(done_name) = completed_name {
-                    self.show_toast(format!("Downloaded {done_name} (Ctrl+J)"), cx);
+                if let Some((ok, done_name)) = completed_name {
+                    let msg = if ok {
+                        format!("Downloaded {done_name} (Ctrl+J)")
+                    } else {
+                        format!("Download failed: {done_name}")
+                    };
+                    self.show_toast(msg, cx);
                 } else {
                     cx.notify();
                 }

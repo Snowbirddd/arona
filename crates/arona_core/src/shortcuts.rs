@@ -11,6 +11,7 @@ pub const BINDINGS: &[(&str, &str, &str)] = &[
     ("command_bar", "Command Bar / New Tab", "Ctrl+T"),
     ("edit_url", "Edit Address / URL", "Ctrl+L"),
     ("close_tab", "Close Tab", "Ctrl+W"),
+    ("duplicate_tab", "Duplicate Active Tab", "Ctrl+Shift+D"),
     ("reopen_closed_tab", "Reopen Closed Tab", "Ctrl+Shift+T"),
     ("next_tab", "Next Tab (MRU)", "Ctrl+Tab"),
     ("prev_tab", "Previous Tab (MRU)", "Ctrl+Shift+Tab"),

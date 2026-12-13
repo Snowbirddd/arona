@@ -191,7 +191,26 @@ fn render_rail_footer(s: &Sb, cx: &Context<BrowserWindow>) -> [AnyElement; 2] {
         space_btn = space_btn.child(SharedString::from(space_icon));
     }
     if can_delete_space {
-        space_btn = space_btn.on_click(on_ctrl(cx, move |c, cx| c.cycle_space(1, cx)));
+        space_btn = space_btn
+            .on_click(on_ctrl(cx, move |c, cx| c.cycle_space(1, cx)))
+            .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+                let dy = f32::from(ev.delta.pixel_delta(px(24.)).y);
+                let dx = f32::from(ev.delta.pixel_delta(px(24.)).x);
+                let delta = if dy.abs() >= dx.abs() { dy } else { dx };
+                if delta.abs() < 0.5 {
+                    return;
+                }
+                let now = Instant::now();
+                if this
+                    .last_space_scroll
+                    .is_some_and(|t| now.duration_since(t) < Duration::from_millis(180))
+                {
+                    return;
+                }
+                this.last_space_scroll = Some(now);
+                let step = if delta < 0.0 { 1 } else { -1 };
+                this.controller.update(cx, |c, cx| c.cycle_space(step, cx));
+            }));
     } else {
         space_btn = space_btn.on_mouse_down(
             MouseButton::Left,
@@ -437,6 +456,24 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
         .items_center()
         .gap(px(4.))
         .h(spx(28.))
+        .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+            let dy = f32::from(ev.delta.pixel_delta(px(24.)).y);
+            let dx = f32::from(ev.delta.pixel_delta(px(24.)).x);
+            let delta = if dy.abs() >= dx.abs() { dy } else { dx };
+            if delta.abs() < 0.5 {
+                return;
+            }
+            let now = Instant::now();
+            if this
+                .last_space_scroll
+                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(180))
+            {
+                return;
+            }
+            this.last_space_scroll = Some(now);
+            let step = if delta < 0.0 { 1 } else { -1 };
+            this.controller.update(cx, |c, cx| c.cycle_space(step, cx));
+        }))
         .child(
             div()
                 .id("dock-spaces-scroll")

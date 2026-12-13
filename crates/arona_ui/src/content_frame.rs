@@ -666,18 +666,35 @@ pub fn render_top_bar(
     };
 
     let toolbar_mode_t = win.toolbar_mode_spring.value().clamp(0.0, 1.0);
+    let multiple_t = win.multiple_mode_spring.value().clamp(0.0, 1.0);
     let address_in_top_bar = toolbar_layout != ToolbarLayout::SingleToolbar || toolbar_mode_t > 0.02;
     let top_bar_collapsed_mode = (sidebar_collapsed && !win.sidebar_hover_reveal) || address_in_top_bar;
     let url_pill = top_bar_collapsed_mode.then(|| {
-        let url_text = active_tab
-            .as_ref()
-            .map(|t| display_host(&t.url))
-            .filter(|h| !h.is_empty() && h != "about:blank" && h != "newtab")
-            .unwrap_or_else(|| "Search or enter URL".to_owned());
-        let (addr_icon, url_badge) = active_tab
-            .as_ref()
-            .map_or((Icon::Search, None), |t| crate::sidebar::address_kind(&t.url));
-        let is_placeholder = url_text == "Search or enter URL";
+        let hover_preview = (sidebar_collapsed || toolbar_layout == ToolbarLayout::CollapsedSidebar)
+            .then(|| win.controller.read(cx).hover_link_url.clone())
+            .flatten();
+        let showing_hover = hover_preview.is_some();
+        let url_text = if let Some(ref hovered) = hover_preview {
+            hovered
+                .strip_prefix("https://")
+                .or_else(|| hovered.strip_prefix("http://"))
+                .unwrap_or(hovered)
+                .to_owned()
+        } else {
+            active_tab
+                .as_ref()
+                .map(|t| display_host(&t.url))
+                .filter(|h| !h.is_empty() && h != "about:blank" && h != "newtab")
+                .unwrap_or_else(|| "Search or enter URL".to_owned())
+        };
+        let (addr_icon, url_badge) = if showing_hover {
+            (Icon::Link, None)
+        } else {
+            active_tab
+                .as_ref()
+                .map_or((Icon::Search, None), |t| crate::sidebar::address_kind(&t.url))
+        };
+        let is_placeholder = !showing_hover && url_text == "Search or enter URL";
         // Balanced address bar width that scales with window width without crowding side controls.
         let max_avail = (f32::from(window.viewport_size().width) - 520.0 * ts()).max(160.0);
         let url_pill_w = (460.0 * ts()).min(max_avail);
@@ -694,18 +711,59 @@ pub fn render_top_bar(
         } else {
             hex_rgba(theme.text_primary, 0.94)
         };
+        let in_pill_icons = (multiple_t > 0.02).then(|| {
+            let lock_btn = div()
+                .id("addr-site-info")
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(spx(20.))
+                .px(px(4.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .text_color(site_color)
+                .tooltip(tip(site_tip))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let pos = ev.position;
+                        this.controller
+                            .update(cx, |c, cx| c.open_site_info_popover(pos, cx));
+                    }),
+                )
+                .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
+                .child(ctrl_svg(site_icon, 13.0, site_color));
+            let shield_el = shield.map(|(paused, blocked)| {
+                shield_btn("addr-shield", paused, blocked, cx)
+                    .h(spx(20.))
+                    .px(px(4.))
+                    .rounded(px(5.))
+            });
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(2.))
+                .ml(px((multiple_t - 1.0) * 10.0))
+                .opacity(multiple_t)
+                .child(lock_btn)
+                .when_some(shield_el, |d, el| d.child(el))
+        });
         div()
             .id("top-url-pill")
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(8.))
+            .gap(px(6.))
             .w(px(url_pill_w * collapse_t))
             .when(!window.is_maximized(), |d| d.mt(px(4.)))
             .opacity(collapse_t)
             .overflow_hidden()
             .h(spx(24.))
-            .px(px(10.))
+            .pl(px(if multiple_t > 0.5 { 6. } else { 10. }))
+            .pr(px(10.))
             .rounded(px(8.))
             .bg(pill_bg)
             .border_1()
@@ -717,15 +775,25 @@ pub fn render_top_bar(
             .tooltip(tip("Search or Edit URL (Ctrl+L)"))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(open_address_bar_on_click))
-            .child(ctrl_svg(
-                addr_icon,
-                13.0,
-                if is_placeholder {
-                    hex_rgba(theme.text_muted, 0.78)
-                } else {
-                    hex_rgba(theme.accent, 0.92)
-                },
-            ))
+            .when_some(in_pill_icons, |d, icons| d.child(icons))
+            .when(multiple_t < 0.98, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .opacity(1.0 - multiple_t)
+                        .child(ctrl_svg(
+                            addr_icon,
+                            13.0,
+                            if is_placeholder {
+                                hex_rgba(theme.text_muted, 0.78)
+                            } else {
+                                hex_rgba(theme.accent, 0.92)
+                            },
+                        )),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -850,34 +918,45 @@ pub fn render_top_bar(
                             cx,
                         ))
                     })
-                    .child({
-                        div()
-                            .id("top-site-info-col")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .h(spx(24.))
-                            .px_1p5()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg))
-                            .text_xs()
-                            .text_color(site_color)
-                            .tooltip(tip(site_tip))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    let pos = ev.position;
-                                    this.controller
-                                        .update(cx, |c, cx| c.open_site_info_popover(pos, cx));
+                    .when(multiple_t < 0.98, |d| {
+                        let out_alpha = 1.0 - multiple_t;
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .ml(px(multiple_t * 10.0))
+                                .opacity(out_alpha)
+                                .child({
+                                    div()
+                                        .id("top-site-info-col")
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .h(spx(24.))
+                                        .px_1p5()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(hover_bg))
+                                        .text_xs()
+                                        .text_color(site_color)
+                                        .tooltip(tip(site_tip))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                let pos = ev.position;
+                                                this.controller
+                                                    .update(cx, |c, cx| c.open_site_info_popover(pos, cx));
+                                            }),
+                                        )
+                                        .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
+                                        .child(ctrl_svg(site_icon, 14.0, site_color))
+                                })
+                                .when_some(shield, |d, (paused, blocked)| {
+                                    d.child(shield_btn("top-shield-col", paused, blocked, cx))
                                 }),
-                            )
-                            .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
-                            .child(ctrl_svg(site_icon, 14.0, site_color))
-                    })
-                    .when_some(shield, |d, (paused, blocked)| {
-                        d.child(shield_btn("top-shield-col", paused, blocked, cx))
+                        )
                     })
                     .when_some(active_zoom_pct, |d, pct| {
                         d.child(zoom_badge("top-zoom-col", pct, cx))
@@ -958,37 +1037,48 @@ pub fn render_top_bar(
                                 })),
                         )
                     })
-                    .child({
-                        div()
-                            .id("top-site-info")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .h(spx(24.))
-                            .px_1p5()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg))
-                            .text_xs()
-                            .when(!window.is_maximized(), |d| d.mt(px(4.)))
-                            .text_color(site_color)
-                            .tooltip(tip(site_tip))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    let pos = ev.position;
-                                    this.controller
-                                        .update(cx, |c, cx| c.open_site_info_popover(pos, cx));
-                                }),
-                            )
-                            .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
-                            .child(ctrl_svg(site_icon, 14.0, site_color))
-                    })
-                    .when_some(shield, |d, (paused, blocked)| {
+                    .when(multiple_t < 0.98, |d| {
+                        let out_alpha = 1.0 - multiple_t;
                         d.child(
-                            shield_btn("top-shield", paused, blocked, cx)
-                                .when(!window.is_maximized(), |d| d.mt(px(4.))),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .ml(px(multiple_t * 10.0))
+                                .opacity(out_alpha)
+                                .child({
+                                    div()
+                                        .id("top-site-info")
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .h(spx(24.))
+                                        .px_1p5()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(hover_bg))
+                                        .text_xs()
+                                        .when(!window.is_maximized(), |d| d.mt(px(4.)))
+                                        .text_color(site_color)
+                                        .tooltip(tip(site_tip))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                let pos = ev.position;
+                                                this.controller
+                                                    .update(cx, |c, cx| c.open_site_info_popover(pos, cx));
+                                            }),
+                                        )
+                                        .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
+                                        .child(ctrl_svg(site_icon, 14.0, site_color))
+                                })
+                                .when_some(shield, |d, (paused, blocked)| {
+                                    d.child(
+                                        shield_btn("top-shield", paused, blocked, cx)
+                                            .when(!window.is_maximized(), |d| d.mt(px(4.))),
+                                    )
+                                }),
                         )
                     })
                     .when(!top_bar_collapsed_mode, |d| {

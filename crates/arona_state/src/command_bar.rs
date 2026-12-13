@@ -522,6 +522,30 @@ impl Render for CommandBarWindow {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.close(true, window, cx)),
             )
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                let m = &ev.keystroke.modifiers;
+                if (m.control || m.platform)
+                    && m.shift
+                    && !m.alt
+                    && ev.keystroke.key.eq_ignore_ascii_case("v")
+                {
+                    if let Some(raw) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        let pasted = raw.trim().to_owned();
+                        if !pasted.is_empty() {
+                            cx.stop_propagation();
+                            let edit_current = this.mode == CommandBarMode::EditCurrentUrl;
+                            this.controller.update(cx, |c, cx| {
+                                if edit_current {
+                                    c.navigate_active_tab(pasted, cx);
+                                } else {
+                                    c.open_url_in_new_tab(pasted, true, cx);
+                                }
+                            });
+                            this.close(false, window, cx);
+                        }
+                    }
+                }
+            }))
             .child(
                 page_layer
                     .overflow_hidden()
