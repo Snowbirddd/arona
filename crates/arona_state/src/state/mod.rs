@@ -199,7 +199,7 @@ impl SettingsSection {
         match self {
             Self::General => "search engine suggestions spell check spelling languages writing \
                 videos picture-in-picture pip playback media controls pictures images hover zoom \
-                enlarge performance sleep tabs efficiency memory default browser updates version",
+                enlarge performance sleep tabs timeout efficiency memory default browser updates version",
             Self::Appearance => "theme colors colours accent dark light font text size sidebar \
                 top bar page frame app icon space name motion animation",
             Self::Profiles => "profiles spaces add remove delete rename",

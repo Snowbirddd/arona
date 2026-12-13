@@ -186,6 +186,13 @@ impl BrowserController {
         cx.notify();
     }
 
+    pub fn set_tab_sleep_timeout_mins(&mut self, minutes: u32, cx: &mut Context<Self>) {
+        self.data.tab_sleep_timeout_mins = minutes;
+        self.sleep_idle_tabs();
+        self.mark_dirty(cx);
+        cx.notify();
+    }
+
     /// Suspends an idle renderer view while preserving the tab's full back/forward stack.
     pub fn suspend_tab_view(&mut self, tab_id: TabId) {
         if self.is_pip_tab(tab_id) {

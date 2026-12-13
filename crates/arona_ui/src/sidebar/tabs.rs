@@ -507,8 +507,82 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
         .into_any_element()
 }
 
+/// Whether `tid` is currently open (visible on screen, backed by a live WebView, or audible).
+fn is_pinned_tab_open(ctrl: &BrowserController, visible_ids: &[TabId], tid: TabId) -> bool {
+    let Some(tab) = ctrl.data.tabs.get(&tid) else {
+        return false;
+    };
+    visible_ids.contains(&tid) || ctrl.engine.has_view(tid) || tab.is_playing_audio
+}
+
+/// Collects open pinned tab IDs inside `nodes` (including nested subfolders) in sidebar order.
+fn collect_open_tabs(
+    nodes: &[SidebarNode],
+    is_open: &impl Fn(TabId) -> bool,
+    out: &mut Vec<TabId>,
+) {
+    for node in nodes {
+        match node {
+            SidebarNode::Tab { tab_id } => {
+                if is_open(*tab_id) {
+                    out.push(*tab_id);
+                }
+            }
+            SidebarNode::Folder { children, .. } => collect_open_tabs(children, is_open, out),
+        }
+    }
+}
+
+/// Additional height contributed by open tabs kept visible under collapsed descendant folders.
+fn collapsed_open_extra_height(
+    nodes: &[SidebarNode],
+    is_open: &impl Fn(TabId) -> bool,
+    row_h: f32,
+) -> f32 {
+    nodes
+        .iter()
+        .map(|node| match node {
+            SidebarNode::Tab { .. } => 0.0,
+            SidebarNode::Folder {
+                collapsed: true,
+                children,
+                ..
+            } => {
+                let mut open = Vec::new();
+                collect_open_tabs(children, is_open, &mut open);
+                (open.len() as f32) * (row_h + ROW_GAP)
+            }
+            SidebarNode::Folder { children, .. } => {
+                collapsed_open_extra_height(children, is_open, row_h)
+            }
+        })
+        .sum()
+}
+
+/// Pinned tab IDs currently visible in sidebar order (all in expanded folders, open-only in collapsed).
+fn collect_visible_pinned_ids(
+    nodes: &[SidebarNode],
+    is_open: &impl Fn(TabId) -> bool,
+    out: &mut Vec<TabId>,
+) {
+    for node in nodes {
+        match node {
+            SidebarNode::Tab { tab_id } => out.push(*tab_id),
+            SidebarNode::Folder {
+                collapsed: true,
+                children,
+                ..
+            } => collect_open_tabs(children, is_open, out),
+            SidebarNode::Folder { children, .. } => {
+                collect_visible_pinned_ids(children, is_open, out);
+            }
+        }
+    }
+}
+
 /// Recursively renders pinned `SidebarNode` trees: folder rows with a rotating chevron and an
 /// accordion spring for their children (indented behind a 1px guide line), plus tab rows.
+/// Collapsed folders keep any currently open descendant tabs visible while hiding closed ones.
 fn pinned_nodes(
     nodes: &[SidebarNode],
     s: &Sb,
@@ -540,13 +614,28 @@ fn pinned_nodes(
             if !collapsed {
                 win.settled_folders.borrow_mut().remove(&folder_id);
             }
+            let is_open = |tid| is_pinned_tab_open(s.ctrl, &s.visible_ids, tid);
+            let mut open_ids = Vec::new();
+            collect_open_tabs(children, &is_open, &mut open_ids);
+            let collapsed_h = (open_ids.len() as f32) * (s.row_h + ROW_GAP);
             let (open_h, child_elements) = if is_settled_collapsed {
-                (0.0, Vec::new())
+                let els = open_ids
+                    .into_iter()
+                    .filter_map(|tid| tab_row(s, win, tid, true, cx))
+                    .collect();
+                (collapsed_h, els)
             } else {
-                (
-                    calculate_nodes_height(children, &data.tabs, s.row_h),
-                    pinned_nodes(children, s, win, cx),
-                )
+                let full_h = calculate_nodes_height(children, &data.tabs, s.row_h)
+                    + collapsed_open_extra_height(children, &is_open, s.row_h);
+                let els = if collapsed && !open_ids.is_empty() {
+                    open_ids
+                        .into_iter()
+                        .filter_map(|tid| tab_row(s, win, tid, true, cx))
+                        .collect()
+                } else {
+                    pinned_nodes(children, s, win, cx)
+                };
+                (full_h, els)
             };
 
             let pin_btn = square_btn(
@@ -776,19 +865,36 @@ fn pinned_nodes(
                     SpringAnimation::new(crate::theme_util::spring(arona_motion::SpringToken::Reveal)).to(!collapsed),
                     move |el, phase| {
                         let t = phase.0.clamp(0.0, 1.0);
-                        if (collapsed && t <= 0.005) || open_h <= 0.0 {
+                        if (collapsed && t <= 0.005) || (open_h <= 0.0 && collapsed_h <= 0.0) {
                             if collapsed {
                                 settled_folders.borrow_mut().insert(folder_id);
                             }
-                            el.h(px(0.)).opacity(0.0).overflow_hidden().invisible()
+                            if collapsed && collapsed_h > 0.0 {
+                                el.pt(px(ROW_GAP))
+                                    .h(px(collapsed_h))
+                                    .opacity(1.0)
+                                    .overflow_hidden()
+                                    .children(child_elements)
+                            } else {
+                                el.h(px(0.)).opacity(0.0).overflow_hidden().invisible()
+                            }
                         } else {
                             settled_folders.borrow_mut().remove(&folder_id);
-                            el.pt(px(ROW_GAP))
-                                .h(px(open_h * t))
-                                .opacity(t)
-                                .overflow_hidden()
-                                .when(t < 0.02, |d| d.invisible())
-                                .children(child_elements)
+                            if collapsed_h > 0.0 {
+                                let h = collapsed_h + (open_h - collapsed_h).max(0.0) * t;
+                                el.pt(px(ROW_GAP))
+                                    .h(px(h))
+                                    .opacity(1.0)
+                                    .overflow_hidden()
+                                    .children(child_elements)
+                            } else {
+                                el.pt(px(ROW_GAP))
+                                    .h(px(open_h * t))
+                                    .opacity(t)
+                                    .overflow_hidden()
+                                    .when(t < 0.02, |d| d.invisible())
+                                    .children(child_elements)
+                            }
                         }
                     },
                 );
@@ -985,7 +1091,9 @@ fn tab_row(
                 let mut list = Vec::new();
                 if let Some(s) = ctrl.data.active_space() {
                     if is_pinned {
-                        collect_pinned_ids(&s.pinned, true, &mut list);
+                        let visible_ids = ctrl.data.visible_tab_ids();
+                        let is_open = |id| is_pinned_tab_open(ctrl, &visible_ids, id);
+                        collect_visible_pinned_ids(&s.pinned, &is_open, &mut list);
                     } else {
                         list = s.today.clone();
                     }
@@ -1104,4 +1212,70 @@ fn tab_row(
             )
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn collapsed_folder_collects_only_open_tabs_including_nested_subfolders() {
+        let t_closed_1 = TabId::new();
+        let t_open_1 = TabId::new();
+        let t_nested_closed = TabId::new();
+        let t_nested_open = TabId::new();
+        let t_closed_2 = TabId::new();
+
+        let tree = vec![SidebarNode::Folder {
+            id: FolderId::new(),
+            name: "Work".into(),
+            icon: String::new(),
+            collapsed: true,
+            children: vec![
+                SidebarNode::Tab { tab_id: t_closed_1 },
+                SidebarNode::Tab { tab_id: t_open_1 },
+                SidebarNode::Folder {
+                    id: FolderId::new(),
+                    name: "Sub".into(),
+                    icon: String::new(),
+                    collapsed: false,
+                    children: vec![
+                        SidebarNode::Tab {
+                            tab_id: t_nested_closed,
+                        },
+                        SidebarNode::Tab {
+                            tab_id: t_nested_open,
+                        },
+                    ],
+                },
+                SidebarNode::Tab { tab_id: t_closed_2 },
+            ],
+        }];
+
+        let open: HashSet<TabId> = [t_open_1, t_nested_open].into_iter().collect();
+        let is_open = |id| open.contains(&id);
+
+        let mut collected = Vec::new();
+        collect_open_tabs(&tree, &is_open, &mut collected);
+        assert_eq!(collected, vec![t_open_1, t_nested_open]);
+
+        // Visible pinned order includes only the open tabs under the collapsed folder.
+        let mut visible = Vec::new();
+        collect_visible_pinned_ids(&tree, &is_open, &mut visible);
+        assert_eq!(visible, vec![t_open_1, t_nested_open]);
+
+        // Extra height for an expanded parent containing a collapsed subfolder with 2 open tabs.
+        assert_eq!(
+            collapsed_open_extra_height(&tree, &is_open, 32.0),
+            2.0 * (32.0 + ROW_GAP)
+        );
+
+        // When no tabs are open, nothing is collected and extra height is 0.
+        let none_open = |_: TabId| false;
+        let mut empty = Vec::new();
+        collect_open_tabs(&tree, &none_open, &mut empty);
+        assert!(empty.is_empty());
+        assert_eq!(collapsed_open_extra_height(&tree, &none_open, 32.0), 0.0);
+    }
 }

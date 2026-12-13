@@ -216,8 +216,33 @@ fn render_browser_pref_cards(
     let auto_pip_on = win.controller.read(cx).data.auto_pip;
     let hover_zoom_on = win.controller.read(cx).data.hover_zoom_enabled;
     let efficiency_on = win.controller.read(cx).data.efficiency_mode;
+    let tab_sleep_timeout_mins = win.controller.read(cx).data.tab_sleep_timeout_mins;
     let game_mode_on = win.controller.read(cx).data.game_mode;
     let restore_on = win.controller.read(cx).data.restore_tabs;
+
+    let tab_timeout_btns: Vec<_> = [
+        (1, "1m"),
+        (5, "5m"),
+        (15, "15m"),
+        (30, "30m"),
+        (60, "1h"),
+        (0, "Never"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (mins, label))| {
+        pill_btn(
+            SharedString::from(format!("set-tab-timeout-{i}")),
+            label,
+            tab_sleep_timeout_mins == mins,
+            theme,
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.controller
+                .update(cx, |c, cx| c.set_tab_sleep_timeout_mins(mins, cx));
+        }))
+    })
+    .collect();
 
     let lang_btns: Vec<_> = SPELLCHECK_LANGUAGES
         .iter()
@@ -315,12 +340,22 @@ fn render_browser_pref_cards(
             .child(card_title("Performance", theme))
             .child(setting_row(
                 "Efficiency mode",
-                "Uses less memory and power: background tabs sleep after 1 minute instead of 5, and at most 3 tabs stay loaded instead of 8. A sleeping tab reloads when you open it.",
+                "Uses less memory and power: background tabs sleep after 1 minute and at most 3 tabs stay loaded instead of 8. A sleeping tab reloads when you open it.",
                 pill_btn("set-efficiency", if efficiency_on { "On" } else { "Off" }, efficiency_on, theme)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.controller
                             .update(cx, |c, cx| c.set_efficiency_mode(!efficiency_on, cx));
                     })),
+                theme,
+            ))
+            .child(choice_group(
+                "Tab timeout",
+                if efficiency_on {
+                    "Currently overridden to 1 minute while Efficiency mode is on. Choose the timeout used when Efficiency mode is off."
+                } else {
+                    "Put idle background tabs to sleep after this long (up to 8 tabs stay loaded). A sleeping tab reloads when you open it."
+                },
+                tab_timeout_btns,
                 theme,
             ))
             .child(setting_row(

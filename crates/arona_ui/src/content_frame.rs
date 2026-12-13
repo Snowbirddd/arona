@@ -411,6 +411,19 @@ fn webview_rect(r: Rect, scale: f32) -> arona_engine::WebRect {
     }
 }
 
+fn open_address_bar_on_click(
+    this: &mut BrowserWindow,
+    _: &ClickEvent,
+    _: &mut Window,
+    cx: &mut Context<BrowserWindow>,
+) {
+    cx.stop_propagation();
+    this.controller.update(cx, |c, cx| {
+        let cur = c.data.active_tab().map(|t| t.url.clone()).unwrap_or_default();
+        c.open_command_bar(cur, CommandBarMode::EditCurrentUrl, cx);
+    });
+}
+
 /// Renders the frameless top window chrome bar with smooth spring height collapse.
 pub fn render_top_bar(
     win: &BrowserWindow,
@@ -708,15 +721,10 @@ pub fn render_top_bar(
                             .child(b),
                     )
                 })
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.controller.update(cx, |c, cx| {
-                        let cur = c.data.active_tab().map(|t| t.url.clone()).unwrap_or_default();
-                        c.open_command_bar(cur, CommandBarMode::EditCurrentUrl, cx);
-                    });
-                }))
+                .on_click(cx.listener(open_address_bar_on_click))
     });
     // Top Frameless Drag & Window Controls Strip (34px, full width across content + drawer).
-    // Only empty drag spacers and non-interactive title text carry WindowControlArea::Drag so button clicks always fire.
+    // Only the empty drag spacer carries WindowControlArea::Drag so button and title clicks always fire.
     let bar = div()
         .id("top-bar-chrome")
         .relative()
@@ -958,13 +966,30 @@ pub fn render_top_bar(
                     })
                     .child(
                         div()
+                            .id("top-page-title")
+                            .flex()
+                            .items_center()
+                            .h(spx(24.))
+                            .px_1p5()
+                            .rounded_md()
+                            .max_w(px(360.))
+                            .overflow_hidden()
                             .when(!window.is_maximized(), |d| d.mt(px(4.)))
                             .text_xs()
                             .text_color(hex_rgba(theme.text_muted, 0.9))
-                            .max_w(px(360.))
-                            .truncate()
-                            .window_control_area(WindowControlArea::Drag)
-                            .child(SharedString::from(title)),
+                            .cursor_pointer()
+                            .hover(move |s| {
+                                s.bg(hover_bg)
+                                    .text_color(hex_rgba(theme.text_primary, 0.96))
+                            })
+                            .tooltip(tip("Search or Edit URL (Ctrl+L)"))
+                            .on_click(cx.listener(open_address_bar_on_click))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(SharedString::from(title)),
+                            ),
                     )
                     .when_some(active_zoom_pct, |d, pct| {
                         d.child(

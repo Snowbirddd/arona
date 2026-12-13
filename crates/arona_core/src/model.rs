@@ -1280,6 +1280,10 @@ const fn default_game_mode() -> bool {
     true
 }
 
+const fn default_tab_sleep_timeout_mins() -> u32 {
+    5
+}
+
 pub(crate) const fn default_sidebar_width() -> f32 {
     256.0
 }
@@ -1396,6 +1400,9 @@ pub struct BrowserData {
     /// Efficiency mode: background tabs sleep sooner and fewer stay loaded.
     #[serde(default)]
     pub efficiency_mode: bool,
+    /// Minutes an inactive background tab waits before sleeping (`0` = Never).
+    #[serde(default = "default_tab_sleep_timeout_mins")]
+    pub tab_sleep_timeout_mins: u32,
     /// Keep open (unpinned) tabs across restarts instead of dropping them on save/load.
     #[serde(default)]
     pub restore_tabs: bool,
@@ -1595,6 +1602,7 @@ impl BrowserData {
             site_permissions: HashMap::new(),
             search_suggestions: false,
             efficiency_mode: false,
+            tab_sleep_timeout_mins: default_tab_sleep_timeout_mins(),
             restore_tabs: false,
             game_mode: true,
             game_running: false,
@@ -2546,11 +2554,12 @@ impl BrowserData {
     }
 
     /// `(minutes a background tab may idle before it sleeps, most tabs kept loaded)`.
+    /// `0` minutes disables timer-based idle sleeping.
     pub fn tab_sleep_limits(&self) -> (i64, usize) {
         if self.efficiency_mode || self.game_running {
             (1, 3)
         } else {
-            (5, 8)
+            (i64::from(self.tab_sleep_timeout_mins), 8)
         }
     }
 
@@ -5030,5 +5039,51 @@ mod tests {
         assert!(old.site_zoom.is_empty() && old.hibernation_excluded_hosts.is_empty());
         let back: BrowserData = serde_json::from_value(serde_json::to_value(&d).unwrap()).unwrap();
         assert_eq!(back.site_zoom("https://big.example/"), 3.0);
+    }
+
+    #[test]
+    fn tab_sleep_timeout_controls_idle_limits_and_serde_defaults() {
+        let mut data = BrowserData::default_workspace();
+        assert_eq!(data.tab_sleep_timeout_mins, 5);
+        assert_eq!(data.tab_sleep_limits(), (5, 8));
+
+        let idle_tab = data.open_tab_in_active_space("https://a.example".into(), "A".into(), false);
+        let active_tab = data.open_tab_in_active_space("https://b.example".into(), "B".into(), true);
+        let now = Utc::now();
+        data.tabs.get_mut(&idle_tab).unwrap().last_active_at = now - Duration::minutes(10);
+        data.activate_tab(active_tab);
+
+        // 10m idle sleeps under 5m timeout, stays awake under 15m or Never (0).
+        assert!(data.idle_sleep_candidates(now, data.tab_sleep_limits().0).contains(&idle_tab));
+        data.tab_sleep_timeout_mins = 15;
+        assert_eq!(data.tab_sleep_limits(), (15, 8));
+        assert!(!data.idle_sleep_candidates(now, data.tab_sleep_limits().0).contains(&idle_tab));
+
+        data.tab_sleep_timeout_mins = 0;
+        assert_eq!(data.tab_sleep_limits(), (0, 8));
+        assert!(
+            data.idle_sleep_candidates(now + Duration::hours(24), data.tab_sleep_limits().0)
+                .is_empty()
+        );
+
+        // Efficiency mode and Game mode still tighten limits while keeping the saved timeout.
+        data.efficiency_mode = true;
+        assert_eq!(data.tab_sleep_limits(), (1, 3));
+        data.efficiency_mode = false;
+        assert_eq!(data.tab_sleep_limits(), (0, 8));
+        data.game_running = true;
+        assert_eq!(data.tab_sleep_limits(), (1, 3));
+        data.game_running = false;
+
+        // Backward-compatible serde: missing field defaults to 5, explicit value round-trips.
+        let mut json = serde_json::to_value(&data).unwrap();
+        json.as_object_mut().unwrap().remove("tab_sleep_timeout_mins");
+        let legacy: BrowserData = serde_json::from_value(json).unwrap();
+        assert_eq!(legacy.tab_sleep_timeout_mins, 5);
+
+        data.tab_sleep_timeout_mins = 30;
+        let roundtrip: BrowserData =
+            serde_json::from_value(serde_json::to_value(&data).unwrap()).unwrap();
+        assert_eq!(roundtrip.tab_sleep_timeout_mins, 30);
     }
 }
