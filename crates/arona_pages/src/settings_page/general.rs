@@ -20,7 +20,7 @@ const fn top_bar_icon(item: TopBarItem) -> Icon {
 }
 
 pub(super) fn render_general_section(
-    win: &PagesView,
+    win: &mut PagesView,
     theme: &SpaceTheme,
     cx: &mut Context<PagesView>,
 ) -> AnyElement {
@@ -168,7 +168,7 @@ const SPELLCHECK_LANGUAGES: &[(&str, &str)] = &[
 
 /// Search, Writing, Videos, and Default browser cards for the General section.
 fn render_browser_pref_cards(
-    win: &PagesView,
+    win: &mut PagesView,
     theme: &SpaceTheme,
     cx: &mut Context<PagesView>,
 ) -> Vec<AnyElement> {
@@ -207,7 +207,12 @@ fn render_browser_pref_cards(
             d.active_profile().search_engine.label().to_owned(),
         )
     };
-    let is_default = arona_core::default_browser::is_default_browser();
+    let is_default = win
+        .settings_inputs
+        .as_mut()
+        .map_or_else(arona_core::default_browser::is_default_browser, |inputs| {
+            inputs.is_default_browser_cached()
+        });
     let auto_pip_on = win.controller.read(cx).data.auto_pip;
     let hover_zoom_on = win.controller.read(cx).data.hover_zoom_enabled;
     let efficiency_on = win.controller.read(cx).data.efficiency_mode;
@@ -354,6 +359,9 @@ fn render_browser_pref_cards(
                     "Make it the default so links from other apps open here. Windows will ask you to confirm.",
                     pill_btn("set-default-browser", "Make default", true, theme).on_click(
                         cx.listener(|this, _: &ClickEvent, _, cx| {
+                            if let Some(inputs) = this.settings_inputs.as_mut() {
+                                inputs.cached_default_browser = None;
+                            }
                             this.controller.update(cx, |c, cx| c.make_default_browser(cx));
                         }),
                     ),

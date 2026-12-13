@@ -12,29 +12,26 @@ pub(super) fn render_history_privacy_section(
         .expect("settings_inputs initialized");
     let history_search_tf = inputs.history_search.clone();
 
-    let query = history_search_tf
-        .read(cx)
-        .text()
-        .trim()
-        .to_ascii_lowercase();
-
-    let (history, confirm_clear) = {
+    let (total_hist, confirm_clear, filtered_hist) = {
+        let query = history_search_tf.read(cx).text().trim();
+        let query_is_empty = query.is_empty();
         let ctrl = win.controller.read(cx);
-        (ctrl.data.history.clone(), ctrl.confirm_clear_history)
+        let filtered: Vec<_> = ctrl
+            .data
+            .history
+            .iter()
+            .rev()
+            .filter(|h| {
+                query_is_empty
+                    || crate::history_page::contains_ascii_ci(&h.title, query)
+                    || crate::history_page::contains_ascii_ci(&h.url, query)
+            })
+            .take(200)
+            .cloned()
+            .collect();
+        (ctrl.data.history.len(), ctrl.confirm_clear_history, filtered)
     };
-    let total_hist = history.len();
     let hover_bg = subtle_white(0.08);
-
-    let filtered_hist: Vec<_> = history
-        .into_iter()
-        .rev()
-        .filter(|h| {
-            query.is_empty()
-                || h.title.to_ascii_lowercase().contains(&query)
-                || h.url.to_ascii_lowercase().contains(&query)
-        })
-        .take(200)
-        .collect();
 
     let hist_rows: Vec<_> = if filtered_hist.is_empty() {
         vec![

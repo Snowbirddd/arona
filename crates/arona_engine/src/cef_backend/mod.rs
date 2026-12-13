@@ -161,7 +161,7 @@ struct CefSharedState {
     pending: Mutex<HashMap<TabId, PendingView>>,
     views: Mutex<HashMap<TabId, LiveView>>,
     request_contexts: Mutex<HashMap<String, SendSync<RequestContext>>>,
-    extensions: Arc<RwLock<HashMap<String, Vec<StoredExtension>>>>,
+    extensions: Arc<RwLock<HashMap<String, Arc<Vec<StoredExtension>>>>>,
     active_downloads: Mutex<HashMap<u32, (SendSync<DownloadItemCallback>, Instant)>>,
     next_ctx_menu_id: AtomicU64,
     pending_context_menus: Mutex<HashMap<u64, PendingPageContextMenu>>,
@@ -284,17 +284,17 @@ impl CefSharedState {
         Some(ctx)
     }
 
-    fn extensions_for_profile(&self, profile_name: &str) -> Vec<StoredExtension> {
+    fn extensions_for_profile(&self, profile_name: &str) -> Arc<Vec<StoredExtension>> {
         {
             let guard = self.extensions.read();
             if let Some(list) = guard.get(profile_name) {
-                return list.clone();
+                return Arc::clone(list);
             }
         }
-        let loaded = load_profile_extensions(&self.user_data_dir, profile_name);
+        let loaded = Arc::new(load_profile_extensions(&self.user_data_dir, profile_name));
         self.extensions
             .write()
-            .insert(profile_name.to_owned(), loaded.clone());
+            .insert(profile_name.to_owned(), Arc::clone(&loaded));
         loaded
     }
 }
@@ -678,6 +678,7 @@ impl WebEngine for CefEngine {
             profile_name.clone(),
             init_script,
             current_host,
+            Arc::new(Mutex::new(None)),
             Arc::clone(&self.shared),
         );
 
@@ -749,21 +750,27 @@ impl WebEngine for CefEngine {
     }
 
     fn set_bounds(&self, tab_id: TabId, rect: WebRect, visible: bool) {
-        let mut views = self.shared.views.lock();
-        if let Some(live) = views.get_mut(&tab_id) {
-            if live.last_bounds == Some((rect, visible)) {
-                return;
+        let target = {
+            let mut views = self.shared.views.lock();
+            if let Some(live) = views.get_mut(&tab_id) {
+                if live.last_bounds == Some((rect, visible)) {
+                    return;
+                }
+                let prev_visible = live
+                    .last_bounds
+                    .map(|(r, vis)| vis && r.width > 0 && r.height > 0);
+                live.last_bounds = Some((rect, visible));
+                Some((live.browser.0.clone(), prev_visible))
+            } else {
+                None
             }
-            let prev_visible = live
-                .last_bounds
-                .map(|(r, vis)| vis && r.width > 0 && r.height > 0);
-            live.last_bounds = Some((rect, visible));
-            if let Some(host) = live.browser.0.host() {
+        };
+        if let Some((browser, prev_visible)) = target {
+            if let Some(host) = browser.host() {
                 apply_browser_bounds(&host, rect, visible, prev_visible);
             }
             return;
         }
-        drop(views);
         if let Some(pending) = self.shared.pending.lock().get_mut(&tab_id) {
             pending.latest_bounds = Some((rect, visible));
         }
@@ -801,17 +808,22 @@ impl WebEngine for CefEngine {
     }
 
     fn set_window_hidden(&self, hidden: bool) {
-        let views = self.shared.views.lock();
-        for live in views.values() {
-            if let Some(host) = live.browser.0.host() {
-                if hidden {
-                    host.was_hidden(1);
-                } else {
-                    let should_show = live
-                        .last_bounds
-                        .is_some_and(|(r, vis)| vis && r.width > 0 && r.height > 0);
-                    host.was_hidden(i32::from(!should_show));
-                }
+        let targets: Vec<(Browser, bool)> = {
+            let views = self.shared.views.lock();
+            views
+                .values()
+                .map(|live| {
+                    let should_show = !hidden
+                        && live
+                            .last_bounds
+                            .is_some_and(|(r, vis)| vis && r.width > 0 && r.height > 0);
+                    (live.browser.0.clone(), should_show)
+                })
+                .collect()
+        };
+        for (browser, should_show) in targets {
+            if let Some(host) = browser.host() {
+                host.was_hidden(i32::from(!should_show));
             }
         }
     }
@@ -856,16 +868,22 @@ impl WebEngine for CefEngine {
         if parent_raw == 0 {
             return;
         }
-        let views = self.shared.views.lock();
-        for live in views.values() {
-            if live.parent_hwnd.load(Ordering::Acquire) != parent_raw {
-                continue;
-            }
-            if let Some(host) = live.browser.0.host() {
-                let should_show = !hidden
-                    && live
-                        .last_bounds
-                        .is_some_and(|(r, vis)| vis && r.width > 0 && r.height > 0);
+        let targets: Vec<(Browser, bool)> = {
+            let views = self.shared.views.lock();
+            views
+                .values()
+                .filter(|live| live.parent_hwnd.load(Ordering::Acquire) == parent_raw)
+                .map(|live| {
+                    let should_show = !hidden
+                        && live
+                            .last_bounds
+                            .is_some_and(|(r, vis)| vis && r.width > 0 && r.height > 0);
+                    (live.browser.0.clone(), should_show)
+                })
+                .collect()
+        };
+        for (browser, should_show) in targets {
+            if let Some(host) = browser.host() {
                 host.was_hidden(i32::from(!should_show));
                 let raw_hwnd = host.window_handle().0;
                 if !raw_hwnd.is_null() {
@@ -1221,12 +1239,12 @@ impl WebEngine for CefEngine {
     fn list_extensions(&self, profile_name: &str) {
         let exts = self.shared.extensions_for_profile(profile_name);
         let snapshots = exts
-            .into_iter()
+            .iter()
             .map(|e| RuntimeBrowserExtension {
-                id: e.id,
-                name: e.name,
+                id: e.id.clone(),
+                name: e.name.clone(),
                 is_enabled: e.enabled,
-                folder_path: (!e.folder_path.is_empty()).then_some(e.folder_path),
+                folder_path: (!e.folder_path.is_empty()).then(|| e.folder_path.clone()),
             })
             .collect();
         let _ = self.shared.tx.send(WebEvent::ExtensionsSynced {
@@ -1237,10 +1255,10 @@ impl WebEngine for CefEngine {
 
     fn add_extension(&self, profile_name: &str, folder_path: &str) {
         let folder_key = normalize_ext_dir_key(Path::new(folder_path));
-        let mut exts = self.shared.extensions_for_profile(profile_name);
+        let mut exts = (*self.shared.extensions_for_profile(profile_name)).clone();
         if exts
             .iter()
-            .any(|e| e.enabled && normalize_ext_dir_key(Path::new(&e.folder_path)) == folder_key)
+            .any(|e| e.enabled && e.dir_key == folder_key)
         {
             return;
         }
@@ -1258,7 +1276,7 @@ impl WebEngine for CefEngine {
                 self.shared
                     .extensions
                     .write()
-                    .insert(profile_name.to_owned(), exts);
+                    .insert(profile_name.to_owned(), Arc::new(exts));
                 let _ = self.shared.tx.send(WebEvent::ExtensionAdded {
                     profile_name: profile_name.to_owned(),
                     folder_path: folder_path.to_owned(),
@@ -1275,14 +1293,14 @@ impl WebEngine for CefEngine {
     }
 
     fn set_extension_enabled(&self, profile_name: &str, extension_id: &str, enabled: bool) {
-        let mut exts = self.shared.extensions_for_profile(profile_name);
+        let mut exts = (*self.shared.extensions_for_profile(profile_name)).clone();
         if let Some(entry) = exts.iter_mut().find(|e| e.id == extension_id) {
             entry.enabled = enabled;
             save_profile_extensions(&self.shared.user_data_dir, profile_name, &exts);
             self.shared
                 .extensions
                 .write()
-                .insert(profile_name.to_owned(), exts);
+                .insert(profile_name.to_owned(), Arc::new(exts));
             let _ = self.shared.tx.send(WebEvent::ExtensionToggled {
                 profile_name: profile_name.to_owned(),
                 extension_id: extension_id.to_owned(),
@@ -1297,7 +1315,7 @@ impl WebEngine for CefEngine {
     }
 
     fn remove_extension(&self, profile_name: &str, extension_id: &str) {
-        let mut exts = self.shared.extensions_for_profile(profile_name);
+        let mut exts = (*self.shared.extensions_for_profile(profile_name)).clone();
         let removed_paths: Vec<String> = exts
             .iter()
             .filter(|e| e.id == extension_id)
@@ -1323,7 +1341,7 @@ impl WebEngine for CefEngine {
             self.shared
                 .extensions
                 .write()
-                .insert(profile_name.to_owned(), exts);
+                .insert(profile_name.to_owned(), Arc::new(exts));
             let _ = self.shared.tx.send(WebEvent::ExtensionRemoved {
                 profile_name: profile_name.to_owned(),
                 extension_id: extension_id.to_owned(),
@@ -1347,10 +1365,10 @@ impl WebEngine for CefEngine {
         else {
             return false;
         };
-        let key = normalize_ext_dir_key(Path::new(&ext.folder_path));
+        let key = &ext.dir_key;
         CEF_STARTUP_EXT_KEYS
             .get()
-            .is_some_and(|loaded| loaded.contains(&key))
+            .is_some_and(|loaded| loaded.contains(key.as_str()))
             || (key.contains("/cef/profile_default/extensions/"))
     }
 }

@@ -50,41 +50,32 @@ pub(super) fn render_passwords_section(
     let new_pw_pass_gen = new_pw_pass_tf.clone();
     let autofill_cards = render_autofill_cards(win, theme, cx);
 
-    let query = password_search_tf
-        .read(cx)
-        .text()
-        .trim()
-        .to_ascii_lowercase();
-
-    let (entries, revealed_ids, confirm_clear) = {
+    let (total_count, confirm_clear, filtered) = {
+        let query = password_search_tf.read(cx).text().trim();
+        let query_is_empty = query.is_empty();
         let ctrl = win.controller.read(cx);
-        (
-            ctrl.password_vault.entries.clone(),
-            ctrl.revealed_password_ids.clone(),
-            ctrl.confirm_clear_passwords,
-        )
+        let entries = &ctrl.password_vault.entries;
+        let filtered: Vec<_> = entries
+            .iter()
+            .filter(|e| {
+                query_is_empty
+                    || crate::history_page::contains_ascii_ci(&e.title, query)
+                    || crate::history_page::contains_ascii_ci(&e.url, query)
+                    || crate::history_page::contains_ascii_ci(&e.host, query)
+                    || crate::history_page::contains_ascii_ci(&e.username, query)
+            })
+            .take(150)
+            .map(|e| (e.clone(), ctrl.revealed_password_ids.contains(&e.id)))
+            .collect();
+        (entries.len(), ctrl.confirm_clear_passwords, filtered)
     };
-    let total_count = entries.len();
-
-    let filtered: Vec<_> = entries
-        .into_iter()
-        .filter(|e| {
-            query.is_empty()
-                || e.title.to_ascii_lowercase().contains(&query)
-                || e.url.to_ascii_lowercase().contains(&query)
-                || e.host.to_ascii_lowercase().contains(&query)
-                || e.username.to_ascii_lowercase().contains(&query)
-        })
-        .take(150)
-        .collect();
 
     let hover_bg = subtle_white(0.08);
     let rows: Vec<AnyElement> = filtered
         .into_iter()
         .enumerate()
-        .map(|(i, entry)| {
+        .map(|(i, (entry, is_revealed))| {
             let eid = entry.id;
-            let is_revealed = revealed_ids.contains(&eid);
             let pw_display = if is_revealed {
                 entry.password.clone()
             } else {

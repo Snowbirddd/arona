@@ -19,6 +19,7 @@ impl BrowserController {
         if !self.engine.is_environment_ready() {
             return;
         }
+        self.apply_startup_adblock_if_ready(true);
         let Some(hwnd) = self.main_hwnd else {
             return;
         };
@@ -122,7 +123,7 @@ impl BrowserController {
 
     pub fn set_restore_tabs(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.data.restore_tabs = enabled;
-        self.save_now();
+        self.mark_dirty(cx);
         cx.notify();
     }
     pub fn set_game_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -130,7 +131,7 @@ impl BrowserController {
         if !enabled {
             self.apply_game_mode(false);
         }
-        self.save_now();
+        self.mark_dirty(cx);
         cx.notify();
     }
 
@@ -143,15 +144,17 @@ impl BrowserController {
                     .timer(std::time::Duration::from_secs(2))
                     .await;
                 let alive = this.update(cx, |this, cx| {
-                    let running = if this.data.game_mode {
-                        detector.poll()
-                    } else {
+                    if !this.data.game_mode {
                         detector.forget();
-                        false
-                    };
-                    let changed = running != this.data.game_running;
-                    this.apply_game_mode(running);
-                    if changed {
+                        if this.data.game_running {
+                            this.apply_game_mode(false);
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    let running = detector.poll();
+                    if running != this.data.game_running {
+                        this.apply_game_mode(running);
                         cx.notify();
                     }
                 });
@@ -165,11 +168,13 @@ impl BrowserController {
 
     fn apply_game_mode(&mut self, running: bool) {
         let was = std::mem::replace(&mut self.data.game_running, running);
+        if running == was {
+            return;
+        }
         if running {
-            // Every pass: Chromium starts new processes, and tabs go idle during the game.
             crate::game_mode::set_yield(true);
             self.sleep_idle_tabs();
-        } else if was {
+        } else {
             crate::game_mode::set_yield(false);
         }
     }
@@ -177,7 +182,7 @@ impl BrowserController {
     pub fn set_efficiency_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.data.efficiency_mode = enabled;
         self.sleep_idle_tabs();
-        self.save_now();
+        self.mark_dirty(cx);
         cx.notify();
     }
 
@@ -505,7 +510,7 @@ impl BrowserController {
         self.sync_adblock_to_engine(cx);
         self.apply_site_controls_to_open_tabs();
         self.close_tab_inner(tab_id, true, cx);
-        self.save_now();
+        self.mark_dirty(cx);
         if c.open_import {
             self.open_settings_page(Some(SettingsSection::Import), cx);
         }
@@ -641,7 +646,7 @@ impl BrowserController {
         cx: &mut Context<Self>,
     ) {
         self.data.promote_to_favorite_at(tab_id, before_tab);
-        self.save_now();
+        self.mark_dirty(cx);
         cx.notify();
     }
 
@@ -653,7 +658,7 @@ impl BrowserController {
         cx: &mut Context<Self>,
     ) {
         self.data.move_tab_to_pinned(tab_id, folder_id, before_tab);
-        self.save_now();
+        self.mark_dirty(cx);
         cx.notify();
     }
 
@@ -664,7 +669,7 @@ impl BrowserController {
         cx: &mut Context<Self>,
     ) {
         self.data.move_tab_to_today(tab_id, before_tab);
-        self.save_now();
+        self.mark_dirty(cx);
         cx.notify();
     }
 
@@ -793,7 +798,7 @@ impl BrowserController {
                             }
                 self.ensure_visible_views_created();
                 self.push_autofill_candidates_all_visible();
-                self.save_now();
+                self.mark_dirty(cx);
                 self.show_toast(format!("Removed Space \"{name}\""), cx);
             }
             DeleteSpaceOutcome::CannotDeleteLastSpace => {
@@ -818,7 +823,7 @@ impl BrowserController {
                 self.sync_adblock_to_engine(cx);
                 self.ensure_visible_views_created();
                 self.push_autofill_candidates_all_visible();
-                self.save_now();
+                self.mark_dirty(cx);
                 self.show_toast(format!("Removed Profile \"{name}\""), cx);
             }
             DeleteProfileOutcome::CannotDeleteLastProfile => {
@@ -987,7 +992,7 @@ impl BrowserController {
             .data
             .active_tab()
             .is_some_and(|t| arona_core::url_util::is_downloads_url(&t.url));
-        self.save_now();
+        self.mark_dirty(cx);
         self.ensure_visible_views_created();
         self.show_toast(format!("Moved tab to {target_space_name}"), cx);
     }
@@ -1032,28 +1037,28 @@ impl BrowserController {
         self.active_drawer = None;
         self.zap_mode_active = false;
         self.revealed_password_ids.clear();
-        self.save_now();
+        self.mark_dirty(cx);
         self.ensure_visible_views_created();
         cx.notify();
     }
 
     pub fn create_easel(&mut self, title: String, cx: &mut Context<Self>) -> EaselId {
         let id = self.data.create_easel(title);
-        self.save_now();
+        self.mark_dirty(cx);
         self.show_toast("Created Easel board", cx);
         id
     }
 
     pub fn delete_easel(&mut self, id: EaselId, cx: &mut Context<Self>) {
         if self.data.delete_easel(id) {
-            self.save_now();
+            self.mark_dirty(cx);
             self.show_toast("Deleted Easel board", cx);
         }
     }
 
     pub fn add_easel_card(&mut self, easel_id: EaselId, card: EaselCard, cx: &mut Context<Self>) {
         if self.data.add_easel_card(easel_id, card) {
-            self.save_now();
+            self.mark_dirty(cx);
             self.show_toast("Added card to Easel", cx);
         }
     }
@@ -1065,7 +1070,7 @@ impl BrowserController {
         cx: &mut Context<Self>,
     ) {
         if self.data.delete_easel_card(easel_id, card_id) {
-            self.save_now();
+            self.mark_dirty(cx);
             cx.notify();
         }
     }
@@ -1082,7 +1087,7 @@ impl BrowserController {
             return;
         }
         self.data.add_air_traffic_rule(trimmed.clone(), target_space_id);
-        self.save_now();
+        self.mark_dirty(cx);
         let space_name = self
             .data
             .spaces
@@ -1095,14 +1100,14 @@ impl BrowserController {
 
     pub fn remove_air_traffic_rule(&mut self, id: AirTrafficRuleId, cx: &mut Context<Self>) {
         if self.data.remove_air_traffic_rule(id) {
-            self.save_now();
+            self.mark_dirty(cx);
             self.show_toast("Removed Air Traffic rule", cx);
         }
     }
 
     pub fn toggle_air_traffic_rule(&mut self, id: AirTrafficRuleId, cx: &mut Context<Self>) {
         if self.data.toggle_air_traffic_rule(id) {
-            self.save_now();
+            self.mark_dirty(cx);
             cx.notify();
         }
     }
@@ -1327,7 +1332,7 @@ impl BrowserController {
     /// Toggles visibility of the frameless top titlebar (`Ctrl+Shift+B`) and persists immediately.
     pub fn toggle_top_bar(&mut self, cx: &mut Context<Self>) {
         self.data.hide_top_bar = !self.data.hide_top_bar;
-        self.save_now();
+        self.mark_dirty(cx);
         let msg = if self.data.hide_top_bar {
             "Top titlebar hidden (Ctrl+Shift+B to show)"
         } else {
@@ -1339,7 +1344,7 @@ impl BrowserController {
     /// Toggles item count badges inside pinned sidebar folders and persists immediately.
     pub fn toggle_folder_counts(&mut self, cx: &mut Context<Self>) {
         self.data.hide_folder_counts = !self.data.hide_folder_counts;
-        self.save_now();
+        self.mark_dirty(cx);
         let msg = if self.data.hide_folder_counts {
             "Pinned folder counts hidden"
         } else {
@@ -1350,20 +1355,20 @@ impl BrowserController {
 
     pub fn rename_theme(&mut self, name: &str, label: &str, cx: &mut Context<Self>) {
         self.data.set_theme_label(name, label);
-        self.save_now();
+        self.mark_dirty(cx);
         cx.notify();
     }
 
     pub fn set_favorite_icon_size(&mut self, size: Option<u8>, cx: &mut Context<Self>) {
         self.data.favorite_icon_size = size;
-        self.save_now();
+        self.mark_dirty(cx);
         cx.notify();
     }
 
     pub fn set_favorites_per_row(&mut self, count: Option<u8>, cx: &mut Context<Self>) {
         let normalized = count.map(|n| n.clamp(1, 6));
         self.data.favorites_per_row = normalized;
-        self.save_now();
+        self.mark_dirty(cx);
         let msg = match normalized {
             Some(n) => format!("Favorites per row: {n}"),
             None => "Favorites per row: Auto".to_owned(),
@@ -1383,7 +1388,7 @@ impl BrowserController {
             crate::popup_frame::apply_window_icon_preset(hwnd, valid_id);
         }
         crate::popup_frame::apply_window_icon_preset(self.main_hwnd, valid_id);
-        self.save_now();
+        self.mark_dirty(cx);
         self.show_toast(format!("Browser icon: {label}"), cx);
         cx.notify();
     }
@@ -1408,14 +1413,14 @@ impl BrowserController {
         cx: &mut Context<Self>,
     ) {
         self.data.set_top_bar_item_visible(item, visible);
-        self.save_now();
+        self.mark_dirty(cx);
         let verb = if visible { "Added" } else { "Removed" };
         self.show_toast(format!("{verb} \"{}\" on Top Bar", item.label()), cx);
     }
 
     pub fn reset_top_bar_items(&mut self, cx: &mut Context<Self>) {
         self.data.reset_top_bar_items();
-        self.save_now();
+        self.mark_dirty(cx);
         self.show_toast("Reset all Top Bar icons", cx);
     }
 
@@ -1719,13 +1724,13 @@ impl BrowserController {
 
     pub fn set_auto_pip(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.data.auto_pip = enabled;
-        self.save_now();
+        self.mark_dirty(cx);
         cx.notify();
     }
 
     pub fn set_search_suggestions(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.data.search_suggestions = enabled;
-        self.save_now();
+        self.mark_dirty(cx);
         cx.notify();
     }
 
@@ -1751,7 +1756,7 @@ impl BrowserController {
             self.data.spellcheck_enabled,
             self.data.spellcheck_languages.clone(),
         );
-        self.save_now();
+        self.mark_dirty(cx);
         cx.notify();
     }
 
@@ -2178,7 +2183,7 @@ impl BrowserController {
             None => return,
         }
         self.sidebar_rename = None;
-        self.save_now();
+        self.mark_dirty(cx);
         cx.notify();
     }
 
@@ -2240,7 +2245,7 @@ impl BrowserController {
         for &id in ids {
             self.data.pin_tab(id, Some(fid));
         }
-        self.save_now();
+        self.mark_dirty(cx);
         self.start_sidebar_rename(SidebarRename::Folder(sid, fid), cx);
     }
 

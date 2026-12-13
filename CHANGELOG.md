@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.5
+
+### Performance
+- **Startup & state persistence:** overlapped full ad-block engine compilation with GPUI/CEF startup (still applied before restored tabs load), coalesced debounced `state.json` saves into a single background writer thread, moved favicon disk writes off the UI thread, and fixed O(N²) password vault merge on launch.
+- **CEF & ad blocking:** cut per-navigation `url_cosmetic_resources` calls from 4× to 1× via a per-tab document-start bundle cache, cached `builtin_resources()` in `OnceLock`, trimmed filter-list preprocessing allocations, deduplicated session-history snapshots to `is_loading == 0`, precomputed extension directory keys, and dropped the `views` mutex before Win32/CEF HWND calls.
+- **UI, sidebar & backdrop:** backed off auto-hide cursor and Command Bar backdrop polling when idle, gated Game Mode polling/yield to state transitions, removed duplicate `sync_webview_bounds` and web-tab switch springs, resolved `active_theme` once per frame, skipped collapsed folder recursion and full download sorting in the sidebar footer, downsampled `DIBSection` directly with a separable 1D blur, and cached `TextField` line shaping.
+- **Pages, Command Bar & network:** switched History, Privacy, Passwords, and Downloads filtering to zero-alloc ASCII search with partial sorting, capped empty and `>` Command Bar palette queries, cached default-browser registry and Settings theme checks, and reused a shared `WinHttpOpen` session for autocomplete.
+- **In-page timers & release binary:** guarded YouTube and media probe timers on `!document.hidden`, enabled fat LTO, `codegen-units = 1`, and `panic = "abort"` for release builds, and aligned `parking_lot` to `0.12` (cutting `arona.exe` from ~29.6 MB to ~17.8 MB).
+
 ## 0.2.4
 
 ### Fixes

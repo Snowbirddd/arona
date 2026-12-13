@@ -258,11 +258,13 @@ pub fn query_palette(data: &BrowserData, index: &PaletteIndex, raw_query: &str, 
     let actions_only = trimmed.starts_with('>');
     let query = trimmed.strip_prefix('>').unwrap_or(trimmed).trim();
 
-    if actions_only || query.is_empty() {
-        // `>`: actions only. Empty: active-space favorites/pinned/today first, then by base rank.
-        index.query(query, usize::MAX, hits);
-        hits.retain(|&(_, i)| !actions_only || matches!(index.entries[i as usize].target, PaletteTarget::Action(_)));
-        hits.truncate(if actions_only { 14 } else { 12 });
+    if actions_only {
+        index.query_actions(query, 14, hits);
+        return None;
+    }
+    if query.is_empty() {
+        // Empty: active-space favorites/pinned/today first, then by base rank.
+        index.query("", 12, hits);
         return None;
     }
 
@@ -357,6 +359,7 @@ pub struct PaletteEntry {
 #[derive(Debug, Clone, Default)]
 pub struct PaletteIndex {
     pub entries: Vec<PaletteEntry>,
+    action_range: std::ops::Range<usize>,
 }
 
 const ACTIVE_BONUS: i32 = 150;
@@ -366,7 +369,10 @@ const HISTORY_CAP: usize = 10_000;
 impl PaletteIndex {
     /// `settings_sections`: labels of the Settings pages (UI-owned), surfaced as `PaletteTarget::Settings(i)`.
     pub fn build(data: &BrowserData, settings_sections: &[&str]) -> Self {
-        let mut ix = Self { entries: Vec::with_capacity(data.history.len().min(HISTORY_CAP) + data.tabs.len() + 128) };
+        let mut ix = Self {
+            entries: Vec::with_capacity(data.history.len().min(HISTORY_CAP) + data.tabs.len() + 128),
+            action_range: 0..0,
+        };
         let active_profile = data.active_profile().id;
         let mut pinned = Vec::new();
         for space in &data.spaces {
@@ -394,11 +400,13 @@ impl PaletteIndex {
         for p in &data.profiles {
             ix.push(PaletteTarget::Profile(p.id), "Profile", 160, &p.name, "Switch Profile".into(), "");
         }
+        let actions_start = ix.entries.len();
         let no_split = data.active_space().is_none_or(|s| s.split.is_none());
         for &a in BrowserAction::ALL {
             let base = if a == BrowserAction::SwapSplitPanes && no_split { 100 } else { 150 };
             ix.push(PaletteTarget::Action(a), "Action", base, a.title(), a.subtitle().into(), "");
         }
+        ix.action_range = actions_start..ix.entries.len();
         for (i, s) in settings_sections.iter().enumerate() {
             ix.push(PaletteTarget::Settings(i), "Settings", 140, s, "Open Settings".into(), "");
         }
@@ -443,6 +451,21 @@ impl PaletteIndex {
     /// Fills `out` with up to `limit` `(score, entry index)` hits, best first; ties break on index,
     /// so results are deterministic. No allocation once `out` has capacity for every match.
     pub fn query(&self, query: &str, limit: usize, out: &mut Vec<(i32, u32)>) {
+        self.query_range(query, limit, 0..self.entries.len(), out);
+    }
+
+    /// Queries only `PaletteTarget::Action` entries without scanning tabs or history.
+    pub fn query_actions(&self, query: &str, limit: usize, out: &mut Vec<(i32, u32)>) {
+        self.query_range(query, limit, self.action_range.clone(), out);
+    }
+
+    fn query_range(
+        &self,
+        query: &str,
+        limit: usize,
+        range: std::ops::Range<usize>,
+        out: &mut Vec<(i32, u32)>,
+    ) {
         out.clear();
         // ponytail: ASCII-only case folding into a 256-byte stack buffer (longer queries are cut);
         // non-ASCII must be typed lowercase to match.
@@ -456,11 +479,15 @@ impl PaletteIndex {
         buf[..n].make_ascii_lowercase();
         let q = std::str::from_utf8(&buf[..n]).unwrap_or_default();
         let qmask = byte_mask(q);
-        for (i, e) in self.entries.iter().enumerate().filter(|(_, e)| e.mask & qmask == qmask) {
+        for (i, e) in self.entries[range.clone()]
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.mask & qmask == qmask)
+        {
             let key = match_score(q, &e.key_lc, true);
             let detail = match_score(q, &e.detail_lc, false).map(|s| s - DETAIL_PENALTY);
             if let Some(s) = key.max(detail) {
-                out.push((s + e.base, i as u32));
+                out.push((s + e.base, (range.start + i) as u32));
             }
         }
         let order = |a: &(i32, u32), b: &(i32, u32)| b.0.cmp(&a.0).then(a.1.cmp(&b.1));

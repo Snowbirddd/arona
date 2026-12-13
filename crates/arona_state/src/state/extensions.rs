@@ -101,8 +101,17 @@ impl BrowserController {
     /// current engine keeps filtering until the new one is ready (~0.6 s with big lists).
     pub fn sync_adblock_to_engine(&self, cx: &mut Context<Self>) {
         // Space switches etc. call this often; only rebuild when the inputs actually changed.
+        self.apply_startup_adblock_if_ready(false);
         let key = self.data.adblock_source_key();
         if self.adblock.read().source_key() == key || self.adblock_pending_key.get() == key {
+            return;
+        }
+        if self
+            .startup_adblock
+            .borrow()
+            .as_ref()
+            .is_some_and(|(startup_key, _)| *startup_key == key)
+        {
             return;
         }
         self.adblock_pending_key.set(key);
@@ -175,7 +184,7 @@ impl BrowserController {
                     }
                     c.sync_adblock_to_engine(cx);
                     c.apply_boost_live_to_active_tab();
-                    c.save_now();
+                    c.mark_dirty(cx);
                     if force || only.is_some() {
                         match errors.first() {
                             Some(e) => c.show_toast(format!("Filter list update failed: {e}"), cx),
@@ -227,7 +236,7 @@ impl BrowserController {
         }
         self.sync_adblock_to_engine(cx);
         self.apply_boost_live_to_active_tab();
-        self.save_now();
+        self.mark_dirty(cx);
         cx.notify();
     }
 
@@ -263,7 +272,7 @@ impl BrowserController {
         }
         self.sync_adblock_to_engine(cx);
         self.apply_boost_live_to_active_tab();
-        self.save_now();
+        self.mark_dirty(cx);
         cx.notify();
     }
 
@@ -371,7 +380,7 @@ impl BrowserController {
                     created_at: Utc::now(),
                 };
                 self.data.add_easel_card(easel_id, card);
-                self.save_now();
+                self.mark_dirty(cx);
                 self.show_toast(format!("Captured {filename} to Downloads & Easels"), cx);
             }
             Err(err) => {
@@ -853,7 +862,7 @@ impl BrowserController {
             .data
             .set_extension_pinned(profile_id, &runtime_id, !cur_pinned)
         {
-            self.save_now();
+            self.mark_dirty(cx);
             cx.notify();
         }
     }

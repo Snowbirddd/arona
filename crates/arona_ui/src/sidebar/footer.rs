@@ -8,7 +8,7 @@ fn download_row(
     entry: &arona_core::DownloadEntry,
     cx: &Context<BrowserWindow>,
 ) -> AnyElement {
-    let (theme, accent) = (&s.theme, s.pal.accent);
+    let (theme, accent) = (s.theme, s.pal.accent);
     let dl_id = entry.id;
     let filename = if entry.filename.trim().is_empty() {
         "Download"
@@ -149,21 +149,37 @@ fn progress_bar(ratio: f32, track: Rgba, fill: Rgba) -> Div {
 /// The downloads flyout (above the footer's downloads button; reveals on hover or click), then
 /// the footer: Space switcher strip, profile button, tools and sidebar settings.
 pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -> [AnyElement; 2] {
-    let (pal, data, theme) = (s.pal, &s.ctrl.data, &s.theme);
-    let mut downloads: Vec<&arona_core::DownloadEntry> = data.downloads.iter().rev().collect();
-    downloads.sort_by_key(|d| d.status != DownloadStatus::InProgress);
-    downloads.truncate(4);
-    let active: Vec<_> = downloads
+    let (pal, data, theme) = (s.pal, &s.ctrl.data, s.theme);
+    let mut downloads: Vec<&arona_core::DownloadEntry> = Vec::with_capacity(4);
+    let mut recent: [Option<&arona_core::DownloadEntry>; 4] = [None; 4];
+    let mut recent_len = 0usize;
+    for d in data.downloads.iter().rev() {
+        if d.status == DownloadStatus::InProgress {
+            downloads.push(d);
+            if downloads.len() == 4 {
+                break;
+            }
+        } else if recent_len < 4 {
+            recent[recent_len] = Some(d);
+            recent_len += 1;
+        }
+    }
+    for d in recent[..recent_len].iter().flatten() {
+        if downloads.len() == 4 {
+            break;
+        }
+        downloads.push(*d);
+    }
+    let (active_count, rx_sum, total_sum) = downloads
         .iter()
         .filter(|d| d.status == DownloadStatus::InProgress)
-        .collect();
-    let (rx_sum, total_sum) = active.iter().fold((0u64, 0u64), |(rx, tot), d| {
-        (
-            rx.saturating_add(d.received_bytes),
-            tot.saturating_add(d.total_bytes),
-        )
-    });
-    let active_count = active.len();
+        .fold((0usize, 0u64, 0u64), |(cnt, rx, tot), d| {
+            (
+                cnt + 1,
+                rx.saturating_add(d.received_bytes),
+                tot.saturating_add(d.total_bytes),
+            )
+        });
     let overall_progress = (active_count > 0 && total_sum > 0)
         .then(|| (rx_sum as f32 / total_sum as f32).clamp(0.0, 1.0));
 

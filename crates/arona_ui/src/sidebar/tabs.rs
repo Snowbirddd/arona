@@ -512,7 +512,7 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
 fn pinned_nodes(
     nodes: &[SidebarNode],
     s: &Sb,
-    win: &BrowserWindow,
+    win: &mut BrowserWindow,
     cx: &Context<BrowserWindow>,
 ) -> Vec<AnyElement> {
     let (pal, data) = (s.pal, &s.ctrl.data);
@@ -535,8 +535,19 @@ fn pinned_nodes(
             let child_count = children.len();
             let folder_drop_bg = hex_rgba(s.theme.accent, 0.18);
             let is_live_folder = data.live_folders.iter().any(|lf| lf.folder_id == folder_id);
-            let open_h = calculate_nodes_height(children, &data.tabs, s.row_h);
-            let child_elements = pinned_nodes(children, s, win, cx);
+            let is_settled_collapsed =
+                collapsed && win.settled_folders.borrow().contains(&folder_id);
+            if !collapsed {
+                win.settled_folders.borrow_mut().remove(&folder_id);
+            }
+            let (open_h, child_elements) = if is_settled_collapsed {
+                (0.0, Vec::new())
+            } else {
+                (
+                    calculate_nodes_height(children, &data.tabs, s.row_h),
+                    pinned_nodes(children, s, win, cx),
+                )
+            };
 
             let pin_btn = square_btn(
                 SharedString::from(format!("folder-pin-active-{}", folder_id.0)),
@@ -750,6 +761,7 @@ fn pinned_nodes(
                 ));
 
             // Children sit behind a 1px guide line (margin-left 15, padding-left 8).
+            let settled_folders = win.settled_folders.clone();
             let children_box = div()
                 .flex()
                 .flex_col()
@@ -765,8 +777,12 @@ fn pinned_nodes(
                     move |el, phase| {
                         let t = phase.0.clamp(0.0, 1.0);
                         if (collapsed && t <= 0.005) || open_h <= 0.0 {
+                            if collapsed {
+                                settled_folders.borrow_mut().insert(folder_id);
+                            }
                             el.h(px(0.)).opacity(0.0).overflow_hidden().invisible()
                         } else {
+                            settled_folders.borrow_mut().remove(&folder_id);
                             el.pt(px(ROW_GAP))
                                 .h(px(open_h * t))
                                 .opacity(t)
@@ -797,7 +813,7 @@ fn pinned_nodes(
 /// One pinned or Today tab row; `None` when the tab no longer exists.
 fn tab_row(
     s: &Sb,
-    win: &BrowserWindow,
+    win: &mut BrowserWindow,
     tid: TabId,
     is_pinned: bool,
     cx: &Context<BrowserWindow>,
@@ -1068,7 +1084,7 @@ fn tab_row(
             )
         });
 
-    if win.seen_tab_ids.contains(&tid) {
+    if !win.seen_tab_ids.insert(tid) {
         return Some(row_el.into_any_element());
     }
     let row_h = s.row_h;

@@ -48,7 +48,7 @@ impl BrowserController {
 
     pub(super) fn apply_shortcut_overrides(&mut self, cx: &mut Context<Self>) {
         arona_core::shortcuts::set_overrides(&self.data.shortcut_overrides);
-        self.save_now();
+        self.mark_dirty(cx);
         cx.notify();
     }
 
@@ -221,7 +221,7 @@ impl BrowserController {
             ContextMenuAction::DemoteFavorite(tid) => self.demote_favorite(tid, cx),
             ContextMenuAction::MoveFavoriteToPinned(tid) => {
                 self.data.move_favorite_to_pinned(tid);
-                self.save_now();
+                self.mark_dirty(cx);
                 cx.notify();
             }
             ContextMenuAction::OpenInSplit(tid) => self.toggle_split_with_tab(Some(tid), cx),
@@ -249,15 +249,17 @@ impl BrowserController {
                         self.clear_tab_runtime_stats(closed_id);
                         self.tab_init_script_hashes.remove(&closed_id);
                         self.engine.close_view(closed_id);
-                        self.save_now();
-                        self.ensure_visible_views_created();
+                        self.mark_dirty(cx);
+                        self.apply_startup_adblock_if_ready(true);
+                self.ensure_visible_views_created();
                         self.show_toast("Tab closed (Ctrl+Shift+T to reopen)", cx);
                     }
                     CloseTabOutcome::SwitchedAwayFromPersistent => {
                         self.mru_tabs.retain(|&id| id != tid);
                         self.tab_init_script_hashes.remove(&tid);
-                        self.save_now();
-                        self.ensure_visible_views_created();
+                        self.mark_dirty(cx);
+                        self.apply_startup_adblock_if_ready(true);
+                self.ensure_visible_views_created();
                         cx.notify();
                     }
                     CloseTabOutcome::NotFound => {}
@@ -270,13 +272,13 @@ impl BrowserController {
             }
             ContextMenuAction::ToggleFolder(sid, fid) => {
                 self.data.toggle_folder(sid, fid);
-                self.save_now();
+                self.mark_dirty(cx);
                 cx.notify();
             }
             ContextMenuAction::ToggleFolderCounts => self.toggle_folder_counts(cx),
             ContextMenuAction::NewSubfolder(sid, parent) => {
                 let fid = self.data.create_folder(sid, "New Folder".to_owned(), Some(parent));
-                self.save_now();
+                self.mark_dirty(cx);
                 self.start_sidebar_rename(SidebarRename::Folder(sid, fid), cx);
             }
             ContextMenuAction::RenameFolder(sid, fid) => {
@@ -289,7 +291,8 @@ impl BrowserController {
                 if let Some(new_id) = self.data.duplicate_tab(tid) {
                     self.record_mru(new_id);
                     self.mark_dirty(cx);
-                    self.ensure_visible_views_created();
+                    self.apply_startup_adblock_if_ready(true);
+                self.ensure_visible_views_created();
                     cx.notify();
                 }
             }
@@ -348,7 +351,7 @@ impl BrowserController {
             }
             ContextMenuAction::DeleteFolder(sid, fid) => {
                 self.data.delete_folder(sid, fid);
-                self.save_now();
+                self.mark_dirty(cx);
                 self.show_toast("Folder removed (pinned tabs kept)", cx);
             }
             ContextMenuAction::OpenSpaceTheme(sid) => {
@@ -821,6 +824,7 @@ impl BrowserController {
                     }
                     self.engine.list_extensions(&wv_profile);
                 }
+                self.apply_startup_adblock_if_ready(true);
                 self.ensure_visible_views_created();
                 cx.notify();
             }
@@ -939,9 +943,15 @@ impl BrowserController {
                     && let Some(url) = tab_url
                     && let Some(host) = store::normalize_favicon_host(&url)
                 {
-                    let _ = std::fs::create_dir_all(&self.favicon_cache_dir);
-                    let path = store::favicon_cache_path(&self.favicon_cache_dir, &host);
-                    let _ = std::fs::write(&path, &bytes);
+                    let cache_dir = self.favicon_cache_dir.clone();
+                    let path = store::favicon_cache_path(&cache_dir, &host);
+                    let bytes_for_disk = bytes.clone();
+                    cx.background_executor()
+                        .spawn(async move {
+                            let _ = std::fs::create_dir_all(&cache_dir);
+                            let _ = std::fs::write(&path, &bytes_for_disk);
+                        })
+                        .detach();
                     self.favicons
                         .insert(host, Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
                     changed = true;
@@ -1466,11 +1476,11 @@ impl BrowserController {
                 }
                 if was_pending && already_present && prev_version.as_deref() != Some(new_version.as_str()) {
                     self.extension_status_msg = Some(format!("Updated \"{name}\" to {new_version}"));
-                    self.save_now();
+                    self.mark_dirty(cx);
                     self.show_toast(format!("Updated extension \"{name}\" to {new_version}"), cx);
                 } else if was_pending || !already_present {
                     self.extension_status_msg = Some(format!("Installed \"{name}\""));
-                    self.save_now();
+                    self.mark_dirty(cx);
                     self.show_toast(format!("Installed extension \"{name}\""), cx);
                 } else {
                     cx.notify();
@@ -1484,7 +1494,7 @@ impl BrowserController {
                 if let Some(pid) = self.profile_id_for_webview(&profile_name)
                     && self.data.set_extension_enabled(pid, &extension_id, enabled)
                 {
-                    self.save_now();
+                    self.mark_dirty(cx);
                     cx.notify();
                 }
             }
@@ -1516,7 +1526,7 @@ impl BrowserController {
                         self.extension_icons.remove(&extension_id);
                     }
                     self.extension_status_msg = Some(format!("Removed \"{}\"", removed.name));
-                    self.save_now();
+                    self.mark_dirty(cx);
                     self.show_toast(format!("Removed extension \"{}\"", removed.name), cx);
                 }
             }

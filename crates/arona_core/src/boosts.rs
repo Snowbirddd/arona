@@ -1338,6 +1338,10 @@ const mediaTitle = () => {{
   return raw || {host_json};
 }};
 const reportMedia = (ev) => {{
+  if (document.hidden) {{
+    stopMediaPoll();
+    return;
+  }}
   const els = Array.from(document.querySelectorAll('video, audio')).filter((m) => !isIgnoredMediaPreview(m));
   const playing = els.length > 0
     ? els.some((m) => !m.paused && !m.ended && m.readyState >= 2)
@@ -1355,13 +1359,15 @@ const reportMedia = (ev) => {{
     startMediaPoll();
   }} else if (evType === 'pause' || evType === 'ended' || evType === 'emptied' || evType === 'abort') {{
     if (!playing && !els.some((m) => !m.paused && !m.ended)) stopMediaPoll();
-  }} else if (!ev && !playing && !els.some((m) => !m.paused && !m.ended)) {{
-    stopMediaPoll();
+  }} else if (!ev) {{
+    if (playing) startMediaPoll();
+    else if (!els.some((m) => !m.paused && !m.ended)) stopMediaPoll();
   }}
 }};
 for (const ev of ['play', 'playing', 'pause', 'ended', 'emptied', 'abort', 'canplay', 'loadeddata', 'yt-navigate-finish', 'yt-page-data-updated', 'popstate']) {{
   window.addEventListener(ev, reportMedia, true);
 }}
+document.addEventListener('visibilitychange', () => reportMedia(), true);
 window.addEventListener('pagehide', () => {{
   stopMediaPoll();
   if (lastMedia && lastMedia.startsWith('true|')) {{
@@ -2540,6 +2546,7 @@ mod tests {
         assert!(init.contains("startMediaPoll()"));
         assert!(init.contains("stopMediaPoll()"));
         assert!(init.contains("clearInterval(mediaPollTimer)"));
+        assert!(init.contains("if (document.hidden)"));
         assert!(init.contains("evType === 'play' || evType === 'playing'"));
         assert!(init.contains("evType === 'pause' || evType === 'ended'"));
     }

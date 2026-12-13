@@ -1,16 +1,67 @@
 //! Shared Windows WinHTTP client used by extension downloads, live feeds, and sync.
 
+use std::sync::OnceLock;
+
 use url::Url;
 use windows::Win32::Networking::WinHttp::{
     INTERNET_DEFAULT_HTTP_PORT, INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
-    WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle,
-    WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
-    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetOption, WinHttpSetTimeouts,
+    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE,
+    WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_REDIRECT_POLICY,
+    WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION,
+    WINHTTP_QUERY_STATUS_CODE, WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect,
+    WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
+    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
+    WinHttpSetTimeouts,
 };
 use windows_core::PCWSTR;
+
+const DEFAULT_AGENT: &str = "Arona-Browser/1.0";
+
+struct SharedSession(*mut core::ffi::c_void);
+
+// SAFETY: WinHTTP session handles returned by `WinHttpOpen` are thread-safe and intended
+// to be shared across concurrent requests for the lifetime of the process.
+unsafe impl Send for SharedSession {}
+unsafe impl Sync for SharedSession {}
+
+static SHARED_SESSION: OnceLock<Result<SharedSession, String>> = OnceLock::new();
+
+fn shared_session() -> Result<*mut core::ffi::c_void, String> {
+    let res = SHARED_SESSION.get_or_init(|| {
+        let agent_w = wide_null(DEFAULT_AGENT);
+        let mut raw_session = unsafe {
+            WinHttpOpen(
+                PCWSTR(agent_w.as_ptr()),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            )
+        };
+        if raw_session.is_null() {
+            raw_session = unsafe {
+                WinHttpOpen(
+                    PCWSTR(agent_w.as_ptr()),
+                    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    0,
+                )
+            };
+        }
+        if raw_session.is_null() {
+            return Err(format!(
+                "WinHttpOpen failed: {}",
+                windows_core::Error::from_thread()
+            ));
+        }
+        Ok(SharedSession(raw_session))
+    });
+    match res {
+        Ok(s) => Ok(s.0),
+        Err(e) => Err(e.clone()),
+    }
+}
 
 struct WinHttpHandle(*mut core::ffi::c_void);
 
@@ -44,47 +95,17 @@ pub(crate) fn request(
     spec: &HttpRequest<'_>,
     mut validate_url: impl FnMut(Option<&Url>, &Url) -> Result<(), String>,
 ) -> Result<(u32, Vec<u8>), String> {
-    let agent_w = wide_null(spec.agent);
-    let mut raw_session = unsafe {
-        WinHttpOpen(
-            PCWSTR(agent_w.as_ptr()),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        )
-    };
-    if raw_session.is_null() {
-        raw_session = unsafe {
-            WinHttpOpen(
-                PCWSTR(agent_w.as_ptr()),
-                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                PCWSTR::null(),
-                PCWSTR::null(),
-                0,
-            )
-        };
-    }
-    if raw_session.is_null() {
-        return Err(format!(
-            "WinHttpOpen failed: {}",
-            windows_core::Error::from_thread()
-        ));
-    }
-    let session = WinHttpHandle(raw_session);
-    unsafe {
-        let _ = WinHttpSetTimeouts(
-            session.0,
-            spec.timeouts[0],
-            spec.timeouts[1],
-            spec.timeouts[2],
-            spec.timeouts[3],
-        );
-    }
+    let session = shared_session()?;
 
     let mut current_url = Url::parse(spec.url).map_err(|e| format!("Invalid URL: {e}"))?;
     validate_url(None, &current_url)?;
 
+    let ua_hdr_u16: Option<Vec<u16>> =
+        (!spec.agent.is_empty() && spec.agent != DEFAULT_AGENT).then(|| {
+            format!("User-Agent: {}\r\n", spec.agent)
+                .encode_utf16()
+                .collect()
+        });
     let hdr_u16: Vec<u16> = if spec.headers.is_empty() {
         Vec::new()
     } else {
@@ -115,7 +136,7 @@ pub(crate) fn request(
         };
 
         let host_w = wide_null(host);
-        let raw_connect = unsafe { WinHttpConnect(session.0, PCWSTR(host_w.as_ptr()), port, 0) };
+        let raw_connect = unsafe { WinHttpConnect(session, PCWSTR(host_w.as_ptr()), port, 0) };
         if raw_connect.is_null() {
             return Err(format!(
                 "WinHttpConnect({host}) failed: {}",
@@ -149,6 +170,26 @@ pub(crate) fn request(
             ));
         }
         let req = WinHttpHandle(raw_req);
+
+        unsafe {
+            let _ = WinHttpSetTimeouts(
+                req.0,
+                spec.timeouts[0],
+                spec.timeouts[1],
+                spec.timeouts[2],
+                spec.timeouts[3],
+            );
+        }
+        if let Some(ua_hdr) = &ua_hdr_u16 {
+            unsafe {
+                WinHttpAddRequestHeaders(
+                    req.0,
+                    ua_hdr,
+                    WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
+                )
+            }
+            .map_err(|e| format!("WinHttpAddRequestHeaders(User-Agent) failed: {e}"))?;
+        }
 
         let redirect_never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
         unsafe {

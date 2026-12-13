@@ -329,7 +329,8 @@ fn build_document_start_bundle(adblock: &AdblockEngine, url: &str) -> String {
              (document.head || document.documentElement).prepend(m); }} catch (_) {{}} }})();\n"
         ));
     }
-    let (cosmetic_css, scriptlets) = adblock.cosmetic_and_scriptlets_for_url(url);
+    let (cosmetic_css, scriptlets, generichide) =
+        adblock.cosmetic_and_scriptlets_with_generichide_for_url(url);
     if !cosmetic_css.is_empty() {
         let css_json = serde_json::to_string(&cosmetic_css).unwrap_or_else(|_| "\"\"".into());
         bundle.push_str(&format!(
@@ -343,7 +344,7 @@ fn build_document_start_bundle(adblock: &AdblockEngine, url: &str) -> String {
              }} catch (_) {{}} }})();\n"
         ));
     }
-    if adblock.should_run_generic_cosmetics(url) {
+    if !generichide {
         bundle.push_str(ON_DEMAND_GENERIC_COSMETICS_JS);
         bundle.push('\n');
     }
@@ -1216,7 +1217,7 @@ wrap_display_handler! {
     impl DisplayHandler {
         fn on_address_change(
             &self,
-            browser: Option<&mut Browser>,
+            _browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             url: Option<&CefString>,
         ) {
@@ -1231,7 +1232,6 @@ wrap_display_handler! {
                 tab_id: self.tab_id,
                 url: url_str,
             });
-            send_navigation_entries_snapshot(self.tab_id, browser, &self.tx);
         }
 
         fn on_fullscreen_mode_change(&self, _browser: Option<&mut Browser>, fullscreen: i32) {
@@ -1288,6 +1288,7 @@ wrap_load_handler! {
         profile_name: String,
         init_script: Arc<RwLock<String>>,
         current_host: Arc<RwLock<String>>,
+        doc_start_bundle_cache: Arc<Mutex<Option<(String, u64, String)>>>,
         shared: Arc<CefSharedState>,
     }
 
@@ -1299,13 +1300,13 @@ wrap_load_handler! {
             can_go_back: i32,
             can_go_forward: i32,
         ) {
-            send_navigation_entries_snapshot(self.tab_id, browser, &self.shared.tx);
             let _ = self.shared.tx.send(WebEvent::HistoryChanged {
                 tab_id: self.tab_id,
                 can_go_back: can_go_back != 0,
                 can_go_forward: can_go_forward != 0,
             });
             if is_loading == 0 {
+                send_navigation_entries_snapshot(self.tab_id, browser, &self.shared.tx);
                 let _ = self.shared.tx.send(WebEvent::NavigationCompleted {
                     tab_id: self.tab_id,
                     success: true,
@@ -1339,7 +1340,21 @@ wrap_load_handler! {
             // same-process navigations, while guaranteeing injection on cross-origin first loads
             // where `on_before_browse`'s renderer IPC predates the new renderer process).
             let adblock = Arc::clone(&*self.shared.adblock.read());
-            let bundle = build_document_start_bundle(&adblock, &url);
+            let target_url = strip_url_fragment(&url);
+            let source_key = adblock.source_key();
+            let cached = {
+                let mut guard = self.doc_start_bundle_cache.lock();
+                if guard
+                    .as_ref()
+                    .is_some_and(|(u, key, _)| u == target_url && *key == source_key)
+                {
+                    guard.take().map(|(_, _, b)| b)
+                } else {
+                    *guard = None;
+                    None
+                }
+            };
+            let bundle = cached.unwrap_or_else(|| build_document_start_bundle(&adblock, &url));
             if !bundle.is_empty() {
                 frame.execute_java_script(
                     Some(&CefString::from(bundle.as_str())),
@@ -1400,9 +1415,11 @@ wrap_load_handler! {
             }
 
             // Inject matching unpacked extension content scripts.
-            let exts = self.shared.extensions_for_profile(&self.profile_name);
-            if !exts.is_empty() {
-                inject_matching_extension_scripts(frame, &url, &exts);
+            if url.starts_with("http://") || url.starts_with("https://") {
+                let exts = self.shared.extensions_for_profile(&self.profile_name);
+                if !exts.is_empty() {
+                    inject_matching_extension_scripts(frame, &url, &exts);
+                }
             }
         }
     }
@@ -1546,6 +1563,7 @@ wrap_request_handler! {
         tab_id: TabId,
         current_host: Arc<RwLock<String>>,
         adblock: Arc<RwLock<Arc<AdblockEngine>>>,
+        doc_start_bundle_cache: Arc<Mutex<Option<(String, u64, String)>>>,
         tx: flume::Sender<WebEvent>,
     }
 
@@ -1577,22 +1595,22 @@ wrap_request_handler! {
             let page_host = self.current_host.read().clone();
             let engine = Arc::clone(&*self.adblock.read());
             if is_redirect != 0 || user_gesture == 0 {
-                let pop_out = engine.check_network_decision_detailed(
+                let pop_decision = engine.check_network_decision(
                     &url,
                     &page_host,
                     RequestKind::Popup,
                 );
-                let net_out = if matches!(pop_out.decision, NetworkDecision::Allow) {
-                    engine.check_network_decision_detailed(
+                let net_decision = if matches!(pop_decision, NetworkDecision::Allow) {
+                    engine.check_network_decision(
                         &url,
                         &page_host,
                         RequestKind::Unknown,
                     )
                 } else {
-                    pop_out
+                    pop_decision
                 };
                 if matches!(
-                    net_out.decision,
+                    net_decision,
                     NetworkDecision::Block | NetworkDecision::Redirect(_)
                 ) {
                     let _ = self.tx.send(WebEvent::AdBlocked {
@@ -1605,13 +1623,11 @@ wrap_request_handler! {
                 }
             }
 
-            let doc_out = engine.check_network_decision_detailed(
+            if let NetworkDecision::RewriteUrl(new_url) = engine.check_network_decision(
                 &url,
                 &page_host,
                 RequestKind::Document,
-            );
-            if let NetworkDecision::RewriteUrl(new_url) = doc_out.decision
-                && new_url != url
+            ) && new_url != url
             {
                 frame.load_url(Some(&CefString::from(new_url.as_str())));
                 return 1;
@@ -1628,6 +1644,11 @@ wrap_request_handler! {
                 }
                 frame.send_process_message(ProcessId::RENDERER, Some(&mut msg));
             }
+            *self.doc_start_bundle_cache.lock() = Some((
+                target_url.to_owned(),
+                engine.source_key(),
+                bundle,
+            ));
             0
         }
 
@@ -2131,6 +2152,7 @@ wrap_client! {
         profile_name: String,
         init_script: Arc<RwLock<String>>,
         current_host: Arc<RwLock<String>>,
+        doc_start_bundle_cache: Arc<Mutex<Option<(String, u64, String)>>>,
         shared: Arc<CefSharedState>,
     }
 
@@ -2168,6 +2190,7 @@ wrap_client! {
                 self.profile_name.clone(),
                 Arc::clone(&self.init_script),
                 Arc::clone(&self.current_host),
+                Arc::clone(&self.doc_start_bundle_cache),
                 Arc::clone(&self.shared),
             ))
         }
@@ -2177,6 +2200,7 @@ wrap_client! {
                 self.tab_id,
                 Arc::clone(&self.current_host),
                 Arc::clone(&self.shared.adblock),
+                Arc::clone(&self.doc_start_bundle_cache),
                 self.shared.tx.clone(),
             ))
         }

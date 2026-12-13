@@ -703,9 +703,12 @@ fn main() {
         arona_core::appearance::reset_all(&mut data);
         let _ = store::save(&store_path, &data);
     }
-    // Full lists before any tab loads (~0.6 s): restored tabs that load on a list-free engine
-    // stay unfiltered after the swap. Later rule/list changes still rebuild in the background.
-    let adblock = Arc::new(RwLock::new(Arc::new(data.rebuild_adblock_engine())));
+    // Build full filter lists on a background thread in parallel with GPUI/CEF startup,
+    // initializing with fast user-rules-only lists (~ms). `EnvironmentReady` awaits the full
+    // engine before creating any views so restored tabs still get full filter lists before loading.
+    let adblock_startup_key = data.adblock_source_key();
+    let adblock_build_handle = std::thread::spawn(data.adblock_build_job(true));
+    let adblock = Arc::new(RwLock::new(Arc::new(data.adblock_build_job(false)())));
     let data_load_ms = launch_started.elapsed().as_millis() as u64;
 
     let window_bounds_path = store_path.with_file_name("window-bounds.json");
@@ -744,8 +747,13 @@ fn main() {
             Arc::clone(&*adblock.read()),
         ));
 
+        let mut adblock_build_handle = Some(adblock_build_handle);
         let controller = cx.new(|_| {
-            BrowserController::new(data, store_path.clone(), engine, adblock)
+            let mut ctrl = BrowserController::new(data, store_path.clone(), engine, adblock);
+            if let Some(handle) = adblock_build_handle.take() {
+                ctrl.set_startup_adblock_build(adblock_startup_key, handle);
+            }
+            ctrl
         });
         cx.set_global(SharedBrowser(controller.clone()));
         controller.update(cx, |c, cx| c.sync_adblock_to_engine(cx));
@@ -1232,8 +1240,21 @@ fn main() {
                         })
                     };
 
-                    cx.background_executor().timer(Duration::from_millis(200)).await;
                     let expected_theme = SpaceTheme::presets()[2].clone();
+                    let _ = poll_smoke_until(cx, 30, Duration::from_millis(100), |cx| {
+                        if ctrl_smoke.read(cx).dirty {
+                            return false;
+                        }
+                        let reloaded = store::load_or_default(&smoke_store_path);
+                        let theme_ok = reloaded
+                            .spaces
+                            .first()
+                            .is_some_and(|s| SpaceTheme { overrides: Default::default(), ..s.theme.clone() } == expected_theme);
+                        let top_bar_ok =
+                            !reloaded.is_top_bar_item_visible(TopBarItem::DevTools);
+                        theme_ok && top_bar_ok
+                    })
+                    .await;
                     cx.update(|cx| {
                         let reloaded = store::load_or_default(&smoke_store_path);
                         let space_theme_saved = reloaded

@@ -1,6 +1,7 @@
 //! Reusable pure-GPUI single-line and multi-line text input field.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
@@ -85,6 +86,15 @@ struct ShapedTextLine {
     shaped: ShapedLine,
 }
 
+struct ShapeCacheKey {
+    content: String,
+    marked_range: Option<Range<usize>>,
+    font_size: Pixels,
+    text_rgb: u32,
+    muted_rgb: u32,
+    placeholder: String,
+}
+
 /// Focused text editor widget supporting single-line and multiline editing directly in GPUI.
 pub struct TextField {
     focus_handle: FocusHandle,
@@ -98,11 +108,11 @@ pub struct TextField {
     is_selecting: bool,
     scroll_offset_x: Pixels,
     preferred_x: Option<Pixels>,
-    last_lines: Vec<ShapedTextLine>,
+    last_lines: Option<Arc<Vec<ShapedTextLine>>>,
     last_bounds: Option<Bounds<Pixels>>,
     last_line_height: Pixels,
     last_scroll_offset_x: Pixels,
-    last_shaped_content: String,
+    shape_cache: Option<ShapeCacheKey>,
     bg_rgb: u32,
     border_rgb: u32,
     accent_rgb: u32,
@@ -146,11 +156,11 @@ impl TextField {
             is_selecting: false,
             scroll_offset_x: Pixels::ZERO,
             preferred_x: None,
-            last_lines: Vec::new(),
+            last_lines: None,
             last_bounds: None,
             last_line_height: Pixels::ZERO,
             last_scroll_offset_x: Pixels::ZERO,
-            last_shaped_content: String::new(),
+            shape_cache: None,
             bg_rgb: 0x16192c,
             border_rgb: 0x2c345c,
             accent_rgb: 0x6c8cff,
@@ -204,6 +214,16 @@ impl TextField {
         self.text_rgb = text_rgb;
         self.muted_rgb = muted_rgb;
         cx.notify();
+    }
+
+    fn cached_lines(&self) -> &[ShapedTextLine] {
+        self.last_lines.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    fn has_shaped_content(&self) -> bool {
+        self.shape_cache
+            .as_ref()
+            .is_some_and(|key| key.content == self.content)
     }
 
     pub fn text(&self) -> &str {
@@ -453,14 +473,15 @@ impl TextField {
         }
 
         let (line_idx, cur_range) = self.line_range_at(cursor);
-        let has_matching_layout =
-            self.last_shaped_content == self.content && self.last_lines.len() == ranges.len();
+        let has_shaped = self.has_shaped_content();
+        let cached = self.last_lines.as_deref().map_or(&[][..], Vec::as_slice);
+        let has_matching_layout = has_shaped && cached.len() == ranges.len();
 
         let target_x = if let Some(px_x) = self.preferred_x {
             px_x
         } else if has_matching_layout {
             let local = cursor.saturating_sub(cur_range.start);
-            let x = self.last_lines[line_idx].shaped.x_for_index(local);
+            let x = cached[line_idx].shaped.x_for_index(local);
             self.preferred_x = Some(x);
             x
         } else {
@@ -476,7 +497,7 @@ impl TextField {
             } else {
                 let prev_idx = line_idx - 1;
                 if has_matching_layout {
-                    let line = &self.last_lines[prev_idx];
+                    let line = &cached[prev_idx];
                     line.byte_range.start + line.shaped.closest_index_for_x(target_x)
                 } else {
                     let prev_range = &ranges[prev_idx];
@@ -494,7 +515,7 @@ impl TextField {
         } else {
             let next_idx = line_idx + 1;
             if has_matching_layout {
-                let line = &self.last_lines[next_idx];
+                let line = &cached[next_idx];
                 line.byte_range.start + line.shaped.closest_index_for_x(target_x)
             } else {
                 let next_range = &ranges[next_idx];
@@ -559,7 +580,8 @@ impl TextField {
         let Some(bounds) = self.last_bounds.as_ref() else {
             return 0;
         };
-        if self.last_lines.is_empty() || self.last_shaped_content != self.content {
+        let cached = self.cached_lines();
+        if cached.is_empty() || !self.has_shaped_content() {
             return 0;
         }
 
@@ -574,10 +596,10 @@ impl TextField {
                 px(20.)
             };
             let rel_y = (position.y - bounds.top()).as_f32();
-            ((rel_y / line_h.as_f32()).floor().max(0.0) as usize).min(self.last_lines.len() - 1)
+            ((rel_y / line_h.as_f32()).floor().max(0.0) as usize).min(cached.len() - 1)
         };
 
-        let line = &self.last_lines[line_idx];
+        let line = &cached[line_idx];
         let local_x = position.x - bounds.left() + self.last_scroll_offset_x;
         let local_idx = line.shaped.closest_index_for_x(local_x);
         (line.byte_range.start + local_idx).min(self.content.len())
@@ -1002,7 +1024,8 @@ impl EntityInputHandler for TextField {
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        if self.last_shaped_content != self.content || self.last_lines.is_empty() {
+        let cached = self.cached_lines();
+        if !self.has_shaped_content() || cached.is_empty() {
             return None;
         }
         let line_h = if self.last_line_height > Pixels::ZERO {
@@ -1015,14 +1038,13 @@ impl EntityInputHandler for TextField {
             return Some(Bounds::new(bounds.origin, size(Pixels::ZERO, line_h)));
         }
 
-        let (line_idx, line) = self
-            .last_lines
+        let (line_idx, line) = cached
             .iter()
             .enumerate()
             .find(|(_, line)| {
                 line.byte_range.start <= range.start && range.start <= line.byte_range.end
             })
-            .unwrap_or_else(|| (self.last_lines.len() - 1, &self.last_lines[self.last_lines.len() - 1]));
+            .unwrap_or_else(|| (cached.len() - 1, &cached[cached.len() - 1]));
 
         let local_start = range.start.saturating_sub(line.byte_range.start);
         let local_end = range
@@ -1042,7 +1064,8 @@ impl EntityInputHandler for TextField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Bounds<Pixels>> {
-        if self.last_shaped_content != self.content || self.last_lines.is_empty() {
+        let cached = self.cached_lines();
+        if !self.has_shaped_content() || cached.is_empty() {
             return Vec::new();
         }
         let line_h = if self.last_line_height > Pixels::ZERO {
@@ -1059,7 +1082,7 @@ impl EntityInputHandler for TextField {
         }
 
         let mut rects = Vec::new();
-        for (idx, line) in self.last_lines.iter().enumerate() {
+        for (idx, line) in cached.iter().enumerate() {
             let line_start = line.byte_range.start;
             let line_end = line.byte_range.end;
             if range.end <= line_start || range.start > line_end {
@@ -1090,7 +1113,7 @@ impl EntityInputHandler for TextField {
     ) -> Option<usize> {
         let bounds = self.last_bounds?;
         bounds.localize(&point)?;
-        if self.last_shaped_content != self.content || self.last_lines.is_empty() {
+        if !self.has_shaped_content() || self.cached_lines().is_empty() {
             return None;
         }
         if self.content.is_empty() {
@@ -1165,7 +1188,9 @@ struct TextElement {
 }
 
 struct PrepaintState {
-    lines: Vec<ShapedTextLine>,
+    lines: Option<Arc<Vec<ShapedTextLine>>>,
+    font_size: Pixels,
+    reused_cache: bool,
     line_height: Pixels,
     scroll_offset_x: Pixels,
     cursor: Option<PaintQuad>,
@@ -1222,75 +1247,92 @@ impl Element for TextElement {
         let cursor = input.cursor_offset();
         let selected_range = input.selected_range.clone();
 
-        let text_color: Hsla = hex_rgba(input.text_rgb, 0.98).into();
-        let muted_color: Hsla = hex_rgba(input.muted_rgb, 0.72).into();
-
-        let base_run = TextRun {
-            len: 0,
-            font: style.font(),
-            color: if is_empty { muted_color } else { text_color },
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-
-        let shaped_lines: Vec<ShapedTextLine> = if is_empty {
-            let placeholder_clean = input.placeholder.replace(['\r', '\n'], " ");
-            let runs = [TextRun {
-                len: placeholder_clean.len(),
-                ..base_run
-            }];
-            let shaped = window.text_system().shape_line(
-                SharedString::from(placeholder_clean),
-                font_size,
-                &runs,
-                None,
-            );
-            vec![ShapedTextLine {
-                byte_range: 0..0,
-                shaped,
-            }]
-        } else if !input.multiline {
-            let line_range = 0..input.content.len();
-            let runs = build_line_runs(
-                input.content.len(),
-                base_run,
-                &line_range,
-                input.marked_range.as_ref(),
-            );
-            let shaped = window.text_system().shape_line(
-                SharedString::from(input.content.clone()),
-                font_size,
-                &runs,
-                None,
-            );
-            vec![ShapedTextLine {
-                byte_range: line_range,
-                shaped,
-            }]
-        } else {
-            line_byte_ranges(&input.content)
-                .into_iter()
-                .map(|range| {
-                    let slice = &input.content[range.clone()];
-                    let runs = build_line_runs(
-                        slice.len(),
-                        base_run.clone(),
-                        &range,
-                        input.marked_range.as_ref(),
-                    );
-                    let shaped = window.text_system().shape_line(
-                        SharedString::from(slice.to_owned()),
-                        font_size,
-                        &runs,
-                        None,
-                    );
-                    ShapedTextLine {
-                        byte_range: range,
-                        shaped,
-                    }
+        let cached_lines = input.last_lines.as_ref().filter(|lines| {
+            !lines.is_empty()
+                && input.shape_cache.as_ref().is_some_and(|key| {
+                    key.content == input.content
+                        && key.marked_range == input.marked_range
+                        && key.font_size == font_size
+                        && key.text_rgb == input.text_rgb
+                        && key.muted_rgb == input.muted_rgb
+                        && key.placeholder == input.placeholder
                 })
-                .collect()
+        });
+
+        let (shaped_lines, reused_cache) = if let Some(cached) = cached_lines {
+            (Arc::clone(cached), true)
+        } else {
+            let text_color: Hsla = hex_rgba(input.text_rgb, 0.98).into();
+            let muted_color: Hsla = hex_rgba(input.muted_rgb, 0.72).into();
+
+            let base_run = TextRun {
+                len: 0,
+                font: style.font(),
+                color: if is_empty { muted_color } else { text_color },
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+
+            let built: Vec<ShapedTextLine> = if is_empty {
+                let placeholder_clean = input.placeholder.replace(['\r', '\n'], " ");
+                let runs = [TextRun {
+                    len: placeholder_clean.len(),
+                    ..base_run
+                }];
+                let shaped = window.text_system().shape_line(
+                    SharedString::from(placeholder_clean),
+                    font_size,
+                    &runs,
+                    None,
+                );
+                vec![ShapedTextLine {
+                    byte_range: 0..0,
+                    shaped,
+                }]
+            } else if !input.multiline {
+                let line_range = 0..input.content.len();
+                let runs = build_line_runs(
+                    input.content.len(),
+                    base_run,
+                    &line_range,
+                    input.marked_range.as_ref(),
+                );
+                let shaped = window.text_system().shape_line(
+                    SharedString::from(input.content.clone()),
+                    font_size,
+                    &runs,
+                    None,
+                );
+                vec![ShapedTextLine {
+                    byte_range: line_range,
+                    shaped,
+                }]
+            } else {
+                line_byte_ranges(&input.content)
+                    .into_iter()
+                    .map(|range| {
+                        let slice = &input.content[range.clone()];
+                        let runs = build_line_runs(
+                            slice.len(),
+                            base_run.clone(),
+                            &range,
+                            input.marked_range.as_ref(),
+                        );
+                        let shaped = window.text_system().shape_line(
+                            SharedString::from(slice.to_owned()),
+                            font_size,
+                            &runs,
+                            None,
+                        );
+                        ShapedTextLine {
+                            byte_range: range,
+                            shaped,
+                        }
+                    })
+                    .collect()
+            };
+            (Arc::new(built), false)
         };
 
         let (cursor_line_idx, cursor_x, active_line_w) = if is_empty {
@@ -1375,7 +1417,9 @@ impl Element for TextElement {
         };
 
         PrepaintState {
-            lines: shaped_lines,
+            lines: Some(shaped_lines),
+            font_size,
+            reused_cache,
             line_height,
             scroll_offset_x: scroll_x,
             cursor: cursor_quad,
@@ -1409,19 +1453,21 @@ impl Element for TextElement {
                 window.paint_quad(selection);
             }
 
-            for (idx, line) in prepaint.lines.iter().enumerate() {
-                let origin = point(
-                    bounds.left() - prepaint.scroll_offset_x,
-                    bounds.top() + prepaint.line_height * idx,
-                );
-                let _ = line.shaped.paint(
-                    origin,
-                    prepaint.line_height,
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
+            if let Some(lines) = prepaint.lines.as_ref() {
+                for (idx, line) in lines.iter().enumerate() {
+                    let origin = point(
+                        bounds.left() - prepaint.scroll_offset_x,
+                        bounds.top() + prepaint.line_height * idx,
+                    );
+                    let _ = line.shaped.paint(
+                        origin,
+                        prepaint.line_height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
             }
 
             if focus_handle.is_focused(window) {
@@ -1431,16 +1477,27 @@ impl Element for TextElement {
             }
         });
 
-        let painted_lines = std::mem::take(&mut prepaint.lines);
+        let painted_lines = prepaint.lines.take();
+        let font_size = prepaint.font_size;
+        let reused_cache = prepaint.reused_cache;
         let line_height = prepaint.line_height;
         let scroll_offset_x = prepaint.scroll_offset_x;
         self.input.update(cx, |input, _cx| {
-            input.last_lines = painted_lines;
+            if !reused_cache {
+                input.last_lines = painted_lines;
+                input.shape_cache = Some(ShapeCacheKey {
+                    content: input.content.clone(),
+                    marked_range: input.marked_range.clone(),
+                    font_size,
+                    text_rgb: input.text_rgb,
+                    muted_rgb: input.muted_rgb,
+                    placeholder: input.placeholder.clone(),
+                });
+            }
             input.last_bounds = Some(bounds);
             input.last_line_height = line_height;
             input.last_scroll_offset_x = scroll_offset_x;
             input.scroll_offset_x = scroll_offset_x;
-            input.last_shaped_content = input.content.clone();
         });
     }
 }

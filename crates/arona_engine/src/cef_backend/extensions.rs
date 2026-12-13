@@ -21,6 +21,8 @@ pub(super) struct StoredExtension {
     pub(super) id: String,
     pub(super) name: String,
     pub(super) folder_path: String,
+    #[serde(skip)]
+    pub(super) dir_key: String,
     pub(super) enabled: bool,
     #[serde(default)]
     pub(super) content_scripts: Vec<StoredContentScript>,
@@ -200,7 +202,9 @@ pub(super) fn load_profile_extensions(root_dir: &Path, profile_name: &str) -> Ve
     let mut changed = false;
     items.retain(|e| !e.folder_path.is_empty() && Path::new(&e.folder_path).join("manifest.json").is_file());
     for ext in &mut items {
-        let canonical = arona_core::extensions::compute_chromium_extension_id(Path::new(&ext.folder_path));
+        let folder = Path::new(&ext.folder_path);
+        ext.dir_key = normalize_ext_dir_key(folder);
+        let canonical = arona_core::extensions::compute_chromium_extension_id(folder);
         if ext.id != canonical {
             ext.id = canonical;
             changed = true;
@@ -312,6 +316,7 @@ pub(super) fn parse_unpacked_extension(folder_path: &str) -> Result<StoredExtens
         id: arona_core::extensions::compute_chromium_extension_id(dir),
         name,
         folder_path: folder_path.to_owned(),
+        dir_key: normalize_ext_dir_key(dir),
         enabled: true,
         content_scripts,
         web_accessible,
@@ -345,11 +350,7 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
-fn url_matches_pattern(url: &str, pattern: &str) -> bool {
-    // Parse properly: `https://bank.com:443@evil.com/` has host `evil.com`, not `bank.com`.
-    let Ok(parsed) = url::Url::parse(url) else {
-        return false;
-    };
+fn url_matches_pattern_parsed(parsed: &url::Url, pattern: &str) -> bool {
     let url_scheme = parsed.scheme();
     if url_scheme != "http" && url_scheme != "https" {
         return false;
@@ -387,27 +388,50 @@ fn url_matches_pattern(url: &str, pattern: &str) -> bool {
     wildcard_match(pat_path, url_path)
 }
 
-pub(super) fn inject_extension_content_scripts_for_url(frame: &Frame, url: &str, ext: &StoredExtension) {
+#[cfg(test)]
+fn url_matches_pattern(url: &str, pattern: &str) -> bool {
+    // Parse properly: `https://bank.com:443@evil.com/` has host `evil.com`, not `bank.com`.
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    url_matches_pattern_parsed(&parsed, pattern)
+}
+
+fn inject_extension_content_scripts_with_parsed_url(
+    frame: &Frame,
+    url: &str,
+    parsed: &url::Url,
+    ext: &StoredExtension,
+) {
+    let url_scheme = parsed.scheme();
+    if url_scheme != "http" && url_scheme != "https" {
+        return;
+    }
     let base = Path::new(&ext.folder_path);
-    let encoded_id = serde_json::to_string(&ext.id).unwrap_or_else(|_| "\"\"".into());
+    let mut encoded_id: Option<String> = None;
     for cs in &ext.content_scripts {
-        if !cs.matches.iter().any(|p| url_matches_pattern(url, p)) {
+        if !cs.matches.iter().any(|p| url_matches_pattern_parsed(parsed, p)) {
             continue;
         }
-        for css_rel in &cs.css_files {
-            if let Some(path) = resolve_ext_asset_path(base, css_rel)
-                && let Ok(css) = std::fs::read_to_string(&path)
-            {
-                let encoded_css = serde_json::to_string(&css).unwrap_or_else(|_| "\"\"".into());
-                let encoded_file = serde_json::to_string(css_rel).unwrap_or_else(|_| "\"\"".into());
-                let js = format!(
-                    "(() => {{ const root = document.head || document.documentElement; if (!root) return; const id = {encoded_id}; const file = {encoded_file}; root.querySelectorAll('style[data-arona-ext]').forEach(el => {{ if (el.getAttribute('data-arona-ext') === id && el.getAttribute('data-arona-ext-file') === file) el.remove(); }}); const s = document.createElement('style'); s.setAttribute('data-arona-ext', id); s.setAttribute('data-arona-ext-file', file); s.textContent = {encoded_css}; root.appendChild(s); }})()"
-                );
-                frame.execute_java_script(
-                    Some(&CefString::from(js.as_str())),
-                    Some(&CefString::from(url)),
-                    0,
-                );
+        if !cs.css_files.is_empty() {
+            let encoded_id = encoded_id.get_or_insert_with(|| {
+                serde_json::to_string(&ext.id).unwrap_or_else(|_| "\"\"".into())
+            });
+            for css_rel in &cs.css_files {
+                if let Some(path) = resolve_ext_asset_path(base, css_rel)
+                    && let Ok(css) = std::fs::read_to_string(&path)
+                {
+                    let encoded_css = serde_json::to_string(&css).unwrap_or_else(|_| "\"\"".into());
+                    let encoded_file = serde_json::to_string(css_rel).unwrap_or_else(|_| "\"\"".into());
+                    let js = format!(
+                        "(() => {{ const root = document.head || document.documentElement; if (!root) return; const id = {encoded_id}; const file = {encoded_file}; root.querySelectorAll('style[data-arona-ext]').forEach(el => {{ if (el.getAttribute('data-arona-ext') === id && el.getAttribute('data-arona-ext-file') === file) el.remove(); }}); const s = document.createElement('style'); s.setAttribute('data-arona-ext', id); s.setAttribute('data-arona-ext-file', file); s.textContent = {encoded_css}; root.appendChild(s); }})()"
+                    );
+                    frame.execute_java_script(
+                        Some(&CefString::from(js.as_str())),
+                        Some(&CefString::from(url)),
+                        0,
+                    );
+                }
             }
         }
         // Isolated-world scripts must not run in the page's main world (page JS could read
@@ -429,6 +453,16 @@ pub(super) fn inject_extension_content_scripts_for_url(frame: &Frame, url: &str,
     }
 }
 
+pub(super) fn inject_extension_content_scripts_for_url(frame: &Frame, url: &str, ext: &StoredExtension) {
+    if ext.content_scripts.is_empty() {
+        return;
+    }
+    let Ok(parsed) = url::Url::parse(url) else {
+        return;
+    };
+    inject_extension_content_scripts_with_parsed_url(frame, url, &parsed, ext);
+}
+
 pub(super) fn inject_matching_extension_scripts(
     frame: &Frame,
     url: &str,
@@ -437,28 +471,35 @@ pub(super) fn inject_matching_extension_scripts(
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return;
     }
+    let mut parsed_url: Option<url::Url> = None;
     for ext in extensions {
-        if !ext.enabled {
+        if !ext.enabled || ext.content_scripts.is_empty() {
             continue;
         }
-        let base = Path::new(&ext.folder_path);
         // Skip fallback JS injection if Chromium's native extension runtime already loaded this extension.
-        let key = normalize_ext_dir_key(base);
+        let key = &ext.dir_key;
         if CEF_STARTUP_EXT_KEYS
             .get()
-            .is_some_and(|loaded| loaded.contains(&key))
-            || key.contains("/cef/profile_") && key.contains("/extensions/")
+            .is_some_and(|loaded| loaded.contains(key.as_str()))
+            || (key.contains("/cef/profile_") && key.contains("/extensions/"))
             || key.contains("/cef/default/extensions/")
         {
             continue;
         }
-        inject_extension_content_scripts_for_url(frame, url, ext);
+        let parsed = match parsed_url.as_ref() {
+            Some(p) => p,
+            None => match url::Url::parse(url) {
+                Ok(p) => parsed_url.insert(p),
+                Err(_) => return,
+            },
+        };
+        inject_extension_content_scripts_with_parsed_url(frame, url, parsed, ext);
     }
 }
 
 pub(super) fn resolve_extension_for_hot_inject(
     user_data_dir: &Path,
-    extensions_cache: &Arc<RwLock<HashMap<String, Vec<StoredExtension>>>>,
+    extensions_cache: &Arc<RwLock<HashMap<String, Arc<Vec<StoredExtension>>>>>,
     profile_name: &str,
     extension_id: &str,
 ) -> Option<StoredExtension> {
@@ -473,7 +514,7 @@ pub(super) fn resolve_extension_for_hot_inject(
             *entry = parsed.clone();
             extensions_cache
                 .write()
-                .insert(profile_name.to_owned(), loaded);
+                .insert(profile_name.to_owned(), Arc::new(loaded));
             return Some(parsed);
         }
         return Some(entry.clone());
@@ -698,7 +739,7 @@ fn inject_arona_ext_html_shim(bytes: Vec<u8>, ext_id: &str) -> Vec<u8> {
 
 wrap_scheme_handler_factory! {
     pub(super) struct AronaExtSchemeHandlerFactory {
-        extensions: Arc<RwLock<HashMap<String, Vec<StoredExtension>>>>,
+        extensions: Arc<RwLock<HashMap<String, Arc<Vec<StoredExtension>>>>>,
     }
 
     impl SchemeHandlerFactory {
@@ -733,7 +774,7 @@ wrap_scheme_handler_factory! {
                 let guard = self.extensions.read();
                 guard
                     .values()
-                    .flatten()
+                    .flat_map(|v| v.iter())
                     .find(|e| e.enabled && e.id.eq_ignore_ascii_case(&ext_id))
                     .map(|e| (Some(e.folder_path.clone()), e.web_accessible.clone()))
                     .unwrap_or_default()

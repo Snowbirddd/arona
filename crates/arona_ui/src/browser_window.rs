@@ -1,7 +1,7 @@
 //! Main `BrowserWindow` root view driving GPUI spring motion, WebView2 bounds lockstep,
 //! async WebEvent consumption, auto-archive sweeps, and global browser shortcuts.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
@@ -97,6 +97,7 @@ pub struct BrowserWindow {
     pub drag_over_split_zone: bool,
     pub(crate) last_media_snapshot: Option<crate::sidebar::MediaSnapshot>,
     pub(crate) media_settled: Rc<Cell<bool>>,
+    pub(crate) settled_folders: Rc<RefCell<HashSet<FolderId>>>,
     pub seen_tab_ids: HashSet<TabId>,
     pub last_space_id: Option<SpaceId>,
     pub space_switch_seq: u64,
@@ -501,6 +502,7 @@ impl BrowserWindow {
             drag_over_split_zone: false,
             last_media_snapshot: None,
             media_settled: Rc::new(Cell::new(false)),
+            settled_folders: Rc::new(RefCell::new(HashSet::new())),
             seen_tab_ids: HashSet::new(),
             last_space_id: None,
             space_switch_seq: 0,
@@ -548,6 +550,7 @@ impl BrowserWindow {
             zoom_target,
             drag_split_target,
             active_tid,
+            animate_tab_switch,
         ) = {
             let ctrl = self.controller.read(cx);
             set_tokens(resolve(&ctrl.data, ctrl.data.active_space_id));
@@ -589,6 +592,7 @@ impl BrowserWindow {
                 if zoom_on { 1.0 } else { 0.0 },
                 drag_split,
                 ctrl.data.active_tab_id(),
+                internal_open || !active_is_web,
             )
         };
 
@@ -606,8 +610,12 @@ impl BrowserWindow {
 
         if self.last_active_tab_id != active_tid {
             if self.last_active_tab_id.is_some() {
-                self.tab_switch_spring.snap(0.0);
-                self.tab_switch_spring.set_target(1.0);
+                if animate_tab_switch {
+                    self.tab_switch_spring.snap(0.0);
+                    self.tab_switch_spring.set_target(1.0);
+                } else {
+                    self.tab_switch_spring.snap(1.0);
+                }
             }
             self.last_active_tab_id = active_tid;
         }
@@ -663,7 +671,7 @@ impl BrowserWindow {
         }
         self.anim_scheduled = true;
         let weak = cx.weak_entity();
-        window.on_next_frame(move |window, cx| {
+        window.on_next_frame(move |_window, cx| {
             let _ = weak.update(cx, |this, cx| {
                 this.anim_scheduled = false;
                 let dt = this.clock.tick();
@@ -681,7 +689,6 @@ impl BrowserWindow {
                 active |= this.sidebar_bg_spring.step_scaled(dt, dur_scale, reduced);
                 active |= this.accent_spring.step_scaled(dt, dur_scale, reduced);
 
-                sync_webview_bounds(this, window, cx);
                 if !active {
                     this.clock.reset();
                 }
@@ -703,7 +710,13 @@ impl BrowserWindow {
 
     /// Polled while the top bar auto-hides or the sidebar is collapsed: the CEF child HWND
     /// swallows GPUI mouse moves, so both reveal zones also follow the Win32 cursor.
-    fn sync_auto_hide_top_bar_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Returns `None` when the monitor should stop, or `Some(next_interval)` to keep polling.
+    fn sync_auto_hide_top_bar_cursor(
+        &mut self,
+        last_cursor: &mut Option<(f32, f32)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Duration> {
         let (hide_top_bar, collapsed, sidebar_width, popups) = {
             let ctrl = self.controller.read(cx);
             (
@@ -724,6 +737,9 @@ impl BrowserWindow {
         let keep = !self.window_minimized && (hide_top_bar || collapsed);
         // An open popup (e.g. a row's context menu) holds both in place.
         let probe = if keep && !popup_open { cursor_in_client_win32(window) } else { None };
+        let raw_pos = probe.and_then(|(p, _)| p);
+        let cursor_moved = raw_pos != *last_cursor;
+        *last_cursor = raw_pos;
         let mut changed = false;
         if !keep || probe.is_some() {
             let (pos, lbutton) = probe.unwrap_or((None, false));
@@ -739,7 +755,17 @@ impl BrowserWindow {
             self.ensure_motion_loop(window, cx);
             cx.notify();
         }
-        keep
+        if !keep {
+            return None;
+        }
+        let reveals_active =
+            self.top_bar_hover_reveal || !matches!(self.sidebar_reveal, Reveal::Hidden);
+        let interval_ms = if !window.is_window_active() || (!reveals_active && !cursor_moved) {
+            180
+        } else {
+            40
+        };
+        Some(Duration::from_millis(interval_ms))
     }
 
     fn ensure_auto_hide_top_bar_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -755,22 +781,25 @@ impl BrowserWindow {
         };
         self.auto_hide_monitor_active = true;
         cx.spawn(async move |_this, cx| {
+            let mut interval = Duration::from_millis(40);
+            let mut last_cursor = None;
             loop {
-                cx.background_executor().timer(Duration::from_millis(40)).await;
-                let keep = cx.update(|cx| {
+                cx.background_executor().timer(interval).await;
+                let next = cx.update(|cx| {
                     win_handle
                         .update(cx, |bw, window, cx| {
-                            let keep = bw.sync_auto_hide_top_bar_cursor(window, cx);
-                            if !keep {
+                            let next = bw.sync_auto_hide_top_bar_cursor(&mut last_cursor, window, cx);
+                            if next.is_none() {
                                 bw.auto_hide_monitor_active = false;
                             }
-                            keep
+                            next
                         })
-                        .unwrap_or(false)
+                        .unwrap_or(None)
                 });
-                if !keep {
+                let Some(d) = next else {
                     break;
-                }
+                };
+                interval = d;
             }
         })
         .detach();
@@ -941,11 +970,12 @@ impl Render for BrowserWindow {
             sb_w,
             toast_alpha,
             accent,
+            &theme,
             window.is_maximized(),
             cx,
         );
-        let top_bar_el = render_top_bar(self, top_bar_h, accent, window, cx);
-        let content_el = render_content_body(self, find_h, frame_bg, accent, window, cx);
+        let top_bar_el = render_top_bar(self, top_bar_h, accent, &theme, window, cx);
+        let content_el = render_content_body(self, find_h, frame_bg, accent, &theme, window, cx);
         let drawer_el = render_drawer(self, dr_w, window, cx);
         let inline_peek_el =
             crate::inline_peek::render_inline_peek_overlay(self, frame_bg, accent, &theme, window, cx);

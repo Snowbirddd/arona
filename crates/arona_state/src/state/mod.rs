@@ -263,6 +263,125 @@ pub struct PendingPasswordSave {
     pub is_update: bool,
 }
 
+struct SaveSlot {
+    pending: Option<(PathBuf, BrowserData)>,
+    ack_waiters: Vec<flume::Sender<()>>,
+    shutdown: bool,
+}
+
+/// Dedicated background writer thread with a latest-wins slot so coalesced saves
+/// serialize cleanly in order without spawning an OS thread per mutation.
+struct StateWriter {
+    shared: Arc<(parking_lot::Mutex<SaveSlot>, parking_lot::Condvar)>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StateWriter {
+    fn new() -> Self {
+        let shared = Arc::new((
+            parking_lot::Mutex::new(SaveSlot {
+                pending: None,
+                ack_waiters: Vec::new(),
+                shutdown: false,
+            }),
+            parking_lot::Condvar::new(),
+        ));
+        let worker_shared = Arc::clone(&shared);
+        let thread = std::thread::Builder::new()
+            .name("arona-state-writer".into())
+            .spawn(move || {
+                let (lock, cvar) = &*worker_shared;
+                loop {
+                    let (job, waiters, stop) = {
+                        let mut guard = lock.lock();
+                        while guard.pending.is_none()
+                            && guard.ack_waiters.is_empty()
+                            && !guard.shutdown
+                        {
+                            cvar.wait(&mut guard);
+                        }
+                        (
+                            guard.pending.take(),
+                            std::mem::take(&mut guard.ack_waiters),
+                            guard.shutdown,
+                        )
+                    };
+                    if let Some((path, snapshot)) = job
+                        && let Err(err) = store::save(&path, &snapshot)
+                    {
+                        tracing::warn!("failed to save workspace state: {err}");
+                    }
+                    for tx in waiters {
+                        let _ = tx.send(());
+                    }
+                    if stop {
+                        break;
+                    }
+                }
+            })
+            .ok();
+        Self { shared, thread }
+    }
+
+    fn enqueue(&self, path: PathBuf, snapshot: BrowserData) {
+        if self.thread.is_none() {
+            if let Err(err) = store::save(&path, &snapshot) {
+                tracing::warn!("failed to save workspace state: {err}");
+            }
+            return;
+        }
+        let (lock, cvar) = &*self.shared;
+        let mut guard = lock.lock();
+        guard.pending = Some((path, snapshot));
+        cvar.notify_one();
+    }
+
+    fn flush_sync(&self, path: PathBuf, snapshot: BrowserData) {
+        if self.thread.is_none() {
+            if let Err(err) = store::save(&path, &snapshot) {
+                tracing::warn!("failed to save workspace state: {err}");
+            }
+            return;
+        }
+        let (tx, rx) = flume::bounded(1);
+        {
+            let (lock, cvar) = &*self.shared;
+            let mut guard = lock.lock();
+            guard.pending = Some((path, snapshot));
+            guard.ack_waiters.push(tx);
+            cvar.notify_one();
+        }
+        let _ = rx.recv();
+    }
+}
+
+impl Drop for StateWriter {
+    fn drop(&mut self) {
+        {
+            let (lock, cvar) = &*self.shared;
+            let mut guard = lock.lock();
+            guard.shutdown = true;
+            cvar.notify_one();
+        }
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn merge_unique_by_id<T>(dst: &mut Vec<T>, src: Vec<T>, id: fn(&T) -> Uuid) {
+    if dst.is_empty() {
+        *dst = src;
+        return;
+    }
+    let mut seen: HashSet<Uuid> = dst.iter().map(id).collect();
+    for item in src {
+        if seen.insert(id(&item)) {
+            dst.push(item);
+        }
+    }
+}
+
 /// Owns all browser workspace state, WebEngine handle, adblock shield, and popup coordination.
 pub struct BrowserController {
     pub data: BrowserData,
@@ -284,6 +403,9 @@ pub struct BrowserController {
     pub(crate) reauth_until: Option<std::time::Instant>,
     /// Source key of the ad-block build in flight, so repeated syncs don't start another.
     pub(crate) adblock_pending_key: std::cell::Cell<u64>,
+    /// Full-list ad-block engine spawned on a background thread at startup.
+    pub(crate) startup_adblock:
+        std::cell::RefCell<Option<(u64, std::thread::JoinHandle<AdblockEngine>)>>,
     pub browser_profiles: Vec<DetectedBrowserProfile>,
     pub last_import_summary: Option<String>,
     pub confirm_clear_passwords: bool,
@@ -359,7 +481,8 @@ pub struct BrowserController {
     pub sync_config_path: PathBuf,
     pub sync_status_msg: Option<String>,
     pub sync_busy: bool,
-    save_seq: u64,
+    save_scheduled: bool,
+    state_writer: StateWriter,
     pub dirty: bool,
     /// Shortcut id waiting for a new key chord in Settings > Keyboard Shortcuts.
     pub recording_shortcut: Option<&'static str>,
@@ -513,6 +636,7 @@ impl BrowserController {
             revealed_password_ids: HashSet::new(),
             reauth_until: None,
             adblock_pending_key: std::cell::Cell::new(0),
+            startup_adblock: std::cell::RefCell::new(None),
             browser_profiles: Vec::new(),
             last_import_summary: None,
             confirm_clear_passwords: false,
@@ -579,9 +703,43 @@ impl BrowserController {
             sync_config_path,
             sync_status_msg: None,
             sync_busy: false,
-            save_seq: 0,
+            save_scheduled: false,
+            state_writer: StateWriter::new(),
             dirty: false,
             recording_shortcut: None,
+        }
+    }
+
+    /// Attaches the startup full-list ad-block build so `EnvironmentReady` awaits it before
+    /// creating restored tab views.
+    pub fn set_startup_adblock_build(
+        &mut self,
+        source_key: u64,
+        handle: std::thread::JoinHandle<AdblockEngine>,
+    ) {
+        *self.startup_adblock.borrow_mut() = Some((source_key, handle));
+    }
+
+    /// Applies the startup background ad-block build if finished, or blocks when `wait` is true.
+    pub(crate) fn apply_startup_adblock_if_ready(&self, wait: bool) {
+        let Ok(mut slot) = self.startup_adblock.try_borrow_mut() else {
+            return;
+        };
+        let Some((key, handle)) = slot.take() else {
+            return;
+        };
+        if !wait && !handle.is_finished() {
+            *slot = Some((key, handle));
+            return;
+        }
+        drop(slot);
+        if let Ok(engine) = handle.join() {
+            let current_key = self.adblock.read().source_key();
+            if current_key == 0 || self.data.adblock_source_key() == key {
+                let next = Arc::new(engine);
+                *self.adblock.write() = Arc::clone(&next);
+                self.engine.update_adblock(next);
+            }
         }
     }
 
@@ -605,21 +763,13 @@ impl BrowserController {
         cx.spawn(async move |this, cx| {
             if let Ok((vault, sync_cfg, favs, ext_icons)) = rx.recv_async().await {
                 let _ = this.update(cx, |ctrl, cx| {
-                    for entry in vault.entries {
-                        if !ctrl.password_vault.entries.iter().any(|e| e.id == entry.id) {
-                            ctrl.password_vault.entries.push(entry);
-                        }
-                    }
-                    for addr in vault.addresses {
-                        if !ctrl.password_vault.addresses.iter().any(|a| a.id == addr.id) {
-                            ctrl.password_vault.addresses.push(addr);
-                        }
-                    }
-                    for card in vault.cards {
-                        if !ctrl.password_vault.cards.iter().any(|c| c.id == card.id) {
-                            ctrl.password_vault.cards.push(card);
-                        }
-                    }
+                    merge_unique_by_id(&mut ctrl.password_vault.entries, vault.entries, |e| e.id);
+                    merge_unique_by_id(
+                        &mut ctrl.password_vault.addresses,
+                        vault.addresses,
+                        |a| a.id,
+                    );
+                    merge_unique_by_id(&mut ctrl.password_vault.cards, vault.cards, |c| c.id);
                     if ctrl.sync_config.server_url.is_empty() && !ctrl.sync_config.is_configured() {
                         ctrl.sync_config = sync_cfg;
                     }
@@ -673,42 +823,34 @@ impl BrowserController {
             self.dirty = false;
             let path = self.store_path.clone();
             let snapshot = self.data.persisted();
-            std::thread::spawn(move || {
-                if let Err(err) = store::save(&path, &snapshot) {
-                    tracing::warn!("failed to save workspace state: {err}");
-                }
-            });
+            self.state_writer.enqueue(path, snapshot);
         }
     }
 
     pub fn force_save(&mut self) {
         self.dirty = false;
         let snapshot = self.data.persisted();
-        if let Err(err) = store::save(&self.store_path, &snapshot) {
-            tracing::warn!("failed to save workspace state: {err}");
-        }
+        self.state_writer
+            .flush_sync(self.store_path.clone(), snapshot);
     }
 
     pub fn save_now(&mut self) {
-        self.dirty = false;
-        let snapshot = self.data.persisted();
-        if let Err(err) = store::save(&self.store_path, &snapshot) {
-            tracing::warn!("failed to save workspace state: {err}");
-        }
+        self.force_save();
     }
 
     pub fn mark_dirty(&mut self, cx: &mut Context<Self>) {
         self.dirty = true;
-        self.save_seq = self.save_seq.wrapping_add(1);
-        let seq = self.save_seq;
+        if self.save_scheduled {
+            return;
+        }
+        self.save_scheduled = true;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(350))
+                .timer(Duration::from_secs(2))
                 .await;
             let _ = this.update(cx, |ctrl, _| {
-                if ctrl.save_seq == seq {
-                    ctrl.save_if_dirty();
-                }
+                ctrl.save_scheduled = false;
+                ctrl.save_if_dirty();
             });
         })
         .detach();
@@ -721,7 +863,7 @@ impl BrowserController {
         if theme.name == arona_core::model::CUSTOM_THEME_NAME {
             self.data.custom_theme = Some(theme.clone());
         }
-        self.save_now();
+        self.mark_dirty(cx);
         let label = self.data.theme_label(&theme.name);
         self.show_toast(format!("Space color saved: {label}"), cx);
     }

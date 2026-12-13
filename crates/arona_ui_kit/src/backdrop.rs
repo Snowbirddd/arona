@@ -40,12 +40,11 @@ fn capture_and_blur(area: [i32; 4]) -> Option<(Vec<u8>, usize, usize)> {
     if w < 8 || h < 8 || w > 8192 || h > 8192 {
         return None;
     }
-    let bgra = capture(x, y, w, h)?;
-    Some(shrink_and_blur(&bgra, w as usize, h as usize))
+    capture_with(x, y, w, h, |bgra| shrink_and_blur(bgra, w as usize, h as usize))
 }
 
 #[cfg(windows)]
-fn capture(x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u8>> {
+fn capture_with<R>(x: i32, y: i32, w: i32, h: i32, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
     use std::ffi::c_void;
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection,
@@ -78,12 +77,16 @@ fn capture(x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u8>> {
                 // and honors WDA_EXCLUDEFROMCAPTURE on the Command Bar window.
                 let copied = BitBlt(mem, 0, 0, w, h, Some(screen), x, y, SRCCOPY).is_ok();
                 let _ = GdiFlush();
-                let pixels = copied.then(|| {
-                    std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize).to_vec()
+                let out = copied.then(|| {
+                    let bgra = std::slice::from_raw_parts(
+                        bits as *const u8,
+                        (w as usize) * (h as usize) * 4,
+                    );
+                    f(bgra)
                 });
                 SelectObject(mem, old);
                 let _ = DeleteObject(bitmap.into());
-                pixels
+                out
             }
             _ => None,
         };
@@ -94,12 +97,18 @@ fn capture(x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u8>> {
 }
 
 #[cfg(not(windows))]
-fn capture(_x: i32, _y: i32, _w: i32, _h: i32) -> Option<Vec<u8>> {
+fn capture_with<R>(
+    _x: i32,
+    _y: i32,
+    _w: i32,
+    _h: i32,
+    _f: impl FnOnce(&[u8]) -> R,
+) -> Option<R> {
     None
 }
 
 /// Top-down BGRA (`w * h * 4` bytes) -> top-down BGR, shrunk by `SHRINK` (2x2 tap average per cell
-/// for low CPU overhead during live updates), then smoothed with two 3x3 box passes.
+/// for low CPU overhead during live updates), then smoothed with two separable 3x3 box passes.
 fn shrink_and_blur(bgra: &[u8], w: usize, h: usize) -> (Vec<u8>, usize, usize) {
     let sw = (w / SHRINK).max(1);
     let sh = (h / SHRINK).max(1);
@@ -127,24 +136,47 @@ fn shrink_and_blur(bgra: &[u8], w: usize, h: usize) -> (Vec<u8>, usize, usize) {
             cur[o + 2] = (sum[2] / 4) as u8;
         }
     }
+    let mut scratch = vec![0u8; cur.len()];
     for _ in 0..2 {
-        let mut next = cur.clone();
+        // Horizontal 1D 3-tap box pass: cur -> scratch
         for y in 0..sh {
+            let row = y * sw * 3;
             for x in 0..sw {
-                for c in 0..3 {
-                    let mut total = 0u32;
-                    let mut count = 0u32;
-                    for ny in y.saturating_sub(1)..=(y + 1).min(sh - 1) {
-                        for nx in x.saturating_sub(1)..=(x + 1).min(sw - 1) {
-                            total += cur[(ny * sw + nx) * 3 + c] as u32;
-                            count += 1;
-                        }
-                    }
-                    next[(y * sw + x) * 3 + c] = (total / count) as u8;
+                let x0 = x.saturating_sub(1);
+                let x1 = (x + 1).min(sw - 1);
+                let count = (x1 - x0 + 1) as u32;
+                let mut sum = [0u32; 3];
+                for nx in x0..=x1 {
+                    let i = row + nx * 3;
+                    sum[0] += cur[i] as u32;
+                    sum[1] += cur[i + 1] as u32;
+                    sum[2] += cur[i + 2] as u32;
                 }
+                let o = row + x * 3;
+                scratch[o] = (sum[0] / count) as u8;
+                scratch[o + 1] = (sum[1] / count) as u8;
+                scratch[o + 2] = (sum[2] / count) as u8;
             }
         }
-        cur = next;
+        // Vertical 1D 3-tap box pass: scratch -> cur
+        for y in 0..sh {
+            let y0 = y.saturating_sub(1);
+            let y1 = (y + 1).min(sh - 1);
+            let count = (y1 - y0 + 1) as u32;
+            for x in 0..sw {
+                let mut sum = [0u32; 3];
+                for ny in y0..=y1 {
+                    let i = (ny * sw + x) * 3;
+                    sum[0] += scratch[i] as u32;
+                    sum[1] += scratch[i + 1] as u32;
+                    sum[2] += scratch[i + 2] as u32;
+                }
+                let o = (y * sw + x) * 3;
+                cur[o] = (sum[0] / count) as u8;
+                cur[o + 1] = (sum[1] / count) as u8;
+                cur[o + 2] = (sum[2] / count) as u8;
+            }
+        }
     }
     (cur, sw, sh)
 }

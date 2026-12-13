@@ -5,6 +5,7 @@
 //! injection via built-in uBlock-compatible scriptlet resources).
 
 use std::collections::HashSet;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use adblock::Engine as BraveEngine;
@@ -265,8 +266,10 @@ fn mime_resource(name: &str, aliases: &[&str], mime: MimeType, bytes: &[u8]) -> 
 /// Core Brave / uBlock Origin compatible scriptlet & redirect resources so `##+js(...)`
 /// rules in uBlock filters, EasyList, and AdGuard Base defuse popunders & anti-adblock scripts
 /// at `document_start` before `window.open` ever fires.
-fn builtin_resources() -> Vec<Resource> {
-    vec![
+fn builtin_resources() -> &'static [Resource] {
+    static RESOURCES: OnceLock<Vec<Resource>> = OnceLock::new();
+    RESOURCES.get_or_init(|| {
+        vec![
         // 1. no-window-open-if (nowoif / AdGuard prevent-window-open): blocks scripted window.open popunders
         scriptlet_resource(
             "no-window-open-if.js",
@@ -853,7 +856,8 @@ fn builtin_resources() -> Vec<Resource> {
             MimeType::ImageGif,
             b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;",
         ),
-    ]
+        ]
+    })
 }
 
 /// Compiled Brave Shields adblocker & tracker shield.
@@ -914,10 +918,11 @@ fn translate_adguard_scriptlet(line: &str) -> Option<String> {
 /// `popup_rules`, and collects `@@||host^$document` allowlisted hosts.
 fn preprocess_filter_lines<'a>(
     lines: impl IntoIterator<Item = &'a str>,
+    capacity_hint: usize,
     popup_rules: &mut Vec<String>,
     allowlisted_hosts: &mut HashSet<String>,
 ) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(capacity_hint);
     for raw in lines {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('!') || line.starts_with('[') {
@@ -963,20 +968,24 @@ fn preprocess_filter_lines<'a>(
             && !line.contains("#@#")
             && let Some(dollar) = line.rfind('$')
         {
-            let opts: Vec<&str> = line[dollar + 1..].split(',').map(str::trim).collect();
-            if opts.iter().any(|o| {
-                o.eq_ignore_ascii_case("popup") || o.eq_ignore_ascii_case("popunder")
-            }) {
-                let remaining: Vec<&str> = opts
-                    .into_iter()
-                    .filter(|o| {
-                        !o.eq_ignore_ascii_case("popup") && !o.eq_ignore_ascii_case("popunder")
-                    })
-                    .collect();
-                let mut rule = line[..dollar].to_owned();
-                if !remaining.is_empty() {
-                    rule.push('$');
-                    rule.push_str(&remaining.join(","));
+            let opts_str = &line[dollar + 1..];
+            let has_popup = (opts_str.contains("popup")
+                || opts_str.contains("popunder")
+                || opts_str.bytes().any(|b| b.is_ascii_uppercase()))
+                && opts_str.split(',').map(str::trim).any(|o| {
+                    o.eq_ignore_ascii_case("popup") || o.eq_ignore_ascii_case("popunder")
+                });
+            if has_popup {
+                let mut rule = String::with_capacity(line.len());
+                rule.push_str(&line[..dollar]);
+                let mut wrote_opt = false;
+                for opt in opts_str.split(',').map(str::trim) {
+                    if opt.eq_ignore_ascii_case("popup") || opt.eq_ignore_ascii_case("popunder") {
+                        continue;
+                    }
+                    rule.push(if wrote_opt { ',' } else { '$' });
+                    rule.push_str(opt);
+                    wrote_opt = true;
                 }
                 popup_rules.push(rule);
                 continue;
@@ -1040,6 +1049,7 @@ impl AdblockEngine {
         for list_text in filter_lists {
             let cleaned = preprocess_filter_lines(
                 list_text.lines(),
+                list_text.len(),
                 &mut popup_rules,
                 &mut allowlisted_hosts,
             );
@@ -1083,8 +1093,10 @@ impl AdblockEngine {
                     .filter(|r| r.starts_with("@@") && !r.contains('$'))
                     .cloned(),
             );
+            let custom_hint: usize = normalized.iter().map(|r| r.len() + 1).sum();
             let cleaned = preprocess_filter_lines(
                 normalized.iter().map(String::as_str),
+                custom_hint,
                 &mut popup_rules,
                 &mut allowlisted_hosts,
             );
@@ -1111,7 +1123,7 @@ impl AdblockEngine {
         }
 
         let mut engine = BraveEngine::new_with_filter_set(filter_set);
-        engine.use_resources(builtin_resources());
+        engine.use_resources(builtin_resources().iter().cloned());
         let popup_engine = BraveEngine::new_with_filter_set(popup_set);
 
         Self {
@@ -1458,19 +1470,31 @@ impl AdblockEngine {
     /// Returns `(cosmetic_css, scriptlet_js)` from Brave's `url_cosmetic_resources(url)`
     /// without unconditional generic class/id CSS megasheets.
     pub fn cosmetic_and_scriptlets_for_url(&self, url: &str) -> (String, String) {
+        let (css, script, _) = self.cosmetic_and_scriptlets_with_generichide_for_url(url);
+        (css, script)
+    }
+
+    /// Returns `(cosmetic_css, scriptlet_js, generichide)` from a single Brave
+    /// `url_cosmetic_resources(url)` lookup. `generichide` is `true` when generic
+    /// cosmetic hiding should not run (disabled, non-web URL, allowlisted, or `$generichide`).
+    pub fn cosmetic_and_scriptlets_with_generichide_for_url(
+        &self,
+        url: &str,
+    ) -> (String, String, bool) {
         if !self.enabled {
-            return (String::new(), String::new());
+            return (String::new(), String::new(), true);
         }
         let trimmed = url.trim();
         if !crate::url_util::is_web_url(trimmed) {
-            return (String::new(), String::new());
+            return (String::new(), String::new(), true);
         }
         if let Some(host) = extract_host(trimmed)
             && self.is_host_allowlisted(&host)
         {
-            return (String::new(), String::new());
+            return (String::new(), String::new(), true);
         }
         let res = self.engine.url_cosmetic_resources(trimmed);
+        let generichide = !self.cosmetic_filtering || res.generichide;
         let css = if !self.cosmetic_filtering {
             String::new()
         } else {
@@ -1503,7 +1527,7 @@ impl AdblockEngine {
                 script.push_str(&proc_js);
             }
         }
-        (css, script)
+        (css, script, generichide)
     }
 
     /// Returns `true` iff cosmetic filtering is enabled, `url` is HTTP(S), its host is not

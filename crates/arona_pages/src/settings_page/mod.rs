@@ -76,6 +76,8 @@ pub struct SettingsInputs {
     pub editing_card: Option<Uuid>,
     last_space: Option<SpaceId>,
     last_sync_snapshot: Option<(String, String, String)>,
+    last_colors: Option<(u32, u32, u32, u32, u32)>,
+    cached_default_browser: Option<(bool, std::time::Instant)>,
 }
 
 impl SettingsInputs {
@@ -270,6 +272,8 @@ impl SettingsInputs {
             editing_card: None,
             last_space: None,
             last_sync_snapshot: None,
+            last_colors: None,
+            cached_default_browser: None,
         };
 
         (
@@ -284,6 +288,18 @@ impl SettingsInputs {
                 sub_media_exclude,
             ],
         )
+    }
+
+    pub(super) fn is_default_browser_cached(&mut self) -> bool {
+        const TTL: std::time::Duration = std::time::Duration::from_secs(5);
+        if let Some((cached, at)) = self.cached_default_browser
+            && at.elapsed() < TTL
+        {
+            return cached;
+        }
+        let val = arona_core::default_browser::is_default_browser();
+        self.cached_default_browser = Some((val, std::time::Instant::now()));
+        val
     }
 
     pub fn sync_from_state(
@@ -315,45 +331,48 @@ impl SettingsInputs {
             )
         };
 
-        for tf in [
-            &self.space_name,
-            &self.new_profile_name,
-            &self.password_search,
-            &self.settings_search,
-            &self.new_pw_url,
-            &self.new_pw_user,
-            &self.new_pw_pass,
-            &self.history_search,
-            &self.adblock_rule,
-            &self.filter_list_url,
-            &self.import_csv_path,
-            &self.import_folder_path,
-            &self.gecko_primary_pw,
-            &self.theme_name,
-            &self.pin_hex,
-            &self.cmdbar_placeholder,
-            &self.extension_store_input,
-            &self.air_traffic_pattern,
-            &self.live_folder_url,
-            &self.media_exclude_host,
-            &self.sync_server_url,
-            &self.sync_auth_token,
-            &self.sync_passphrase,
-        ]
-        .into_iter()
-        .chain(&self.address_fields)
-        .chain(&self.card_fields)
-        {
-            tf.update(cx, |input, cx| {
-                input.set_colors(
-                    theme.frame_bg,
-                    theme.border,
-                    theme.accent,
-                    theme.text_primary,
-                    theme.text_muted,
-                    cx,
-                );
-            });
+        let colors = (
+            theme.frame_bg,
+            theme.border,
+            theme.accent,
+            theme.text_primary,
+            theme.text_muted,
+        );
+        if self.last_colors != Some(colors) {
+            self.last_colors = Some(colors);
+            for tf in [
+                &self.space_name,
+                &self.new_profile_name,
+                &self.password_search,
+                &self.settings_search,
+                &self.new_pw_url,
+                &self.new_pw_user,
+                &self.new_pw_pass,
+                &self.history_search,
+                &self.adblock_rule,
+                &self.filter_list_url,
+                &self.import_csv_path,
+                &self.import_folder_path,
+                &self.gecko_primary_pw,
+                &self.theme_name,
+                &self.pin_hex,
+                &self.cmdbar_placeholder,
+                &self.extension_store_input,
+                &self.air_traffic_pattern,
+                &self.live_folder_url,
+                &self.media_exclude_host,
+                &self.sync_server_url,
+                &self.sync_auth_token,
+                &self.sync_passphrase,
+            ]
+            .into_iter()
+            .chain(&self.address_fields)
+            .chain(&self.card_fields)
+            {
+                tf.update(cx, |input, cx| {
+                    input.set_colors(colors.0, colors.1, colors.2, colors.3, colors.4, cx);
+                });
+            }
         }
 
         if self

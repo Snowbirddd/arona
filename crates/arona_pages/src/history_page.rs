@@ -5,7 +5,7 @@ use crate::theme_util::ink;
 use arona_core::url_util::display_host;
 use arona_core::{HistoryEntry, SpaceTheme};
 use arona_motion::ColorRgba;
-use chrono::{DateTime, Local, NaiveDate};
+use chrono::{DateTime, Local, NaiveDate, Utc};
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, InteractiveElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px,
@@ -48,6 +48,16 @@ fn active_theme(controller: &Entity<BrowserController>, cx: &Context<PagesView>)
     arona_core::appearance::active_theme(&controller.read(cx).data)
 }
 
+/// Zero-allocation ASCII case-insensitive substring check.
+pub(crate) fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    let h = haystack.as_bytes();
+    h.len() >= n.len() && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
 fn day_label(day: NaiveDate, today: NaiveDate) -> String {
     match (today - day).num_days() {
         0 => "Today".to_owned(),
@@ -71,27 +81,50 @@ pub fn render_history_page(
     if let Some(inputs) = win.history_inputs.as_ref() {
         inputs.sync_colors(&win.controller, cx);
     }
-    let query = search_input.read(cx).text().trim().to_ascii_lowercase();
-
     let theme = active_theme(&win.controller, cx);
-    let (total, confirm_clear, mut matches): (usize, bool, Vec<HistoryEntry>) = {
+    let (query_is_empty, total, confirm_clear, match_count, matches): (
+        bool,
+        usize,
+        bool,
+        usize,
+        Vec<HistoryEntry>,
+    ) = {
+        let query = search_input.read(cx).text().trim();
+        let query_is_empty = query.is_empty();
         let ctrl = win.controller.read(cx);
-        let matches = ctrl
+        let mut indexed: Vec<(DateTime<Utc>, usize)> = ctrl
             .data
             .history
             .iter()
-            .filter(|h| {
-                query.is_empty()
-                    || h.title.to_ascii_lowercase().contains(&query)
-                    || h.url.to_ascii_lowercase().contains(&query)
+            .enumerate()
+            .filter(|(_, h)| {
+                query_is_empty
+                    || contains_ascii_ci(&h.title, query)
+                    || contains_ascii_ci(&h.url, query)
             })
-            .cloned()
+            .map(|(idx, h)| (h.visited_at, idx))
             .collect();
-        (ctrl.data.history.len(), ctrl.confirm_clear_history, matches)
+        let match_count = indexed.len();
+        let order = |a: &(DateTime<Utc>, usize), b: &(DateTime<Utc>, usize)| {
+            b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1))
+        };
+        if indexed.len() > MAX_ROWS {
+            indexed.select_nth_unstable_by(MAX_ROWS - 1, order);
+            indexed.truncate(MAX_ROWS);
+        }
+        indexed.sort_unstable_by(order);
+        let matches = indexed
+            .into_iter()
+            .map(|(_, idx)| ctrl.data.history[idx].clone())
+            .collect();
+        (
+            query_is_empty,
+            ctrl.data.history.len(),
+            ctrl.confirm_clear_history,
+            match_count,
+            matches,
+        )
     };
-    matches.sort_by(|a, b| b.visited_at.cmp(&a.visited_at));
-    let match_count = matches.len();
-    matches.truncate(MAX_ROWS);
 
     let hover_bg = subtle_white(0.055);
     let today = Local::now().date_naive();
@@ -185,7 +218,7 @@ pub fn render_history_page(
                 .justify_center()
                 .text_sm()
                 .text_color(hex_rgba(ink(0xC8CDD8, true), 0.92))
-                .child(if query.is_empty() {
+                .child(if query_is_empty {
                     "No browsing history yet"
                 } else {
                     "No history matches your search"
@@ -229,7 +262,7 @@ pub fn render_history_page(
 
     let summary = if match_count > MAX_ROWS {
         format!("{total} entries · showing {MAX_ROWS} of {match_count} matches")
-    } else if query.is_empty() {
+    } else if query_is_empty {
         format!("{total} entries")
     } else {
         format!("{match_count} of {total} entries match")

@@ -15,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.4"
+version = "0.2.5"
 edition = "2024"
 license = "MIT"
 
@@ -70,7 +70,7 @@ psl = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "7"
-parking_lot = "0.13"
+parking_lot = "0.12"
 flume = "0.12"
 tracing = "0.1"
 
@@ -90,8 +90,9 @@ debug = false
 debug-assertions = false
 
 [profile.release]
-lto = "thin"
-codegen-units = 16
+lto = "fat"
+codegen-units = 1
+panic = "abort"
 strip = true
 
 # Fast local iteration with release speed: keeps -O3 optimization while turning incremental CGU

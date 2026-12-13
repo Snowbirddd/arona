@@ -92,7 +92,7 @@ impl Palette {
 struct Sb<'a> {
     ctrl: &'a BrowserController,
     space: Option<&'a arona_core::Space>,
-    theme: arona_core::SpaceTheme,
+    theme: &'a arona_core::SpaceTheme,
     pal: Palette,
     /// Narrow sidebar: smaller buttons, and secondary labels/badges are dropped.
     compact: bool,
@@ -454,6 +454,16 @@ fn collect_folders(nodes: &[SidebarNode], out: &mut Vec<(FolderId, String)>) {
     }
 }
 
+/// Returns `true` if `target` exists anywhere in the pinned `SidebarNode` tree.
+fn contains_folder(nodes: &[SidebarNode], target: FolderId) -> bool {
+    nodes.iter().any(|node| match node {
+        SidebarNode::Folder { id, children, .. } => {
+            *id == target || contains_folder(children, target)
+        }
+        SidebarNode::Tab { .. } => false,
+    })
+}
+
 /// Computes the total pixel height occupied by a slice of pinned `SidebarNode`s: every
 /// rendered row (tab or folder header) is `row_h` plus the `ROW_GAP` that precedes it, and an
 /// open folder adds its descendants. Pinned ids missing from `tabs` render no row.
@@ -546,6 +556,7 @@ pub fn render_sidebar(
     sidebar_width: f32,
     toast_alpha: f32,
     accent: ColorRgba,
+    theme: &arona_core::SpaceTheme,
     is_maximized: bool,
     cx: &mut Context<BrowserWindow>,
 ) -> AnyElement {
@@ -569,12 +580,11 @@ pub fn render_sidebar(
     let ctrl = controller.read(cx);
     let data = &ctrl.data;
     let space = data.active_space();
-    let theme = arona_core::appearance::active_theme(data);
     let accent_gpui = to_gpui_rgba(accent);
     let s = Sb {
         ctrl,
         space,
-        pal: Palette::new(&theme, accent_gpui),
+        pal: Palette::new(theme, accent_gpui),
         theme,
         compact: win.sidebar_open_w < 220.0,
         row_h: tok(|t| t.row_h) * ts(),
@@ -619,12 +629,10 @@ pub fn render_sidebar(
     {
         win.hovered_tab = None;
     }
-    if let Some(fid) = win.hovered_folder {
-        let mut folders = Vec::new();
-        collect_folders(space.map_or(&[][..], |sp| &sp.pinned), &mut folders);
-        if !folders.iter().any(|(id, _)| *id == fid) {
-            win.hovered_folder = None;
-        }
+    if let Some(fid) = win.hovered_folder
+        && !contains_folder(space.map_or(&[][..], |sp| &sp.pinned), fid)
+    {
+        win.hovered_folder = None;
     }
 
     // Status toast, docked above the footer.

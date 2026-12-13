@@ -147,10 +147,13 @@ impl CommandBarWindow {
             let win_handle = window.window_handle();
             let svg = cx.svg_renderer();
             cx.spawn(async move |this, cx| {
+                const MIN_POLL_MS: u64 = 33;
+                const MAX_POLL_MS: u64 = 250;
                 let mut prev_bgr = initial_bgr;
+                let mut poll_ms = MIN_POLL_MS;
                 loop {
                     cx.background_executor()
-                        .timer(Duration::from_millis(33))
+                        .timer(Duration::from_millis(poll_ms))
                         .await;
                     let still_open = this
                         .update(cx, |this, _| !this.closing)
@@ -164,20 +167,25 @@ impl CommandBarWindow {
                         .unwrap_or(initial_area);
                     let latest_rect = cur_page.map(|p| p.page_rel_logical);
                     let svg_clone = svg.clone();
-                    let (next_img, updated_bgr) = cx
+                    let (changed, next_img, updated_bgr) = cx
                         .background_executor()
                         .spawn(async move {
-                            let next = match crate::backdrop::blurred_frame_if_changed(
+                            let (changed, next) = match crate::backdrop::blurred_frame_if_changed(
                                 area,
                                 &mut prev_bgr,
                             ) {
-                                Some(Some(bmp)) => decode_backdrop_bmp(bmp, &svg_clone),
-                                _ => None,
+                                Some(Some(bmp)) => (true, decode_backdrop_bmp(bmp, &svg_clone)),
+                                _ => (false, None),
                             };
-                            (next, prev_bgr)
+                            (changed, next, prev_bgr)
                         })
                         .await;
                     prev_bgr = updated_bgr;
+                    poll_ms = if changed {
+                        MIN_POLL_MS
+                    } else {
+                        (poll_ms * 2).min(MAX_POLL_MS)
+                    };
                     let Some(render_img) = next_img else {
                         continue;
                     };
@@ -260,7 +268,7 @@ impl CommandBarWindow {
                 let collapsed = c.data.spaces.iter().find(|s| s.id == sid).and_then(|s| folder_collapsed(&s.pinned, fid));
                 if collapsed == Some(true) {
                     c.data.toggle_folder(sid, fid);
-                    c.save_now();
+                    c.mark_dirty(cx);
                 }
                 Some(true)
             }

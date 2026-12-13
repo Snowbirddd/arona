@@ -176,7 +176,7 @@ impl BrowserController {
 
     pub fn delete_history_entry(&mut self, url: String, cx: &mut Context<Self>) {
         if self.data.delete_history_url(&url) {
-            self.save_now();
+            self.mark_dirty(cx);
             cx.notify();
         }
     }
@@ -189,7 +189,7 @@ impl BrowserController {
         }
         self.confirm_clear_history = false;
         self.data.history.clear();
-        self.save_now();
+        self.mark_dirty(cx);
         self.show_toast("Cleared all browsing history", cx);
     }
 

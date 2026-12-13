@@ -336,14 +336,14 @@ impl BrowserController {
             return;
         }
         self.data.set_live_folder_feed(folder_id, clean, refresh_minutes);
-        self.save_now();
+        self.mark_dirty(cx);
         self.refresh_live_folder(folder_id, cx);
         cx.notify();
     }
 
     pub fn remove_live_folder_feed(&mut self, folder_id: FolderId, cx: &mut Context<Self>) {
         if self.data.remove_live_folder_feed(folder_id) {
-            self.save_now();
+            self.mark_dirty(cx);
             self.show_toast("Disconnected Live Folder feed", cx);
         }
     }
@@ -400,7 +400,7 @@ impl BrowserController {
                 {
                     lf.last_error = Some(err.clone());
                 }
-                self.save_now();
+                self.mark_dirty(cx);
                 self.show_toast(format!("Live Folder sync failed: {err}"), cx);
                 return;
             }
@@ -414,7 +414,7 @@ impl BrowserController {
             }
         }
         let Some((space_idx, profile_id)) = target_space_info else {
-            self.save_now();
+            self.mark_dirty(cx);
             cx.notify();
             return;
         };
@@ -527,7 +527,7 @@ impl BrowserController {
             }
         }
 
-        self.save_now();
+        self.mark_dirty(cx);
         self.ensure_visible_views_created();
         self.show_toast("Live Folder synced", cx);
     }
@@ -584,7 +584,7 @@ impl BrowserController {
                 self.last_zen_import_summary = Some(summary.clone());
                 self.last_import_summary = Some(summary.clone());
                 self.sync_adblock_to_engine(cx);
-                self.save_now();
+                self.mark_dirty(cx);
                 self.ensure_visible_views_created();
                 self.show_toast(summary, cx);
             }
@@ -612,7 +612,7 @@ impl BrowserController {
         };
         match import_history_from_profile(&profile, &mut self.data) {
             Ok(rep) => {
-                self.save_now();
+                self.mark_dirty(cx);
                 let msg = format!(
                     "History imported from {}: +{} new, {} updated ({} skipped)",
                     rep.source, rep.added, rep.updated, rep.skipped
@@ -631,7 +631,7 @@ impl BrowserController {
     pub fn import_browser_history_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         match import_history_from_path(&path, &mut self.data) {
             Ok(rep) => {
-                self.save_now();
+                self.mark_dirty(cx);
                 let msg = format!(
                     "History imported from {}: +{} new, {} updated ({} skipped)",
                     rep.source, rep.added, rep.updated, rep.skipped
@@ -654,7 +654,7 @@ impl BrowserController {
         let msg = match import_bookmarks_from_profile(&profile, &mut self.data) {
             Ok(0) => format!("No http(s) bookmarks found in {}", profile.browser.label()),
             Ok(n) => {
-                self.save_now();
+                self.mark_dirty(cx);
                 cx.notify();
                 format!(
                     "Imported {n} bookmark(s) into \"Imported Bookmarks ({})\"",
@@ -751,7 +751,7 @@ impl BrowserController {
             }
         }
 
-        self.save_now();
+        self.mark_dirty(cx);
         let source = format!("{} ({})", profile.browser.label(), profile.profile_name);
         let summary = if errs.is_empty() {
             format!("Imported from {source}: {}", parts.join(" · "))

@@ -3,11 +3,10 @@
 
 use std::sync::Arc;
 
-use arona_core::appearance::active_theme;
 use arona_core::url_util::{
     display_host, is_easels_url, is_history_url, is_internal_page_url, is_new_tab_url,
 };
-use arona_core::{BrowserAction, TopBarItem};
+use arona_core::{BrowserAction, SpaceTheme, TopBarItem};
 use arona_motion::ColorRgba;
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, Image, InteractiveElement, MouseButton,
@@ -417,6 +416,7 @@ pub fn render_top_bar(
     win: &BrowserWindow,
     top_bar_h: f32,
     accent: ColorRgba,
+    theme: &SpaceTheme,
     window: &mut Window,
     cx: &mut Context<BrowserWindow>,
 ) -> AnyElement {
@@ -430,7 +430,6 @@ pub fn render_top_bar(
             .into_any_element();
     }
     let (
-        theme,
         sidebar_collapsed,
         active_tab,
         active_is_fav,
@@ -451,7 +450,6 @@ pub fn render_top_bar(
     ) = {
         let ctrl = win.controller.read(cx);
         let data = &ctrl.data;
-        let theme = active_theme(data);
         let active_tab = data.active_tab().cloned();
         let active_is_fav = active_tab.as_ref().is_some_and(|t| data.is_favorite(t.id));
         let active_profile_id = data.active_profile().id;
@@ -482,7 +480,6 @@ pub fn render_top_bar(
             })
             .collect();
         (
-            theme,
             data.sidebar_collapsed,
             active_tab,
             active_is_fav,
@@ -1262,6 +1259,7 @@ pub fn render_top_bar(
                         })
                         .map(|t| t.url.clone());
                     if let Some(store_url) = store_install_url {
+                        let install_hover = hex_rgba(theme.accent, 0.34);
                         d = d.child(
                             div()
                                 .id("top-ext-store-install-btn")
@@ -1277,7 +1275,7 @@ pub fn render_top_bar(
                                 .text_xs()
                                 .text_color(hex_rgba(theme.text_primary, 0.98))
                                 .cursor_pointer()
-                                .hover(move |s| s.bg(hex_rgba(theme.accent, 0.34)))
+                                .hover(move |s| s.bg(install_hover))
                                 .tooltip(tip("Install this extension into Arona"))
                                 .child(ctrl_svg(
                                     Icon::Extensions,
@@ -1415,11 +1413,11 @@ pub fn render_content_body(
     find_h: f32,
     frame_bg: ColorRgba,
     accent: ColorRgba,
+    theme: &SpaceTheme,
     window: &mut Window,
     cx: &mut Context<BrowserWindow>,
 ) -> AnyElement {
     let (
-        theme,
         active_tab,
         show_new_tab_page,
         split,
@@ -1434,7 +1432,6 @@ pub fn render_content_body(
         let ctrl = win.controller.read(cx);
         let data = &ctrl.data;
         let space = data.active_space();
-        let theme = active_theme(data);
         let active_tab = data.active_tab().cloned();
         let visible_ids = data.visible_tab_ids();
         let show_new_tab_page = visible_ids.is_empty()
@@ -1466,7 +1463,6 @@ pub fn render_content_body(
             .map(|sp| sp.panes.iter().map(|id| ctrl.engine.is_view_live(*id)).collect())
             .unwrap_or_default();
         (
-            theme,
             active_tab,
             show_new_tab_page,
             split,
@@ -1798,7 +1794,8 @@ pub fn render_content_body(
                     .text_color(hex_rgba(tok(|t| if t.light { t.danger } else { 0xfca5a5 }), 0.92))
                     .child(SharedString::from(err)),
             )
-            .child(
+            .child({
+                let retry_hover = hex_rgba(theme.accent, 0.34);
                 div()
                     .id("env-error-retry")
                     .px(px(12.))
@@ -1810,7 +1807,7 @@ pub fn render_content_body(
                     .text_xs()
                     .text_color(hex_rgba(theme.text_primary, 0.98))
                     .cursor_pointer()
-                    .hover(move |s| s.bg(hex_rgba(theme.accent, 0.34)))
+                    .hover(move |s| s.bg(retry_hover))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.controller.update(cx, |c, cx| {
                             c.environment_error = None;
@@ -1818,8 +1815,8 @@ pub fn render_content_body(
                             cx.notify();
                         });
                     }))
-                    .child("Retry Engine"),
-            )
+                    .child("Retry Engine")
+            })
             .into_any_element()
     } else if show_new_tab_page {
         win.pages_view
@@ -1963,7 +1960,8 @@ pub fn render_content_body(
                         .items_center()
                         .gap(px(8.))
                         .flex_none()
-                        .child(
+                        .child({
+                            let save_hover = hex_rgba(theme.accent, 0.42);
                             div()
                                 .id("save-pw-confirm")
                                 .px(px(12.))
@@ -1975,13 +1973,13 @@ pub fn render_content_body(
                                 .text_xs()
                                 .text_color(hex_rgba(theme.text_primary, 1.0))
                                 .cursor_pointer()
-                                .hover(move |s| s.bg(hex_rgba(theme.accent, 0.42)))
+                                .hover(move |s| s.bg(save_hover))
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.controller
                                         .update(cx, |c, cx| c.save_pending_password(cx));
                                 }))
-                                .child(if save.is_update { "Update" } else { "Save" }),
-                        )
+                                .child(if save.is_update { "Update" } else { "Save" })
+                        })
                         .child(
                             div()
                                 .id("save-pw-dismiss")

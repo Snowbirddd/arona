@@ -277,7 +277,7 @@ dependencies = [
 
 [[package]]
 name = "arona_android"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "arona_core",
  "arona_engine",
@@ -285,12 +285,12 @@ dependencies = [
  "gpui",
  "gpui_android",
  "log",
- "parking_lot 0.13.0",
+ "parking_lot",
 ]
 
 [[package]]
 name = "arona_app"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "arona_core",
  "arona_engine",
@@ -298,7 +298,7 @@ dependencies = [
  "flume",
  "gpui",
  "gpui_platform",
- "parking_lot 0.13.0",
+ "parking_lot",
  "serde",
  "serde_json",
  "tracing",
@@ -308,7 +308,7 @@ dependencies = [
 
 [[package]]
 name = "arona_core"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "adblock",
  "aes",
@@ -337,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "arona_engine"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "arona_core",
  "cef",
@@ -345,7 +345,7 @@ dependencies = [
  "flate2",
  "flume",
  "jni 0.21.1",
- "parking_lot 0.13.0",
+ "parking_lot",
  "serde",
  "serde_json",
  "tracing",
@@ -355,11 +355,11 @@ dependencies = [
 
 [[package]]
 name = "arona_motion"
-version = "0.2.4"
+version = "0.2.5"
 
 [[package]]
 name = "arona_pages"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "arona_core",
  "arona_engine",
@@ -375,7 +375,7 @@ dependencies = [
 
 [[package]]
 name = "arona_state"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "arona_core",
  "arona_engine",
@@ -385,7 +385,7 @@ dependencies = [
  "dirs 7.0.0",
  "flume",
  "gpui",
- "parking_lot 0.13.0",
+ "parking_lot",
  "raw-window-handle",
  "rfd",
  "tracing",
@@ -397,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "arona_sync_server"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "arona_core",
  "chrono",
@@ -409,7 +409,7 @@ dependencies = [
 
 [[package]]
 name = "arona_ui"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "arona_core",
  "arona_engine",
@@ -421,7 +421,7 @@ dependencies = [
  "dirs 7.0.0",
  "flume",
  "gpui",
- "parking_lot 0.13.0",
+ "parking_lot",
  "raw-window-handle",
  "rfd",
  "tracing",
@@ -432,14 +432,14 @@ dependencies = [
 
 [[package]]
 name = "arona_ui_kit"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "arona_core",
  "arona_engine",
  "arona_motion",
  "chrono",
  "gpui",
- "parking_lot 0.13.0",
+ "parking_lot",
  "raw-window-handle",
  "rfd",
  "tracing",
@@ -2214,7 +2214,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-video",
  "parking",
- "parking_lot 0.12.5",
+ "parking_lot",
  "pin-project",
  "pollster 0.4.0",
  "profiling",
@@ -2248,7 +2248,7 @@ dependencies = [
 
 [[package]]
 name = "gpui_android"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "android-activity",
  "anyhow",
@@ -2260,7 +2260,7 @@ dependencies = [
  "libc",
  "log",
  "ndk",
- "parking_lot 0.12.5",
+ "parking_lot",
  "raw-window-handle",
  "uuid",
 ]
@@ -2296,7 +2296,7 @@ dependencies = [
  "objc2-metal 0.3.2",
  "objc2-quartz-core 0.3.2",
  "objc2-security",
- "parking_lot 0.12.5",
+ "parking_lot",
  "pathfinder_geometry",
  "smallvec",
  "thiserror 2.0.21",
@@ -2315,7 +2315,7 @@ dependencies = [
  "gpui_util",
  "itertools",
  "log",
- "parking_lot 0.12.5",
+ "parking_lot",
  "windows 0.62.2",
 ]
 
@@ -2335,7 +2335,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "objc2-ui-kit",
- "parking_lot 0.12.5",
+ "parking_lot",
  "raw-window-handle",
  "uuid",
 ]
@@ -2357,7 +2357,7 @@ dependencies = [
  "log",
  "notify-rust",
  "oo7",
- "parking_lot 0.12.5",
+ "parking_lot",
  "raw-window-handle",
  "smallvec",
  "smol",
@@ -2395,7 +2395,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-uniform-type-identifiers",
  "objc2-user-notifications",
- "parking_lot 0.12.5",
+ "parking_lot",
  "raw-window-handle",
  "scheduler",
  "semver",
@@ -2467,7 +2467,7 @@ dependencies = [
  "http_client",
  "js-sys",
  "log",
- "parking_lot 0.12.5",
+ "parking_lot",
  "raw-window-handle",
  "scheduler",
  "smallvec",
@@ -2496,7 +2496,7 @@ dependencies = [
  "itertools",
  "js-sys",
  "log",
- "parking_lot 0.12.5",
+ "parking_lot",
  "profiling",
  "raw-window-handle",
  "smallvec",
@@ -2524,7 +2524,7 @@ dependencies = [
  "image",
  "itertools",
  "log",
- "parking_lot 0.12.5",
+ "parking_lot",
  "rand 0.9.5",
  "raw-window-handle",
  "scheduler",
@@ -2693,7 +2693,7 @@ dependencies = [
  "futures",
  "http",
  "http-body",
- "parking_lot 0.12.5",
+ "parking_lot",
  "serde",
  "serde_json",
  "serde_urlencoded",
@@ -3298,15 +3298,6 @@ name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965"
-dependencies = [
- "scopeguard",
-]
-
-[[package]]
-name = "lock_api"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65d91b22da179613dcf4d6ec8349563f52a363f6849e03b00dd0a185ec4a59af"
 dependencies = [
  "scopeguard",
 ]
@@ -4108,18 +4099,8 @@ version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
 dependencies = [
- "lock_api 0.4.14",
- "parking_lot_core 0.9.12",
-]
-
-[[package]]
-name = "parking_lot"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9cf937ca4e1d0b7578784559063422fc39ae7c5a00f02471f2614d5486fd226"
-dependencies = [
- "lock_api 0.5.0",
- "parking_lot_core 0.10.0",
+ "lock_api",
+ "parking_lot_core",
 ]
 
 [[package]]
@@ -4130,19 +4111,7 @@ checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
 dependencies = [
  "cfg-if",
  "libc",
- "redox_syscall 0.5.18",
- "smallvec",
- "windows-link 0.2.1",
-]
-
-[[package]]
-name = "parking_lot_core"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9cfff060068cc18aa7815010fcaf80c68c7fb9e85fc7f5c0f9bf142c21d19826"
-dependencies = [
- "libc",
- "redox_syscall 0.9.5",
+ "redox_syscall",
  "smallvec",
  "windows-link 0.2.1",
 ]
@@ -4660,15 +4629,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "redox_syscall"
-version = "0.9.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
-dependencies = [
- "bitflags",
-]
-
-[[package]]
 name = "redox_users"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4949,7 +4909,7 @@ dependencies = [
  "backtrace",
  "flume",
  "futures",
- "parking_lot 0.12.5",
+ "parking_lot",
  "rand 0.9.5",
  "wasm_thread",
  "web-time",
@@ -5300,7 +5260,7 @@ version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 dependencies = [
- "lock_api 0.4.14",
+ "lock_api",
 ]
 
 [[package]]
@@ -5309,7 +5269,7 @@ version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "023a211cb3138dbc438680b32560ad89f699977624c9f8dbb95a47d5b4c07dd3"
 dependencies = [
- "lock_api 0.4.14",
+ "lock_api",
 ]
 
 [[package]]
@@ -6423,9 +6383,9 @@ version = "30.0.0"
 source = "git+https://github.com/gfx-rs/wgpu?rev=40f4aac8ab1a6c7830f869a4eefd643322a897d5#40f4aac8ab1a6c7830f869a4eefd643322a897d5"
 dependencies = [
  "cfg-if",
- "lock_api 0.4.14",
+ "lock_api",
  "once_cell",
- "parking_lot 0.12.5",
+ "parking_lot",
  "portable-atomic",
  "portable-atomic-util",
 ]
@@ -6527,7 +6487,7 @@ version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a4df73e95feddb9ec1a7e9c2ca6323b8c97d5eeeff78d28f1eccdf19c882b24"
 dependencies = [
- "parking_lot 0.12.5",
+ "parking_lot",
  "rayon",
  "thiserror 2.0.21",
  "windows 0.61.3",

@@ -287,18 +287,36 @@ pub fn compile_youtube_adblock_js(enabled: bool, host: &str) -> Option<String> {
     window.__aronaYtAdOn = true;
     if (window.__aronaYtAdSkip) return;
     window.__aronaYtAdSkip = true;
+    let adTimer = null;
+    const stopTimer = () => {
+      if (adTimer !== null) {
+        clearInterval(adTimer);
+        adTimer = null;
+      }
+    };
+    const startTimer = () => {
+      if (adTimer === null) {
+        adTimer = setInterval(tick, 750);
+      }
+    };
     const tick = () => {
-      if (!window.__aronaYtAdOn) return;
+      if (!window.__aronaYtAdOn || document.hidden) {
+        stopTimer();
+        return;
+      }
       try {
         const player = document.querySelector('.html5-video-player');
         const skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
         if (skip) skip.click();
         if (player && player.classList.contains('ad-showing')) {
+          startTimer();
           const v = player.querySelector('video');
           if (v && Number.isFinite(v.duration) && v.duration > 0) {
             v.muted = true;
             v.currentTime = v.duration;
           }
+        } else {
+          stopTimer();
         }
       } catch (_) {}
     };
@@ -306,11 +324,11 @@ pub fn compile_youtube_adblock_js(enabled: bool, host: &str) -> Option<String> {
     // The player changes classes constantly: check at most five times a second.
     let queued = false;
     new MutationObserver(() => {
-      if (queued) return;
+      if (queued || !window.__aronaYtAdOn || document.hidden) return;
       queued = true;
       setTimeout(() => { queued = false; tick(); }, 200);
     }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
-    setInterval(tick, 750);
+    document.addEventListener('visibilitychange', tick);
   } catch (_) {}
 })();"#;
     Some(format!("{style_js}\n{skipper}"))
@@ -960,5 +978,8 @@ mod tests {
         let js = compile_youtube_adblock_js(true, "www.youtube.com").unwrap();
         assert!(js.contains("ytd-ad-slot-renderer"));
         assert!(js.contains("ytp-skip-ad-button"));
+        assert!(js.contains("document.hidden"));
+        assert!(js.contains("startTimer()"));
+        assert!(js.contains("stopTimer()"));
     }
 }

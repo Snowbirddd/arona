@@ -71,19 +71,24 @@ fn format_timestamp(dt: DateTime<Utc>) -> String {
 }
 
 fn file_badge_icon(filename: &str) -> Icon {
-    let ext = Path::new(filename)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    match ext.as_str() {
-        "zip" | "7z" | "rar" | "tar" | "gz" | "xz" | "crx" => Icon::Package,
-        "exe" | "msi" | "msix" | "bat" | "ps1" => Icon::AppWindow,
-        "pdf" | "doc" | "docx" | "txt" | "md" | "csv" | "json" => Icon::File,
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "ico" => Icon::Image,
-        "mp4" | "mkv" | "webm" | "mov" | "avi" => Icon::Film,
-        "mp3" | "wav" | "flac" | "ogg" | "m4a" => Icon::Music,
-        _ => Icon::Download,
+    let Some(ext) = Path::new(filename).extension().and_then(|e| e.to_str()) else {
+        return Icon::Download;
+    };
+    let any = |list: &[&str]| list.iter().any(|candidate| ext.eq_ignore_ascii_case(candidate));
+    if any(&["zip", "7z", "rar", "tar", "gz", "xz", "crx"]) {
+        Icon::Package
+    } else if any(&["exe", "msi", "msix", "bat", "ps1"]) {
+        Icon::AppWindow
+    } else if any(&["pdf", "doc", "docx", "txt", "md", "csv", "json"]) {
+        Icon::File
+    } else if any(&["png", "jpg", "jpeg", "webp", "gif", "svg", "ico"]) {
+        Icon::Image
+    } else if any(&["mp4", "mkv", "webm", "mov", "avi"]) {
+        Icon::Film
+    } else if any(&["mp3", "wav", "flac", "ogg", "m4a"]) {
+        Icon::Music
+    } else {
+        Icon::Download
     }
 }
 
@@ -105,29 +110,56 @@ pub fn render_downloads_page(
         inputs.search.clone()
     };
 
-    let search_query = search_input.read(cx).text().trim().to_ascii_lowercase();
-
-    let (filter, theme, all_downloads) = {
+    let (
+        query_is_empty,
+        filter,
+        theme,
+        count_all,
+        count_active,
+        count_completed,
+        count_failed,
+        filtered,
+    ) = {
+        let search_query = search_input.read(cx).text().trim();
+        let query_is_empty = search_query.is_empty();
         let ctrl = win.controller.read(cx);
+        let filter = ctrl.downloads_filter;
         let theme = arona_core::appearance::active_theme(&ctrl.data);
-        (ctrl.downloads_filter, theme, ctrl.data.downloads.clone())
-    };
+        let downloads = &ctrl.data.downloads;
 
-    let count_all = all_downloads.len();
-    let count_active = all_downloads
-        .iter()
-        .filter(|d| d.status == DownloadStatus::InProgress)
-        .count();
-    let count_completed = all_downloads
-        .iter()
-        .filter(|d| d.status == DownloadStatus::Completed)
-        .count();
-    let count_failed = all_downloads
-        .iter()
-        .filter(|d| {
-            d.status == DownloadStatus::Canceled || d.status == DownloadStatus::Interrupted
-        })
-        .count();
+        let count_all = downloads.len();
+        let (mut count_active, mut count_completed, mut count_failed) = (0usize, 0usize, 0usize);
+        for d in downloads {
+            match d.status {
+                DownloadStatus::InProgress => count_active += 1,
+                DownloadStatus::Completed => count_completed += 1,
+                DownloadStatus::Canceled | DownloadStatus::Interrupted => count_failed += 1,
+            }
+        }
+
+        let filtered: Vec<DownloadEntry> = downloads
+            .iter()
+            .rev()
+            .filter(|dl| filter.matches(dl))
+            .filter(|dl| {
+                query_is_empty
+                    || crate::history_page::contains_ascii_ci(&dl.filename, search_query)
+                    || crate::history_page::contains_ascii_ci(&dl.url, search_query)
+            })
+            .cloned()
+            .collect();
+
+        (
+            query_is_empty,
+            filter,
+            theme,
+            count_all,
+            count_active,
+            count_completed,
+            count_failed,
+            filtered,
+        )
+    };
 
     let count_for = |f: DownloadsFilter| match f {
         DownloadsFilter::All => count_all,
@@ -135,20 +167,6 @@ pub fn render_downloads_page(
         DownloadsFilter::Completed => count_completed,
         DownloadsFilter::Failed => count_failed,
     };
-
-    let filtered: Vec<DownloadEntry> = all_downloads
-        .into_iter()
-        .rev()
-        .filter(|dl| filter.matches(dl))
-        .filter(|dl| {
-            if search_query.is_empty() {
-                true
-            } else {
-                dl.filename.to_ascii_lowercase().contains(&search_query)
-                    || dl.url.to_ascii_lowercase().contains(&search_query)
-            }
-        })
-        .collect();
 
     let hover_bg = subtle_white(0.055);
     let nav_rows: Vec<_> = DownloadsFilter::ALL
@@ -322,7 +340,7 @@ pub fn render_downloads_page(
                     div()
                         .text_sm()
                         .text_color(hex_rgba(ink(0xC8CDD8, true), 0.92))
-                        .child(if search_query.is_empty() {
+                        .child(if query_is_empty {
                             "No downloads here yet"
                         } else {
                             "No downloads match your filter"
