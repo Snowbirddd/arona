@@ -2,6 +2,11 @@
 
 ## 0.2.5
 
+### Features
+- **Collapsed folder open tabs:** minimized pinned folders keep open tabs (active, split, live WebView, or playing audio — including nested subfolders) visible underneath the folder row while hiding closed/sleeping ones.
+- **Performance settings & CPU limits:** moved Performance into its own Settings category with configurable **Tab timeout** (`1m` / `5m` / `15m` / `30m` / `1h` / `Never`), **Core count limit** (`2` / `4` / `6` / `8` / `Unlimited`), and **CPU usage cap** (`25%` / `50%` / `75%` / `Unlimited`) enforced live across Arona and all CEF subprocesses via a Windows Job Object.
+- **Clickable title bar:** clicking the top bar page title opens the address bar prefilled with the current URL.
+
 ### Performance
 - **Startup & state persistence:** overlapped full ad-block engine compilation with GPUI/CEF startup (still applied before restored tabs load), coalesced debounced `state.json` saves into a single background writer thread, moved favicon disk writes off the UI thread, and fixed O(N²) password vault merge on launch.
 - **CEF & ad blocking:** cut per-navigation `url_cosmetic_resources` calls from 4× to 1× via a per-tab document-start bundle cache, cached `builtin_resources()` in `OnceLock`, trimmed filter-list preprocessing allocations, deduplicated session-history snapshots to `is_loading == 0`, precomputed extension directory keys, and dropped the `views` mutex before Win32/CEF HWND calls.
