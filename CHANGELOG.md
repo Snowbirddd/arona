@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+
+### Features
+- **Hover link preview:** hovering links in web pages shows a non-occluded URL preview pill in the sidebar (or in the top address bar when the sidebar is collapsed / in Collapsed Sidebar rail mode).
+- **Clean URL copy & tab power actions:** `Ctrl+Shift+C` automatically strips common tracking query parameters (`utm_*`, `fbclid`, `gclid`, `si`, etc.) with a `"Copied clean URL"` toast; added `Duplicate Active Tab` (`Ctrl+Shift+D`) and Command Bar actions `> Close Duplicate Tabs`, `> Sleep Inactive Tabs`, and `> Copy All Tab URLs`.
+- **Paste & Go & Space dock scroll:** `Ctrl+Shift+V` in the Command Bar or New Tab search immediately navigates/searches clipboard contents; scroll wheel over the Space switcher (both full sidebar and 52 px rail) switches Spaces with 180 ms debounce.
+- **Multiple toolbars address-bar icons:** lock and shield icons smoothly animate into the top address bar exclusively in **Multiple toolbars** mode and open Site Info / Ad Blocker popovers on click.
+- **Downloads & Ad Blocker:** added download-interrupted failure toast alongside completion toasts, and added the **uBlock Origin – Privacy** one-click preset filter list.
+
 ## 0.2.6
 
 ### Features
