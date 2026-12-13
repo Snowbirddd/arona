@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.4
+
+### Fixes
+- **Ad blocking at launch:** the full filter-list engine is built before any tab loads again.
+  Since 0.2.3, tabs restored at launch could load on an engine without the lists and stay
+  unfiltered until reloaded.
+- **Ad-block rebuilds:** a background rebuild whose settings changed while it ran now starts a
+  fresh build instead of being dropped, and can no longer leave a later rebuild skipped.
+- **Input lag on new tabs:** Arona only takes keyboard focus back from a web page when the page
+  actually holds it, instead of on every new tab and text-field click.
+
+### Ad blocking
+- Requests that belong to no tab, such as those from service workers and shared workers, now go
+  through the ad blocker. Blocks show in the recent-blocked list, not in a tab's counter.
+- EasyList Germany is available as a filter list.
+
 ## 0.2.3
 
 Security release. Fixes from a source audit of the whole workspace (sync and Android excluded).
