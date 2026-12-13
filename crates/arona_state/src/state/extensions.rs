@@ -97,8 +97,9 @@ impl BrowserController {
         .detach();
     }
 
-    /// Rebuilds the ad-block engine on a background thread when its inputs changed. The
-    /// current engine keeps filtering until the new one is ready (~0.6 s with big lists).
+    /// Rebuilds the ad-block engine: uses the synchronous `<1 ms` overlay path when only
+    /// toggles, custom rules, or allowlist changed, and falls back to a background build when
+    /// filter-list subscriptions changed or haven't been loaded yet.
     pub fn sync_adblock_to_engine(&self, cx: &mut Context<Self>) {
         // Space switches etc. call this often; only rebuild when the inputs actually changed.
         self.apply_startup_adblock_if_ready(false);
@@ -114,7 +115,20 @@ impl BrowserController {
         {
             return;
         }
+        let enabled = self.data.active_profile().adblock_enabled;
+        let subs_key = adblock_subscriptions_key(&self.data);
+        let can_overlay_only = (!enabled
+            || !has_enabled_adblock_subs(&self.data)
+            || self.adblock_base_loaded_key.get() == Some(subs_key))
+            && self.startup_adblock.borrow().is_none()
+            && self.adblock_pending_key.get() == 0;
+        if can_overlay_only {
+            self.rebuild_adblock_overlay_inner(cx);
+            return;
+        }
+
         self.adblock_pending_key.set(key);
+        let built_subs_key = (enabled || !has_enabled_adblock_subs(&self.data)).then_some(subs_key);
         let job = self.data.adblock_build_job(true);
         let build = cx.background_executor().spawn(async move { job() });
         cx.spawn(async move |this, cx| {
@@ -132,6 +146,7 @@ impl BrowserController {
                 }
                 *c.adblock.write() = Arc::clone(&next);
                 c.engine.update_adblock(next);
+                c.adblock_base_loaded_key.set(built_subs_key);
             });
         })
         .detach();
@@ -234,7 +249,7 @@ impl BrowserController {
             self.data.adblock_allowlist.push(clean.clone());
             self.show_toast(format!("Shield paused on {clean}"), cx);
         }
-        self.sync_adblock_to_engine(cx);
+        self.rebuild_adblock_overlay(cx);
         self.apply_boost_live_to_active_tab();
         self.mark_dirty(cx);
         cx.notify();
@@ -270,7 +285,7 @@ impl BrowserController {
         if !self.data.adblock_rules.iter().any(|r| r == &trimmed) {
             self.data.adblock_rules.push(trimmed);
         }
-        self.sync_adblock_to_engine(cx);
+        self.rebuild_adblock_overlay(cx);
         self.apply_boost_live_to_active_tab();
         self.mark_dirty(cx);
         cx.notify();
@@ -986,8 +1001,8 @@ impl BrowserController {
         cx: &mut Context<Self>,
     ) {
         f(&mut self.data.adblock_extra);
-        // block_popups / cosmetic_filtering live on the engine (part of its source key).
-        self.sync_adblock_to_engine(cx);
+        // block_popups / cosmetic_filtering live on the overlay (rebuilt in <1 ms).
+        self.rebuild_adblock_overlay(cx);
         self.apply_boost_live_to_active_tab();
         self.apply_site_controls_to_open_tabs();
         self.mark_dirty(cx);

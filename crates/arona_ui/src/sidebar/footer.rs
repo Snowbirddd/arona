@@ -146,9 +146,94 @@ fn progress_bar(ratio: f32, track: Rgba, fill: Rgba) -> Div {
         .child(div().h_full().w(relative(ratio)).rounded_full().bg(fill))
 }
 
+fn render_rail_footer(s: &Sb, cx: &Context<BrowserWindow>) -> [AnyElement; 2] {
+    let (pal, data, theme) = (s.pal, &s.ctrl.data, s.theme);
+    let active_space_id = data.active_space_id;
+    let can_delete_space = data.spaces.len() > 1;
+    let space_name = s
+        .space
+        .map_or_else(|| "Space".to_owned(), |sp| sp.name.clone());
+    let space_icon = s
+        .space
+        .map(|sp| sp.icon.clone())
+        .unwrap_or_default();
+    let profile = data.active_profile();
+
+    let space_tip = if can_delete_space {
+        format!("Space: {space_name} · Click to switch · Right-click for menu")
+    } else {
+        format!("Space: {space_name} · Click for menu")
+    };
+    let space_name_left = space_name.clone();
+    let space_name_right = space_name;
+    let mut space_btn = square_btn("sb-rail-space", 34.0, pal)
+        .rounded(px(9.))
+        .border_1()
+        .border_color(hex_rgba(theme.accent, 0.45))
+        .bg(hex_rgba(theme.accent, 0.14))
+        .text_size(spx(14.))
+        .text_color(pal.text)
+        .tooltip(pal.tip(space_tip))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                let pos = ev.position;
+                let items =
+                    build_space_context_menu(active_space_id, &space_name_right, can_delete_space);
+                this.controller
+                    .update(cx, |c, cx| c.open_context_menu(pos, items, cx));
+            }),
+        );
+    if space_icon.trim().is_empty() {
+        space_btn = space_btn.child(icon(Icon::Globe, 16.0, pal.icon));
+    } else {
+        space_btn = space_btn.child(SharedString::from(space_icon));
+    }
+    if can_delete_space {
+        space_btn = space_btn.on_click(on_ctrl(cx, move |c, cx| c.cycle_space(1, cx)));
+    } else {
+        space_btn = space_btn.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                let pos = ev.position;
+                let items = build_space_context_menu(active_space_id, &space_name_left, false);
+                this.controller
+                    .update(cx, |c, cx| c.open_context_menu(pos, items, cx));
+            }),
+        );
+    }
+
+    let settings_btn = square_btn("sb-rail-settings", 34.0, pal)
+        .rounded(px(9.))
+        .when(s.ctrl.settings_page_open, |d| {
+            d.bg(hex_rgba(theme.accent, 0.22))
+        })
+        .tooltip(pal.tip(format!("Settings · Profile: {} (Ctrl+,)", profile.name)))
+        .child(icon(Icon::Settings, 16.0, pal.icon))
+        .on_click(on_ctrl(cx, move |c, cx| c.toggle_settings_page(None, cx)));
+
+    let footer = div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .flex_none()
+        .w_full()
+        .gap(px(6.))
+        .pt(px(6.))
+        .child(space_btn)
+        .child(settings_btn);
+
+    [div().into_any_element(), footer.into_any_element()]
+}
+
 /// The downloads flyout (above the footer's downloads button; reveals on hover or click), then
 /// the footer: Space switcher strip, profile button, tools and sidebar settings.
 pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -> [AnyElement; 2] {
+    if s.rail_mode {
+        return render_rail_footer(s, cx);
+    }
     let (pal, data, theme) = (s.pal, &s.ctrl.data, s.theme);
     let mut downloads: Vec<&arona_core::DownloadEntry> = Vec::with_capacity(4);
     let mut recent: [Option<&arona_core::DownloadEntry>; 4] = [None; 4];

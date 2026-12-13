@@ -12,7 +12,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use arona_core::url_util::display_host;
-use arona_core::{BrowserAction, DownloadStatus, FolderId, SidebarNode, SpaceId, Tab, TabId};
+use arona_core::{
+    BrowserAction, COLLAPSED_SIDEBAR_WIDTH, DownloadStatus, FolderId, SidebarNode, SpaceId, Tab,
+    TabId, ToolbarLayout,
+};
 use arona_motion::ColorRgba;
 use gpui::{
     AnimationExt, AnyElement, AnyView, App, ClickEvent, Context, Div, ElementId,
@@ -96,6 +99,8 @@ struct Sb<'a> {
     pal: Palette,
     /// Narrow sidebar: smaller buttons, and secondary labels/badges are dropped.
     compact: bool,
+    /// Zen CollapsedSidebar mode: 52px icon-only vertical rail.
+    rail_mode: bool,
     /// Row height: the `row_h` token grown with the text scale.
     row_h: f32,
     visible_ids: Vec<TabId>,
@@ -136,6 +141,98 @@ fn square_btn(id: impl Into<ElementId>, size: f32, pal: Palette) -> Stateful<Div
         .cursor_pointer()
         .hover(move |s| s.bg(pal.row_hover))
         .active(move |s| s.bg(pal.chip))
+}
+
+/// 34x34 centered icon tile for the CollapsedSidebar rail (Favorites, Pinned, and Today tabs).
+#[allow(clippy::too_many_arguments)]
+fn rail_tab_tile(
+    s: &Sb,
+    id: SharedString,
+    spin_id: SharedString,
+    tab: &Tab,
+    favicon: Option<Arc<Image>>,
+    is_visible: bool,
+    is_focused: bool,
+    is_sleeping: bool,
+    surface_idle: bool,
+    cx: &Context<BrowserWindow>,
+) -> Stateful<Div> {
+    let pal = s.pal;
+    let tid = tab.id;
+    let title = tab.display_title();
+    let tile = div()
+        .id(id)
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(34.))
+        .rounded(px(9.))
+        .border_1()
+        .border_color(if is_focused {
+            pal.accent
+        } else {
+            transparent_black().into()
+        })
+        .when(is_visible, |d| d.bg(pal.active))
+        .when(!is_visible && surface_idle, |d| d.bg(pal.surface))
+        .hover(move |d| {
+            d.bg(if is_visible {
+                pal.active_hover
+            } else if surface_idle {
+                pal.surface_hover
+            } else {
+                pal.row_hover
+            })
+        })
+        .cursor_pointer()
+        .tooltip(pal.tip(tab_tooltip_text(title, &tab.url)))
+        .when(is_focused, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .left(px(2.))
+                    .w(px(2.5))
+                    .h(px(14.))
+                    .rounded_full()
+                    .bg(pal.accent),
+            )
+        })
+        .child(
+            div()
+                .flex_none()
+                .when(is_sleeping, |d| d.opacity(0.45))
+                .child(render_site_icon(
+                    spin_id,
+                    favicon,
+                    &tab.url,
+                    title,
+                    tab.is_loading,
+                    18.0,
+                    &s.theme,
+                )),
+        )
+        .when(tab.is_playing_audio || tab.is_muted, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top(px(3.))
+                    .right(px(3.))
+                    .w(px(6.))
+                    .h(px(6.))
+                    .rounded_full()
+                    .bg(if tab.is_muted { pal.dim } else { pal.accent }),
+            )
+        });
+    tab_drag(tile, tid, title.to_owned(), s, cx).on_mouse_down(
+        MouseButton::Middle,
+        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            this.controller
+                .update(cx, |c, cx| c.close_tab_without_switching(tid, cx));
+        }),
+    )
 }
 
 /// What the mini media player shows; kept after playback stops so the card can animate out.
@@ -581,12 +678,15 @@ pub fn render_sidebar(
     let data = &ctrl.data;
     let space = data.active_space();
     let accent_gpui = to_gpui_rgba(accent);
+    let layout = data.effective_toolbar_layout();
+    let rail_mode = layout == ToolbarLayout::CollapsedSidebar && !win.sidebar_hover_reveal;
     let s = Sb {
         ctrl,
         space,
         pal: Palette::new(theme, accent_gpui),
         theme,
         compact: win.sidebar_open_w < 220.0,
+        rail_mode,
         row_h: tok(|t| t.row_h) * ts(),
         visible_ids: data.visible_tab_ids(),
     };
@@ -682,10 +782,18 @@ pub fn render_sidebar(
         });
 
     let target_sidebar_width = win.sidebar_open_w;
-    let content_w = target_sidebar_width.max(160.0);
-    let content_alpha =
-        ((sidebar_width - 28.0) / (target_sidebar_width * 0.45).max(40.0)).clamp(0.0, 1.0);
+    let content_w = if rail_mode {
+        COLLAPSED_SIDEBAR_WIDTH
+    } else {
+        target_sidebar_width.max(160.0)
+    };
+    let content_alpha = if rail_mode {
+        ((sidebar_width - 12.0) / (COLLAPSED_SIDEBAR_WIDTH - 12.0)).clamp(0.0, 1.0)
+    } else {
+        ((sidebar_width - 28.0) / (target_sidebar_width * 0.45).max(40.0)).clamp(0.0, 1.0)
+    };
     let [downloads_flyout, footer] = footer::render(&s, win, cx);
+    let show_resize_grip = layout != ToolbarLayout::CollapsedSidebar;
 
     // Combine Sidebar + Resize Handle
     div()
@@ -702,37 +810,46 @@ pub fn render_sidebar(
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .px(px(BLOCK_GAP))
-                .pb(px(BLOCK_GAP))
+                .when(rail_mode, |d| d.items_center().py(px(8.)))
+                .when(!rail_mode, |d| d.px(px(BLOCK_GAP)).pb(px(BLOCK_GAP)))
                 .text_size(spx(13.))
                 .text_color(s.pal.text)
                 .opacity(content_alpha)
                 .when(content_alpha < 0.02, |d| d.invisible())
-                .children(header::render(&s, is_maximized, cx))
+                .children(header::render(
+                    &s,
+                    is_maximized,
+                    (1.0 - win.toolbar_mode_spring.value()).clamp(0.0, 1.0),
+                    cx,
+                ))
                 .child(tabs::render(&s, win, cx))
-                .children(status_toast)
-                .child(downloads_flyout)
-                .child(media::render(&s, win, cx))
+                .when(!rail_mode, |d| {
+                    d.children(status_toast)
+                        .child(downloads_flyout)
+                        .child(media::render(&s, win, cx))
+                })
                 .child(footer),
         )
-        .child(
-            div()
-                .id("sb-resize-grip")
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right_0()
-                .w(px(8.))
-                .cursor_col_resize()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, ev: &MouseDownEvent, _, _| {
-                        this.dragging_sidebar = true;
-                        this.drag_start_x = f32::from(ev.position.x);
-                        this.drag_start_width = this.sidebar_width_spring.value();
-                    }),
-                ),
-        )
+        .when(show_resize_grip, |d| {
+            d.child(
+                div()
+                    .id("sb-resize-grip")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(8.))
+                    .cursor_col_resize()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                            this.dragging_sidebar = true;
+                            this.drag_start_x = f32::from(ev.position.x);
+                            this.drag_start_width = this.sidebar_width_spring.value();
+                        }),
+                    ),
+            )
+        })
         .into_any_element()
 }
 

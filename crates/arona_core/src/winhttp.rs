@@ -1,31 +1,72 @@
 //! Shared Windows WinHTTP client used by extension downloads, live feeds, and sync.
 
+#[cfg(windows)]
 use std::sync::OnceLock;
 
+#[cfg(windows)]
 use url::Url;
+#[cfg(windows)]
 use windows::Win32::Networking::WinHttp::{
     INTERNET_DEFAULT_HTTP_PORT, INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE,
     WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_REDIRECT_POLICY,
-    WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION,
-    WINHTTP_QUERY_STATUS_CODE, WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect,
-    WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
-    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
-    WinHttpSetTimeouts,
+    WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_ETAG, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_LAST_MODIFIED, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
+    WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
+    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
 };
+#[cfg(windows)]
 use windows_core::PCWSTR;
 
 const DEFAULT_AGENT: &str = "Arona-Browser/1.0";
+const CONDITIONAL_TIMEOUT_MS: i32 = 30_000;
+const CONDITIONAL_MAX_REDIRECTS: usize = 8;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConditionalGet {
+    NotModified,
+    Modified {
+        body: String,
+        etag: Option<String>,
+        last_modified: Option<String>,
+    },
+}
+
+pub(crate) fn build_conditional_headers(
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+) -> String {
+    let mut headers = String::new();
+    if let Some(tag) = etag
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains(['\r', '\n']))
+    {
+        headers.push_str(&format!("If-None-Match: {tag}\r\n"));
+    }
+    if let Some(lm) = last_modified
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains(['\r', '\n']))
+    {
+        headers.push_str(&format!("If-Modified-Since: {lm}\r\n"));
+    }
+    headers
+}
+
+#[cfg(windows)]
 struct SharedSession(*mut core::ffi::c_void);
 
 // SAFETY: WinHTTP session handles returned by `WinHttpOpen` are thread-safe and intended
 // to be shared across concurrent requests for the lifetime of the process.
+#[cfg(windows)]
 unsafe impl Send for SharedSession {}
+#[cfg(windows)]
 unsafe impl Sync for SharedSession {}
 
+#[cfg(windows)]
 static SHARED_SESSION: OnceLock<Result<SharedSession, String>> = OnceLock::new();
 
+#[cfg(windows)]
 fn shared_session() -> Result<*mut core::ffi::c_void, String> {
     let res = SHARED_SESSION.get_or_init(|| {
         let agent_w = wide_null(DEFAULT_AGENT);
@@ -63,8 +104,10 @@ fn shared_session() -> Result<*mut core::ffi::c_void, String> {
     }
 }
 
+#[cfg(windows)]
 struct WinHttpHandle(*mut core::ffi::c_void);
 
+#[cfg(windows)]
 impl Drop for WinHttpHandle {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -75,10 +118,51 @@ impl Drop for WinHttpHandle {
     }
 }
 
+#[cfg(windows)]
 fn wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(windows)]
+fn query_string_header(req: *mut core::ffi::c_void, info_level: u32) -> Result<Option<String>, String> {
+    let mut bytes = 0_u32;
+    let mut idx = 0_u32;
+    let _ = unsafe {
+        WinHttpQueryHeaders(
+            req,
+            info_level,
+            PCWSTR::null(),
+            None,
+            &mut bytes,
+            &mut idx,
+        )
+    };
+    if bytes == 0 {
+        return Ok(None);
+    }
+    let mut buf = vec![0_u16; (bytes as usize / 2) + 2];
+    let mut actual_bytes = (buf.len() * 2) as u32;
+    let mut idx2 = 0_u32;
+    unsafe {
+        WinHttpQueryHeaders(
+            req,
+            info_level,
+            PCWSTR::null(),
+            Some(buf.as_mut_ptr().cast()),
+            &mut actual_bytes,
+            &mut idx2,
+        )
+    }
+    .map_err(|e| format!("WinHttpQueryHeaders failed: {e}"))?;
+    let chars_len = (actual_bytes as usize / 2).min(buf.len());
+    let value = String::from_utf16_lossy(&buf[..chars_len])
+        .trim_end_matches('\0')
+        .trim()
+        .to_owned();
+    Ok((!value.is_empty()).then_some(value))
+}
+
+#[cfg(windows)]
 pub(crate) struct HttpRequest<'a> {
     pub agent: &'a str,
     pub method: &'a str,
@@ -91,10 +175,91 @@ pub(crate) struct HttpRequest<'a> {
     pub limit_label: &'a str,
 }
 
+#[cfg(windows)]
+struct HttpResponse {
+    status_code: u32,
+    body: Vec<u8>,
+    etag: Option<String>,
+    last_modified: Option<String>,
+}
+
+#[cfg(windows)]
 pub(crate) fn request(
     spec: &HttpRequest<'_>,
-    mut validate_url: impl FnMut(Option<&Url>, &Url) -> Result<(), String>,
+    validate_url: impl FnMut(Option<&Url>, &Url) -> Result<(), String>,
 ) -> Result<(u32, Vec<u8>), String> {
+    let resp = request_inner(spec, validate_url, false)?;
+    Ok((resp.status_code, resp.body))
+}
+
+#[cfg(windows)]
+pub fn get_text_conditional(
+    url: &str,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+    max_bytes: usize,
+) -> Result<ConditionalGet, String> {
+    let headers = build_conditional_headers(etag, last_modified);
+    let spec = HttpRequest {
+        agent: DEFAULT_AGENT,
+        method: "GET",
+        url,
+        headers: &headers,
+        body: &[],
+        timeouts: [
+            CONDITIONAL_TIMEOUT_MS,
+            CONDITIONAL_TIMEOUT_MS,
+            CONDITIONAL_TIMEOUT_MS,
+            CONDITIONAL_TIMEOUT_MS,
+        ],
+        max_redirects: CONDITIONAL_MAX_REDIRECTS,
+        max_bytes,
+        limit_label: "Filter list exceeds maximum download size",
+    };
+    let resp = request_inner(
+        &spec,
+        |prev, next| {
+            if let Some(prev) = prev
+                && prev.scheme() == "https"
+                && next.scheme() != "https"
+            {
+                return Err(format!("Refusing HTTPS -> HTTP redirect to {next}"));
+            }
+            Ok(())
+        },
+        true,
+    )?;
+
+    if resp.status_code == 304 {
+        return Ok(ConditionalGet::NotModified);
+    }
+    if resp.status_code != 200 {
+        return Err(format!("HTTP {}", resp.status_code));
+    }
+
+    Ok(ConditionalGet::Modified {
+        body: String::from_utf8_lossy(&resp.body).into_owned(),
+        etag: resp.etag,
+        last_modified: resp.last_modified,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn get_text_conditional(
+    _url: &str,
+    _etag: Option<&str>,
+    _last_modified: Option<&str>,
+    _max_bytes: usize,
+) -> Result<ConditionalGet, String> {
+    Err("Conditional HTTP GET requires Windows WinHttp".to_owned())
+}
+
+#[cfg(windows)]
+fn request_inner(
+    spec: &HttpRequest<'_>,
+    mut validate_url: impl FnMut(Option<&Url>, &Url) -> Result<(), String>,
+    capture_cache_headers: bool,
+) -> Result<HttpResponse, String> {
     let session = shared_session()?;
 
     let mut current_url = Url::parse(spec.url).map_err(|e| format!("Invalid URL: {e}"))?;
@@ -231,40 +396,8 @@ pub(crate) fn request(
         .map_err(|e| format!("WinHttpQueryHeaders(status) failed: {e}"))?;
 
         if spec.max_redirects > 0 && matches!(status_code, 301 | 302 | 303 | 307 | 308) {
-            let mut loc_bytes = 0_u32;
-            let mut loc_idx = 0_u32;
-            let _ = unsafe {
-                WinHttpQueryHeaders(
-                    req.0,
-                    WINHTTP_QUERY_LOCATION,
-                    PCWSTR::null(),
-                    None,
-                    &mut loc_bytes,
-                    &mut loc_idx,
-                )
-            };
-            if loc_bytes == 0 {
-                return Err(format!("HTTP {status_code} redirect missing Location header"));
-            }
-            let mut buf = vec![0_u16; (loc_bytes as usize / 2) + 2];
-            let mut actual_bytes = (buf.len() * 2) as u32;
-            let mut loc_idx2 = 0_u32;
-            unsafe {
-                WinHttpQueryHeaders(
-                    req.0,
-                    WINHTTP_QUERY_LOCATION,
-                    PCWSTR::null(),
-                    Some(buf.as_mut_ptr().cast()),
-                    &mut actual_bytes,
-                    &mut loc_idx2,
-                )
-            }
-            .map_err(|e| format!("WinHttpQueryHeaders(Location) failed: {e}"))?;
-            let chars_len = (actual_bytes as usize / 2).min(buf.len());
-            let loc = String::from_utf16_lossy(&buf[..chars_len])
-                .trim_end_matches('\0')
-                .trim()
-                .to_owned();
+            let loc = query_string_header(req.0, WINHTTP_QUERY_LOCATION)?
+                .ok_or_else(|| format!("HTTP {status_code} redirect missing Location header"))?;
             let next = current_url
                 .join(&loc)
                 .map_err(|e| format!("Invalid redirect URL '{loc}': {e}"))?;
@@ -272,6 +405,26 @@ pub(crate) fn request(
             current_url = next;
             continue;
         }
+
+        if status_code == 304 {
+            return Ok(HttpResponse {
+                status_code,
+                body: Vec::new(),
+                etag: None,
+                last_modified: None,
+            });
+        }
+
+        let (etag, last_modified) = if capture_cache_headers && status_code == 200 {
+            (
+                query_string_header(req.0, WINHTTP_QUERY_ETAG).ok().flatten(),
+                query_string_header(req.0, WINHTTP_QUERY_LAST_MODIFIED)
+                    .ok()
+                    .flatten(),
+            )
+        } else {
+            (None, None)
+        };
 
         let mut out = Vec::new();
         loop {
@@ -299,7 +452,12 @@ pub(crate) fn request(
             out.extend_from_slice(&buf[..read as usize]);
         }
 
-        return Ok((status_code, out));
+        return Ok(HttpResponse {
+            status_code,
+            body: out,
+            etag,
+            last_modified,
+        });
     }
 
     Err("Too many redirects".to_owned())

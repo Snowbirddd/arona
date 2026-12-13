@@ -64,7 +64,124 @@ fn badge(text: &'static str, pal: Palette) -> Div {
         .child(text)
 }
 
-pub(super) fn render(s: &Sb, is_maximized: bool, cx: &Context<BrowserWindow>) -> [AnyElement; 3] {
+fn render_rail_header(s: &Sb, cx: &Context<BrowserWindow>) -> [AnyElement; 3] {
+    let pal = s.pal;
+    let active_tab_id = s.ctrl.data.active_tab_id();
+
+    let new_tab_btn = div()
+        .flex()
+        .flex_none()
+        .justify_center()
+        .w_full()
+        .pb(px(6.))
+        .child(
+            square_btn("sb-rail-new-tab", 34.0, pal)
+                .rounded(px(9.))
+                .bg(pal.surface)
+                .hover(move |d| d.bg(pal.surface_hover))
+                .tooltip(pal.tip("New Tab (Ctrl+T)"))
+                .on_click(on_ctrl(cx, move |c, cx| {
+                    c.open_command_bar(String::new(), CommandBarMode::NewTab, cx);
+                }))
+                .child(icon(Icon::Plus, 16.0, pal.icon)),
+        );
+
+    let fav_tiles: Vec<AnyElement> = s
+        .favorite_ids()
+        .filter_map(|tid| s.entry(tid))
+        .map(|(tab, fav_icon, _is_loaded)| {
+            let tid = tab.id;
+            let is_visible = s.visible_ids.contains(&tid);
+            let is_focused = active_tab_id == Some(tid);
+            rail_tab_tile(
+                s,
+                SharedString::from(format!("rail-fav-{}", tid.0)),
+                SharedString::from(format!("rail-fav-spin-{}", tid.0)),
+                tab,
+                fav_icon,
+                is_visible,
+                is_focused,
+                false,
+                true,
+                cx,
+            )
+            .drag_over::<DraggedTab>(move |style, _, _, _| {
+                style.border_color(pal.accent).bg(pal.chip)
+            })
+            .on_drop(on_tab_drop(cx, move |c, id, cx| {
+                c.promote_to_favorite_at(id, Some(tid), cx)
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let pos = ev.position;
+                    let Some(tab) = this.controller.read(cx).data.tabs.get(&tid) else {
+                        return;
+                    };
+                    let items = super::tabs::build_favorite_context_menu(tab);
+                    this.controller
+                        .update(cx, |c, cx| c.open_context_menu(pos, items, cx));
+                }),
+            )
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.controller.update(cx, |c, cx| {
+                    if ev.click_count() >= 2 {
+                        c.reset_pinned_to_origin(tid, cx);
+                    } else {
+                        c.activate_tab(tid, cx);
+                    }
+                });
+            }))
+            .into_any_element()
+        })
+        .collect();
+
+    let favorites = if fav_tiles.is_empty() {
+        div().into_any_element()
+    } else {
+        div()
+            .id("sb-rail-fav-scroll")
+            .flex()
+            .flex_col()
+            .items_center()
+            .flex_none()
+            .w_full()
+            .max_h(px(4.0 * 34.0 + 3.0 * 6.0))
+            .overflow_y_scroll()
+            .gap(px(6.))
+            .on_drop(on_tab_drop(cx, |c, id, cx| {
+                c.promote_to_favorite_at(id, None, cx)
+            }))
+            .children(fav_tiles)
+            .into_any_element()
+    };
+
+    let divider = div()
+        .flex()
+        .flex_none()
+        .justify_center()
+        .w_full()
+        .py(px(6.))
+        .child(div().w(px(24.)).h(px(1.)).bg(pal.chip));
+
+    [
+        new_tab_btn.into_any_element(),
+        favorites,
+        divider.into_any_element(),
+    ]
+}
+
+pub(super) fn render(
+    s: &Sb,
+    is_maximized: bool,
+    sb_chrome_t: f32,
+    cx: &Context<BrowserWindow>,
+) -> [AnyElement; 3] {
+    if s.rail_mode {
+        return render_rail_header(s, cx);
+    }
     let (pal, data) = (s.pal, &s.ctrl.data);
     let active_tab = data.active_tab();
     let fav_icon_px = f32::from(data.effective_favorite_icon_size());
@@ -321,6 +438,35 @@ pub(super) fn render(s: &Sb, is_maximized: bool, cx: &Context<BrowserWindow>) ->
                 .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface))
                 .children(fav_tiles)
         });
+
+    // Smoothly animate the sidebar nav row + URL pill collapsing into an 8px top margin
+    // when switching between SingleToolbar (`sb_chrome_t = 1.0`) and MultipleToolbars (`0.0`).
+    let t = sb_chrome_t.clamp(0.0, 1.0);
+    if t < 0.02 {
+        return [
+            div().h(px(8.)).flex_none().into_any_element(),
+            div().into_any_element(),
+            favorites.into_any_element(),
+        ];
+    }
+    if t < 0.99 {
+        let full_h = crate::content_frame::top_chrome_h() + fav_tile_h + 6.0;
+        let anim_h = 8.0 + (full_h - 8.0) * t;
+        let animated_chrome = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .h(px(anim_h))
+            .overflow_hidden()
+            .opacity(t)
+            .child(top_row)
+            .child(url_pill);
+        return [
+            animated_chrome.into_any_element(),
+            div().into_any_element(),
+            favorites.into_any_element(),
+        ];
+    }
 
     [
         top_row.into_any_element(),

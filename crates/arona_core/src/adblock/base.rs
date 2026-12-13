@@ -1,0 +1,347 @@
+//! Base filter-list compilation layer (`CompiledBase`) with binary `.dat` snapshot caching.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+
+use adblock::Engine as BraveEngine;
+use adblock::lists::{FilterSet, ParseOptions};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::preprocess::{ResponseHeaderRule, preprocess_filter_lines};
+use super::resources::attach_builtin_resources;
+use crate::store::atomic_write_bytes;
+
+const BASE_CACHE_SCHEMA_VERSION: u32 = 1;
+
+/// Default curated ad/tracker/popunder domain list (fed into Brave's `FilterSet` as `||domain^`).
+const DEFAULT_BLOCK_DOMAINS: &[&str] = &[
+    "doubleclick.net",
+    "googlesyndication.com",
+    "googleadservices.com",
+    "google-analytics.com",
+    "googletagmanager.com",
+    "googletagservices.com",
+    "adservice.google.com",
+    "pagead2.googlesyndication.com",
+    "ads.youtube.com",
+    "taboola.com",
+    "outbrain.com",
+    "amazon-adsystem.com",
+    "adnxs.com",
+    "criteo.com",
+    "criteo.net",
+    "adroll.com",
+    "pubmatic.com",
+    "rubiconproject.com",
+    "openx.net",
+    "casalemedia.com",
+    "adsrvr.org",
+    "scorecardresearch.com",
+    "quantserve.com",
+    "hotjar.com",
+    "clarity.ms",
+    "mixpanel.com",
+    "segment.io",
+    "segment.com",
+    "amplitude.com",
+    "connect.facebook.net",
+    "pixel.facebook.com",
+    "ads-twitter.com",
+    "analytics.twitter.com",
+    "ads.tiktok.com",
+    "analytics.tiktok.com",
+    "ads.linkedin.com",
+    "snap.licdn.com",
+    "bat.bing.com",
+    "zedo.com",
+    "serving-sys.com",
+    "mediavine.com",
+    "adthrive.com",
+    "buysellads.com",
+    "revcontent.com",
+    "mgid.com",
+    "zemanta.com",
+    "branch.io",
+    "appsflyer.com",
+    "adjust.com",
+    "chartbeat.com",
+    "newrelic.com",
+    "nr-data.net",
+    "fullstory.com",
+    "logrocket.com",
+    "smartadserver.com",
+    "bidswitch.net",
+    "sharethrough.com",
+    "triplelift.com",
+    "33across.com",
+    "indexww.com",
+    "moatads.com",
+    "omtrdc.net",
+    "demdex.net",
+    "krxd.net",
+    "bluekai.com",
+    "rlcdn.com",
+    "liveramp.com",
+    "popads.net",
+    "popcash.net",
+    "propellerads.com",
+    "adsterra.com",
+    "highperformanceformat.com",
+    "effectivegatecpm.com",
+    "profitablegatecpm.com",
+    "topcreativeformat.com",
+    "monetag.com",
+    "exoclick.com",
+    "exosrv.com",
+    "realsrv.com",
+    "tsyndicate.com",
+    "juicyads.com",
+    "trafficjunky.net",
+    "trafficstars.com",
+    "hilltopads.net",
+    "hilltopads.com",
+    "clickadu.com",
+    "clickadu.net",
+    "clickadu.org",
+    "clickadu.biz",
+    "clickadu.info",
+    "adcash.com",
+    "adcash.net",
+    "admaven.com",
+    "admaven.net",
+    "galaksion.com",
+    "galaksion.net",
+    "propellerclick.com",
+    "propeller-tracking.com",
+    "onclasrv.com",
+    "onclickmax.com",
+    "onclickclear.com",
+    "onclickperformance.com",
+    "acscdn.net",
+    "richpush.co",
+    "evadav.com",
+    "pushground.com",
+    "bidvertiser.com",
+    "clickaine.com",
+    "adspyglass.com",
+    "acscdn.com",
+    "onclkds.com",
+    "onclickalgo.com",
+    "alwingulla.com",
+    "pubfuture-ad.com",
+    "adskeeper.com",
+    "adskeeper.co.uk",
+    "pushame.com",
+    "pushub.net",
+    "propush.me",
+    "a-ads.com",
+    "coinzilla.com",
+    "bitmedia.io",
+    "zeroredirect1.com",
+];
+
+/// Default conservative cosmetic selectors that hide common ad containers cleanly.
+pub(crate) const DEFAULT_COSMETIC_SELECTORS: &[&str] = &[
+    "ins.adsbygoogle",
+    "[data-ad-slot]",
+    "[data-google-query-id]",
+    "iframe[src*='doubleclick.net']",
+    "iframe[src*='googlesyndication.com']",
+    ".OUTBRAIN",
+    "[id^='taboola-']",
+    "object[type='application/x-shockwave-flash']",
+    "embed[type='application/x-shockwave-flash']",
+    "object[data*='.swf']",
+    "embed[src*='.swf']",
+];
+
+/// Compiled immutable base engine built exclusively from built-in defaults + subscribed filter lists.
+/// Shared across cheap overlay rebuilds via `Arc<CompiledBase>`.
+pub(crate) struct CompiledBase {
+    pub(crate) engine: BraveEngine,
+    /// Companion Brave engine for `$popup` rules (since `adblock-rust` 0.13 skips the `popup` option).
+    pub(crate) popup_engine: BraveEngine,
+    pub(crate) allowlisted_hosts: HashSet<String>,
+    pub(crate) response_header_rules: Vec<ResponseHeaderRule>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct BaseCacheMeta {
+    schema_version: u32,
+    lists_hash: String,
+    engine_len: usize,
+    popup_len: usize,
+    allowlisted_hosts: Vec<String>,
+    response_header_rules: Vec<ResponseHeaderRule>,
+}
+
+impl CompiledBase {
+    /// Returns a process-wide shared base containing only built-in defaults (`filter_lists` empty).
+    pub(crate) fn default_shared() -> Arc<Self> {
+        static DEFAULT_BASE: OnceLock<Arc<CompiledBase>> = OnceLock::new();
+        Arc::clone(DEFAULT_BASE.get_or_init(|| Arc::new(Self::build(&[], false))))
+    }
+
+    pub(crate) fn build(filter_lists: &[String], debug_rules: bool) -> Self {
+        let mut filter_set = FilterSet::new(debug_rules);
+        let mut popup_set = FilterSet::new(debug_rules);
+        let mut popup_rules: Vec<String> = Vec::new();
+        let mut allowlisted_hosts: HashSet<String> = HashSet::new();
+        let mut response_header_rules: Vec<ResponseHeaderRule> = Vec::new();
+        // Security invariant: subscribed lists NEVER receive TRUSTED_PERMISSION.
+        let opts = ParseOptions::default();
+
+        // 1. Built-in curated ad/tracker/popunder domains + conservative cosmetic selectors
+        let builtin_text: String = DEFAULT_BLOCK_DOMAINS
+            .iter()
+            .map(|d| format!("||{d}^"))
+            .chain(DEFAULT_COSMETIC_SELECTORS.iter().map(|s| format!("##{s}")))
+            .collect::<Vec<_>>()
+            .join("\n");
+        filter_set.add_filter_list(builtin_text, opts);
+
+        // 2. Subscribed filter lists (uBlock Origin, AdGuard, EasyList, EasyPrivacy, etc.)
+        for list_text in filter_lists {
+            let cleaned = preprocess_filter_lines(
+                list_text.lines(),
+                list_text.len(),
+                &mut popup_rules,
+                &mut allowlisted_hosts,
+                &mut response_header_rules,
+            );
+            filter_set.add_filter_list(cleaned, opts);
+        }
+
+        if !popup_rules.is_empty() {
+            popup_set.add_filter_list(popup_rules.join("\n"), opts);
+        }
+
+        let mut engine = BraveEngine::new_with_filter_set(filter_set);
+        attach_builtin_resources(&mut engine);
+        let popup_engine = BraveEngine::new_with_filter_set(popup_set);
+
+        Self {
+            engine,
+            popup_engine,
+            allowlisted_hosts,
+            response_header_rules,
+        }
+    }
+
+    /// Loads `CompiledBase` from `<cache_dir>/engine-v1.dat` + `popup-v1.dat` when the
+    /// `(SCHEMA_VERSION, enabled_list_hashes)` key matches, or compiles and writes the snapshot.
+    pub(crate) fn load_or_build_cached(
+        cache_dir: &Path,
+        filter_lists: &[String],
+        debug_rules: bool,
+    ) -> Arc<Self> {
+        if debug_rules {
+            return Arc::new(Self::build(filter_lists, true));
+        }
+        if filter_lists.is_empty() {
+            return Self::default_shared();
+        }
+
+        let lists_hash = compute_lists_hash(filter_lists);
+        let engine_path = cache_dir.join("engine-v1.dat");
+        let popup_path = cache_dir.join("popup-v1.dat");
+        let meta_path = cache_dir.join("engine-v1.meta.json");
+
+        if let Some(loaded) =
+            Self::try_load_cached(&meta_path, &engine_path, &popup_path, &lists_hash)
+        {
+            return Arc::new(loaded);
+        }
+
+        let compiled = Self::build(filter_lists, false);
+        Self::write_cache(&compiled, &meta_path, &engine_path, &popup_path, lists_hash);
+        Arc::new(compiled)
+    }
+
+    fn try_load_cached(
+        meta_path: &Path,
+        engine_path: &Path,
+        popup_path: &Path,
+        expected_lists_hash: &str,
+    ) -> Option<Self> {
+        let meta_bytes = std::fs::read(meta_path).ok()?;
+        let meta: BaseCacheMeta = serde_json::from_slice(&meta_bytes).ok()?;
+        if meta.schema_version != BASE_CACHE_SCHEMA_VERSION
+            || meta.lists_hash != expected_lists_hash
+        {
+            return None;
+        }
+
+        let engine_bytes = std::fs::read(engine_path).ok()?;
+        let popup_bytes = std::fs::read(popup_path).ok()?;
+        if engine_bytes.len() != meta.engine_len || popup_bytes.len() != meta.popup_len {
+            return None;
+        }
+
+        // `BraveEngine::deserialize` verifies the built-in SeaHash checksum over the payload.
+        let mut engine = BraveEngine::default();
+        engine.deserialize(&engine_bytes).ok()?;
+        attach_builtin_resources(&mut engine);
+
+        let mut popup_engine = BraveEngine::default();
+        popup_engine.deserialize(&popup_bytes).ok()?;
+
+        Some(Self {
+            engine,
+            popup_engine,
+            allowlisted_hosts: meta.allowlisted_hosts.into_iter().collect(),
+            response_header_rules: meta.response_header_rules,
+        })
+    }
+
+    fn write_cache(
+        compiled: &Self,
+        meta_path: &Path,
+        engine_path: &Path,
+        popup_path: &Path,
+        lists_hash: String,
+    ) {
+        let engine_bytes = compiled.engine.serialize();
+        let popup_bytes = compiled.popup_engine.serialize();
+        let mut hosts: Vec<String> = compiled.allowlisted_hosts.iter().cloned().collect();
+        hosts.sort_unstable();
+
+        let meta = BaseCacheMeta {
+            schema_version: BASE_CACHE_SCHEMA_VERSION,
+            lists_hash,
+            engine_len: engine_bytes.len(),
+            popup_len: popup_bytes.len(),
+            allowlisted_hosts: hosts,
+            response_header_rules: compiled.response_header_rules.clone(),
+        };
+        let Ok(meta_bytes) = serde_json::to_vec(&meta) else {
+            return;
+        };
+
+        let _ = atomic_write_bytes(engine_path, &engine_bytes);
+        let _ = atomic_write_bytes(popup_path, &popup_bytes);
+        let _ = atomic_write_bytes(meta_path, &meta_bytes);
+    }
+}
+
+fn compute_lists_hash(filter_lists: &[String]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(BASE_CACHE_SCHEMA_VERSION.to_le_bytes());
+    hasher.update((filter_lists.len() as u64).to_le_bytes());
+    for list in filter_lists {
+        hasher.update((list.len() as u64).to_le_bytes());
+        hasher.update(Sha256::digest(list.as_bytes()));
+    }
+    hex_digest(&hasher.finalize())
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}

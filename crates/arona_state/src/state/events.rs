@@ -584,6 +584,7 @@ impl BrowserController {
             }
             BrowserAction::ToggleSidebar => self.toggle_sidebar(cx),
             BrowserAction::ToggleTopBar => self.toggle_top_bar(cx),
+            BrowserAction::CycleToolbarLayout => self.cycle_toolbar_layout(cx),
             BrowserAction::ToggleFolderCounts => self.toggle_folder_counts(cx),
             BrowserAction::ToggleSplitView => self.toggle_split_with_tab(None, cx),
             BrowserAction::SwapSplitPanes => {
@@ -701,6 +702,7 @@ impl BrowserController {
             }
             ShortcutKey::ToggleSidebar => self.toggle_sidebar(cx),
             ShortcutKey::ToggleTopBar => self.toggle_top_bar(cx),
+            ShortcutKey::CycleToolbarLayout => self.cycle_toolbar_layout(cx),
             ShortcutKey::NewWindow => self.open_new_browser_window(cx),
             ShortcutKey::CloseTab => {
                 if let Some(tid) = self.data.active_tab_id() {
@@ -1111,6 +1113,28 @@ impl BrowserController {
             }
             WebEvent::AdBlocked { tab_id, url, host } => {
                 *self.tab_blocked_counts.entry(tab_id).or_insert(0) += 1;
+                let (decision, rule) =
+                    self.adblock
+                        .read()
+                        .check_network_with_rule(&url, &host, RequestKind::Unknown);
+                let action = match decision {
+                    arona_core::adblock::NetworkDecision::Redirect(_) => AdblockLogAction::Redirected,
+                    arona_core::adblock::NetworkDecision::RewriteUrl(_) => AdblockLogAction::Rewritten,
+                    arona_core::adblock::NetworkDecision::Block
+                    | arona_core::adblock::NetworkDecision::Allow => AdblockLogAction::Blocked,
+                };
+                while self.adblock_log.len() >= ADBLOCK_LOG_CAP {
+                    self.adblock_log.pop_back();
+                }
+                let timestamp_ms = Utc::now().timestamp_millis().max(0) as u64;
+                self.adblock_log.push_front(AdblockLogEntry {
+                    url: url.clone(),
+                    source_host: host.clone(),
+                    kind: RequestKind::Unknown,
+                    action,
+                    rule,
+                    timestamp_ms,
+                });
                 if self.recent_blocked.len() >= 48 {
                     self.recent_blocked.pop_back();
                 }

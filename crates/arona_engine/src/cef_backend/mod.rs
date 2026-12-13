@@ -14,6 +14,7 @@
 mod downloads;
 mod extensions;
 mod handlers;
+mod response_filter;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;

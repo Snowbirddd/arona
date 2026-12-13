@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.6
+
+### Features
+- **Zen-style 3-mode Toolbar layout:** added a 3-card visual **Toolbar layout** picker in Settings > Appearance (**Single toolbar**, **Multiple toolbars**, **Collapsed sidebar** `52 px` icon-only vertical rail) with spring-animated transitions, top-aligned Favorites in Multiple toolbars, and rebindable hotkeys (`Ctrl+Shift+B` for Single <-> Multiple, `Ctrl+Alt+B` for Single -> Multiple -> Collapsed).
+- **Non-YouTube video player ad blocking:** added uBlock Origin `$redirect=` video/player resources (`noop-1s.mp4`, `noop-0.1s.mp3`, `noopvast-2.0/3.0/4.0`, `noopvmap-1.0`, `google-ima.js`, `gpt.js`, `amazon-apstag.js`), `json-prune-fetch-response` / `json-prune-xhr-response` / `xml-prune` / `m3u8-prune` scriptlets, and a CORS-safe `200 OK` / `206 Partial Content` CEF redirect handler.
+- **Ad-block engine rebuild:** split `adblock` into a two-layer Base + `<1 ms` Overlay engine (`~54 µs` user-rule/toggle rebuilds), added binary `.dat` snapshot caching (`~22×` faster cold filter-list load), conditional `ETag` / `If-Modified-Since` (`304`) list refreshes, `!#if`/`!#endif` conditionals, `$responseheader=` stripping, a native streaming `CefResponseFilter` for HLS `.m3u8` SSAI & VAST/VMAP XML pruning, and a **Live request log** card in Settings > Ad Blocker with 1-click Allow / Block host.
+- **Dev build labeling:** dev/remote builds display `Version dev.` while release builds display the `Cargo.toml` version.
+
 ## 0.2.5
 
 ### Features

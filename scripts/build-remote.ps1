@@ -32,10 +32,12 @@ try {
     $remoteScript = @"
 set -e
 mkdir -p "$RemoteDir"
+rm -rf "$RemoteDir/crates"
 tar -xzf /tmp/arona-remote-sync.tar.gz -C "$RemoteDir"
 rm -f /tmp/arona-remote-sync.tar.gz
 export PATH="/usr/local/bin:/root/.cargo/bin:`$PATH"
 export GPUI_SHADERS_DIR="$RemoteDir/.gpui-shaders"
+export ARONA_BUILD_VERSION="dev"
 cd "$RemoteDir"
 cargo xwin build --profile fast --target x86_64-pc-windows-msvc --bin arona -j $Jobs
 "@
@@ -56,7 +58,8 @@ cargo xwin build --profile fast --target x86_64-pc-windows-msvc --bin arona -j $
         }
         $dest = Join-Path $env:LOCALAPPDATA 'Programs\Arona\arona.exe'
         Copy-Item -Force $localExe $dest
-        Start-Process explorer.exe -ArgumentList $dest
+        Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "`"$dest`"" } | Out-Null
+        Start-Sleep -Milliseconds 600
         Write-Host "Installed and restarted: $dest"
     }
 

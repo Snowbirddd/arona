@@ -6,7 +6,7 @@ use std::sync::Arc;
 use arona_core::url_util::{
     display_host, is_easels_url, is_history_url, is_internal_page_url, is_new_tab_url,
 };
-use arona_core::{BrowserAction, SpaceTheme, TopBarItem};
+use arona_core::{BrowserAction, SpaceTheme, ToolbarLayout, TopBarItem};
 use arona_motion::ColorRgba;
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, Image, InteractiveElement, MouseButton,
@@ -444,6 +444,7 @@ pub fn render_top_bar(
     }
     let (
         sidebar_collapsed,
+        toolbar_layout,
         active_tab,
         active_is_fav,
         zap_active,
@@ -494,6 +495,7 @@ pub fn render_top_bar(
             .collect();
         (
             data.sidebar_collapsed,
+            data.effective_toolbar_layout(),
             active_tab,
             active_is_fav,
             ctrl.zap_mode_active,
@@ -663,65 +665,86 @@ pub fn render_top_bar(
             }))
     };
 
-    let top_bar_collapsed_mode = sidebar_collapsed && !win.sidebar_hover_reveal;
+    let toolbar_mode_t = win.toolbar_mode_spring.value().clamp(0.0, 1.0);
+    let address_in_top_bar = toolbar_layout != ToolbarLayout::SingleToolbar || toolbar_mode_t > 0.02;
+    let top_bar_collapsed_mode = (sidebar_collapsed && !win.sidebar_hover_reveal) || address_in_top_bar;
     let url_pill = top_bar_collapsed_mode.then(|| {
         let url_text = active_tab
             .as_ref()
             .map(|t| display_host(&t.url))
             .filter(|h| !h.is_empty() && h != "about:blank" && h != "newtab")
-            .unwrap_or_else(|| "New Tab".to_owned());
-        let url_badge = active_tab
+            .unwrap_or_else(|| "Search or enter URL".to_owned());
+        let (addr_icon, url_badge) = active_tab
             .as_ref()
-            .and_then(|t| crate::sidebar::address_kind(&t.url).1);
-        // Centred in the bar; never wide enough to run into the buttons on either side.
-        let url_pill_w = (300.0 * ts()).min(((f32::from(window.viewport_size().width) / 2.0) - 340.0 * ts()).max(0.0) * 2.0);
-        let url_pill_top = (top_chrome_h() - 24.0 * ts()) / 2.0 + if window.is_maximized() { 0.0 } else { 2.0 };
-        // 0 while the sidebar is open, 1 once it has slid away.
-        let collapse_t = (1.0 - win.sidebar_width_spring.value() / win.sidebar_open_w.max(1.0))
-            .clamp(0.0, 1.0);
-        // The sidebar's address bar, moved up here: it grows out as the sidebar slides away.
+            .map_or((Icon::Search, None), |t| crate::sidebar::address_kind(&t.url));
+        let is_placeholder = url_text == "Search or enter URL";
+        // Balanced address bar width that scales with window width without crowding side controls.
+        let max_avail = (f32::from(window.viewport_size().width) - 520.0 * ts()).max(160.0);
+        let url_pill_w = (460.0 * ts()).min(max_avail);
+        // Smoothly grows/fades in lockstep with `toolbar_mode_spring` (or `sidebar_width_spring` when collapsing).
+        let sidebar_collapse_t =
+            (1.0 - win.sidebar_width_spring.value() / win.sidebar_open_w.max(1.0)).clamp(0.0, 1.0);
+        let collapse_t = toolbar_mode_t.max(sidebar_collapse_t);
+        let pill_bg = hex_rgba(theme.text_primary, 0.055);
+        let pill_hover_bg = hex_rgba(theme.text_primary, 0.095);
+        let pill_border = hex_rgba(theme.text_primary, 0.085);
+        let pill_hover_border = hex_rgba(theme.accent, 0.42);
+        let pill_text_color = if is_placeholder {
+            hex_rgba(theme.text_muted, 0.85)
+        } else {
+            hex_rgba(theme.text_primary, 0.94)
+        };
         div()
-                .id("top-url-pill")
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(8.))
-                .w(px(url_pill_w * collapse_t))
-                .absolute()
-                .left(gpui::relative(0.5))
-                .ml(px(-url_pill_w * collapse_t / 2.0))
-                .top(px(url_pill_top))
-                .opacity(collapse_t)
-                .overflow_hidden()
-                .h(spx(24.))
-                .px_2p5()
-                .rounded_md()
-                .bg(hex_rgba(theme.surface_bg, 0.85))
-                .text_size(spx(13.))
-                .text_color(hex_rgba(theme.text_primary, 0.92))
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .tooltip(tip("Search or Edit URL (Ctrl+L)"))
-                .child(
+            .id("top-url-pill")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .w(px(url_pill_w * collapse_t))
+            .when(!window.is_maximized(), |d| d.mt(px(4.)))
+            .opacity(collapse_t)
+            .overflow_hidden()
+            .h(spx(24.))
+            .px(px(10.))
+            .rounded(px(8.))
+            .bg(pill_bg)
+            .border_1()
+            .border_color(pill_border)
+            .text_size(spx(12.5))
+            .text_color(pill_text_color)
+            .cursor_pointer()
+            .hover(move |s| s.bg(pill_hover_bg).border_color(pill_hover_border))
+            .tooltip(tip("Search or Edit URL (Ctrl+L)"))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(open_address_bar_on_click))
+            .child(ctrl_svg(
+                addr_icon,
+                13.0,
+                if is_placeholder {
+                    hex_rgba(theme.text_muted, 0.78)
+                } else {
+                    hex_rgba(theme.accent, 0.92)
+                },
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(SharedString::from(url_text)),
+            )
+            .when_some(url_badge, |d, b| {
+                d.child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(SharedString::from(url_text)),
+                        .flex_none()
+                        .px(px(6.))
+                        .rounded(px(5.))
+                        .bg(hex_rgba(theme.text_primary, 0.08))
+                        .text_size(spx(10.))
+                        .text_color(hex_rgba(theme.text_muted, 0.95))
+                        .child(b),
                 )
-                .when_some(url_badge, |d, b| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .px(px(6.))
-                            .rounded(px(5.))
-                            .bg(subtle_white(0.08))
-                            .text_size(spx(10.))
-                            .text_color(hex_rgba(theme.text_muted, 0.95))
-                            .child(b),
-                    )
-                })
-                .on_click(cx.listener(open_address_bar_on_click))
+            })
     });
     // Top Frameless Drag & Window Controls Strip (34px, full width across content + drawer).
     // Only the empty drag spacer carries WindowControlArea::Drag so button and title clicks always fire.
@@ -754,7 +777,11 @@ pub fn render_top_bar(
                             hex_rgba(theme.text_primary, 0.9),
                             hover_bg,
                         )
-                        .tooltip(tip("Show Sidebar (Ctrl+S)"))
+                        .tooltip(tip(if sidebar_collapsed {
+                            "Show Sidebar (Ctrl+S)"
+                        } else {
+                            "Hide Sidebar (Ctrl+S)"
+                        }))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.controller.update(cx, |c, cx| c.toggle_sidebar(cx));
                         })),
@@ -964,33 +991,35 @@ pub fn render_top_bar(
                                 .when(!window.is_maximized(), |d| d.mt(px(4.))),
                         )
                     })
-                    .child(
-                        div()
-                            .id("top-page-title")
-                            .flex()
-                            .items_center()
-                            .h(spx(24.))
-                            .px_1p5()
-                            .rounded_md()
-                            .max_w(px(360.))
-                            .overflow_hidden()
-                            .when(!window.is_maximized(), |d| d.mt(px(4.)))
-                            .text_xs()
-                            .text_color(hex_rgba(theme.text_muted, 0.9))
-                            .cursor_pointer()
-                            .hover(move |s| {
-                                s.bg(hover_bg)
-                                    .text_color(hex_rgba(theme.text_primary, 0.96))
-                            })
-                            .tooltip(tip("Search or Edit URL (Ctrl+L)"))
-                            .on_click(cx.listener(open_address_bar_on_click))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(SharedString::from(title)),
-                            ),
-                    )
+                    .when(!top_bar_collapsed_mode, |d| {
+                        d.child(
+                            div()
+                                .id("top-page-title")
+                                .flex()
+                                .items_center()
+                                .h(spx(24.))
+                                .px_1p5()
+                                .rounded_md()
+                                .max_w(px(360.))
+                                .overflow_hidden()
+                                .when(!window.is_maximized(), |d| d.mt(px(4.)))
+                                .text_xs()
+                                .text_color(hex_rgba(theme.text_muted, 0.9))
+                                .cursor_pointer()
+                                .hover(move |s| {
+                                    s.bg(hover_bg)
+                                        .text_color(hex_rgba(theme.text_primary, 0.96))
+                                })
+                                .tooltip(tip("Search or Edit URL (Ctrl+L)"))
+                                .on_click(cx.listener(open_address_bar_on_click))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(SharedString::from(title)),
+                                ),
+                        )
+                    })
                     .when_some(active_zoom_pct, |d, pct| {
                         d.child(
                             zoom_badge("top-zoom-pill", pct, cx)
@@ -999,7 +1028,6 @@ pub fn render_top_bar(
                     })
                 }),
         )
-        .when_some(url_pill, |d, pill| d.child(pill))
         .child(
             attach_top_bar_ctx(
                 div()
@@ -1007,6 +1035,7 @@ pub fn render_top_bar(
                     .items_center()
                     .justify_center()
                     .flex_1()
+                    .min_w(px(8.))
                     .when(!window.is_maximized(), |d| d.h(spx(30.)).mt(px(4.)))
                     .when(window.is_maximized(), |d| d.h_full())
                     .window_control_area(WindowControlArea::Drag),
@@ -1014,6 +1043,21 @@ pub fn render_top_bar(
                 cx,
             ),
         )
+        .when_some(url_pill, |d, pill| {
+            d.child(pill).child(attach_top_bar_ctx(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_1()
+                    .min_w(px(8.))
+                    .when(!window.is_maximized(), |d| d.h(spx(30.)).mt(px(4.)))
+                    .when(window.is_maximized(), |d| d.h_full())
+                    .window_control_area(WindowControlArea::Drag),
+                None,
+                cx,
+            ))
+        })
         .child(
             div()
                 .flex()
@@ -2248,5 +2292,25 @@ mod tests {
         // 800x540 with sidebar 420 and drawer 340; the default 256 + drawer is left as it was.
         assert_eq!(fit_sidebar(800.0, 6.0, 420.0, 340.0), 262.0);
         assert_eq!(fit_sidebar(800.0, 6.0, 256.0, 340.0), 256.0);
+    }
+
+    #[test]
+    fn collapsed_sidebar_rail_sits_flush_with_page() {
+        let rail_w = arona_core::COLLAPSED_SIDEBAR_WIDTH;
+        let i = LayoutInput {
+            viewport: (1280.0, 800.0),
+            sidebar_w: rail_w,
+            drawer_w: 0.0,
+            top_bar_h: TOP_CHROME_HEIGHT,
+            frame_pad: 6.0,
+            panes: 1,
+            ..Default::default()
+        };
+        let (page, panes) = compute_layout(&i);
+        assert_eq!(page[0], rail_w);
+        assert_eq!(page[1], TOP_CHROME_HEIGHT);
+        assert_eq!(page[2], 1280.0 - rail_w - 6.0);
+        assert_eq!(panes, vec![page]);
+        assert_eq!(left_bezel_pad(rail_w), 0.0);
     }
 }

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use arona_core::appearance::{active_theme, resolve};
-use arona_core::{FolderId, SpaceId, TabId};
+use arona_core::{COLLAPSED_SIDEBAR_WIDTH, FolderId, SpaceId, TabId, ToolbarLayout};
 use arona_engine::ShortcutKey;
 use arona_motion::{ColorRgba, ColorSpring, MotionClock, Spring, SpringPreset};
 use chrono::Utc;
@@ -51,6 +51,8 @@ pub struct BrowserWindow {
     pub drawer_width_spring: Spring,
     pub find_bar_height_spring: Spring,
     pub top_bar_height_spring: Spring,
+    /// `0.0` = SingleToolbar (address bar in sidebar), `1.0` = MultipleToolbars / CollapsedSidebar (address bar in top bar).
+    pub toolbar_mode_spring: Spring,
     pub toast_spring: Spring,
     pub zoom_badge_spring: Spring,
     pub tab_switch_spring: Spring,
@@ -145,22 +147,31 @@ impl BrowserWindow {
         let main_bounds = window.bounds();
 
         // `raw` seeds the colour editor (stored colours); everything drawn uses the resolved `theme`.
-        let (start_background_loops, sidebar_w, sidebar_collapsed, hide_top_bar, raw, theme) = {
+        let (start_background_loops, sidebar_w, sidebar_collapsed, hide_top_bar, toolbar_layout, raw, theme) = {
             let ctrl = controller.read(cx);
             let raw = ctrl.data.active_space().map_or_else(|| arona_core::SpaceTheme::presets()[0].clone(), |s| s.theme.clone());
             set_tokens(resolve(&ctrl.data, ctrl.data.active_space_id));
+            let layout = ctrl.data.effective_toolbar_layout();
             (
                 ctrl.main_window_handle.is_none(),
                 tok(|t| t.sidebar_w),
                 ctrl.data.sidebar_collapsed,
-                ctrl.data.hide_top_bar,
+                layout == ToolbarLayout::SingleToolbar,
+                layout,
                 raw,
                 active_theme(&ctrl.data),
             )
         };
 
-        let init_sidebar = if sidebar_collapsed { 0.0 } else { sidebar_w };
+        let init_sidebar = if sidebar_collapsed {
+            0.0
+        } else if toolbar_layout == ToolbarLayout::CollapsedSidebar {
+            COLLAPSED_SIDEBAR_WIDTH
+        } else {
+            sidebar_w
+        };
         let init_top_bar = if hide_top_bar { 0.0 } else { top_chrome_h() };
+        let init_toolbar_mode = if hide_top_bar { 0.0 } else { 1.0 };
 
         controller.update(cx, |ctrl, _| {
             ctrl.register_browser_window(window_id, main_hwnd, main_handle);
@@ -460,6 +471,7 @@ impl BrowserWindow {
             drawer_width_spring: Spring::new(0.0, SpringPreset::Sidebar),
             find_bar_height_spring: Spring::new(0.0, SpringPreset::Sidebar),
             top_bar_height_spring: Spring::new(init_top_bar, SpringPreset::Sidebar),
+            toolbar_mode_spring: Spring::new(init_toolbar_mode, SpringPreset::Sidebar),
             toast_spring: Spring::new(0.0, SpringPreset::Toast),
             zoom_badge_spring: Spring::new(0.0, SpringPreset::Toast),
             tab_switch_spring: Spring::new(1.0, SpringPreset::Toast),
@@ -544,6 +556,7 @@ impl BrowserWindow {
     fn update_spring_targets(&mut self, window: &Window, cx: &mut Context<Self>) {
         let (
             sidebar_collapsed,
+            toolbar_layout,
             drawer_target,
             find_target,
             toast_target,
@@ -570,12 +583,19 @@ impl BrowserWindow {
             } else {
                 0.0
             };
-            let tb = if self.fullscreen || (ctrl.data.hide_top_bar && !self.top_bar_hover_reveal) {
+            let layout = ctrl.data.effective_toolbar_layout();
+            let hide_top_bar = layout == ToolbarLayout::SingleToolbar;
+            if !hide_top_bar {
+                self.top_bar_hover_reveal = false;
+            }
+            let tb = if self.fullscreen || (hide_top_bar && !self.top_bar_hover_reveal) {
                 0.0
             } else {
                 top_chrome_h()
             };
             self.top_bar_height_spring.set_target(tb);
+            self.toolbar_mode_spring
+                .set_target(if hide_top_bar { 0.0 } else { 1.0 });
             let toast_on = ctrl.toast.is_some();
             let zoomed = ctrl.data.active_tab().is_some_and(|t| (t.zoom - 1.0).abs() > 0.004);
             let zoom_on = (ctrl.zoom_badge_visible || zoomed) && !internal_open && active_is_web;
@@ -586,6 +606,7 @@ impl BrowserWindow {
             };
             (
                 ctrl.data.sidebar_collapsed,
+                layout,
                 dr,
                 fb,
                 if toast_on { 1.0 } else { 0.0 },
@@ -600,7 +621,15 @@ impl BrowserWindow {
             self.step_sidebar_reveal(None, 0.0, false);
         }
         let vp_w = f32::from(window.viewport_size().width);
-        self.sidebar_open_w = fit_sidebar(vp_w, bezel_pad(), tok(|t| t.sidebar_w), drawer_target);
+        let full_sidebar_w = fit_sidebar(vp_w, bezel_pad(), tok(|t| t.sidebar_w), drawer_target);
+        // CollapsedSidebar targets the 52px icon rail directly (never clamped up to SIDEBAR_MIN)
+        // unless hover-expanded from a fully collapsed state.
+        self.sidebar_open_w =
+            if toolbar_layout == ToolbarLayout::CollapsedSidebar && !self.sidebar_hover_reveal {
+                COLLAPSED_SIDEBAR_WIDTH
+            } else {
+                full_sidebar_w
+            };
         let sidebar_effectively_open = !sidebar_collapsed || self.sidebar_hover_reveal;
         let sidebar_target = if sidebar_effectively_open && !self.fullscreen {
             self.sidebar_open_w
@@ -639,6 +668,7 @@ impl BrowserWindow {
             || !self.drawer_width_spring.is_settled()
             || !self.find_bar_height_spring.is_settled()
             || !self.top_bar_height_spring.is_settled()
+            || !self.toolbar_mode_spring.is_settled()
             || !self.toast_spring.is_settled()
             || !self.zoom_badge_spring.is_settled()
             || !self.tab_switch_spring.is_settled()
@@ -655,6 +685,7 @@ impl BrowserWindow {
             self.drawer_width_spring.snap(self.drawer_width_spring.target());
             self.find_bar_height_spring.snap(self.find_bar_height_spring.target());
             self.top_bar_height_spring.snap(self.top_bar_height_spring.target());
+            self.toolbar_mode_spring.snap(self.toolbar_mode_spring.target());
             self.toast_spring.snap(self.toast_spring.target());
             self.zoom_badge_spring.snap(self.zoom_badge_spring.target());
             self.tab_switch_spring.snap(self.tab_switch_spring.target());
@@ -681,6 +712,7 @@ impl BrowserWindow {
                 active |= this.drawer_width_spring.step_scaled(dt, dur_scale, reduced);
                 active |= this.find_bar_height_spring.step_scaled(dt, dur_scale, reduced);
                 active |= this.top_bar_height_spring.step_scaled(dt, dur_scale, reduced);
+                active |= this.toolbar_mode_spring.step_scaled(dt, dur_scale, reduced);
                 active |= this.toast_spring.step_scaled(dt, dur_scale, reduced);
                 active |= this.zoom_badge_spring.step_scaled(dt, dur_scale, reduced);
                 active |= this.tab_switch_spring.step_scaled(dt, dur_scale, reduced);
@@ -720,7 +752,7 @@ impl BrowserWindow {
         let (hide_top_bar, collapsed, sidebar_width, popups) = {
             let ctrl = self.controller.read(cx);
             (
-                ctrl.data.hide_top_bar,
+                ctrl.data.effective_toolbar_layout() == ToolbarLayout::SingleToolbar,
                 ctrl.data.sidebar_collapsed,
                 self.sidebar_open_w,
                 [
@@ -770,9 +802,10 @@ impl BrowserWindow {
 
     fn ensure_auto_hide_top_bar_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let data = &self.controller.read(cx).data;
+        let hide_top_bar = data.effective_toolbar_layout() == ToolbarLayout::SingleToolbar;
         if self.auto_hide_monitor_active
             || self.window_minimized
-            || !(data.hide_top_bar || data.sidebar_collapsed)
+            || !(hide_top_bar || data.sidebar_collapsed)
         {
             return;
         }
@@ -980,14 +1013,17 @@ impl Render for BrowserWindow {
         let inline_peek_el =
             crate::inline_peek::render_inline_peek_overlay(self, frame_bg, accent, &theme, window, cx);
 
-        let collapsed_toast = if sb_w <= 2.0 && toast_alpha > 0.02 {
+        let rail_mode = self.controller.read(cx).data.effective_toolbar_layout()
+            == ToolbarLayout::CollapsedSidebar
+            && !self.sidebar_hover_reveal;
+        let collapsed_toast = if (sb_w <= 2.0 || rail_mode) && toast_alpha > 0.02 {
             let toast_a = toast_alpha.clamp(0.0, 1.0);
             let msg_opt = self.controller.read(cx).toast.as_ref().map(|(m, _)| m.clone());
             msg_opt.map(|msg| {
                 orbit_glass(
                     div()
                         .absolute()
-                        .left(px(14.))
+                        .left(px(sb_w.max(0.0) + 14.))
                         .bottom(px(14.))
                         .max_w(px(320.))
                         .h(spx(30.))
@@ -1028,7 +1064,11 @@ impl Render for BrowserWindow {
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 // The release can be missed (let go over the web page or outside the window):
                 // a move without the button held ends the resize.
-                if this.dragging_sidebar && ev.pressed_button != Some(MouseButton::Left) {
+                let is_rail_layout = this.controller.read(cx).data.effective_toolbar_layout()
+                    == ToolbarLayout::CollapsedSidebar;
+                if this.dragging_sidebar
+                    && (ev.pressed_button != Some(MouseButton::Left) || is_rail_layout)
+                {
                     this.dragging_sidebar = false;
                     this.controller.update(cx, |c, cx| c.mark_dirty(cx));
                 }
@@ -1064,7 +1104,7 @@ impl Render for BrowserWindow {
                         let ctrl = this.controller.read(cx);
                         let data = &ctrl.data;
                         (
-                            data.hide_top_bar,
+                            data.effective_toolbar_layout() == ToolbarLayout::SingleToolbar,
                             data.sidebar_collapsed,
                             this.sidebar_open_w,
                             ctrl.site_info_window.is_some()

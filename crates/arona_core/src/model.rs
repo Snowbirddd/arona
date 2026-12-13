@@ -1288,6 +1288,21 @@ pub(crate) const fn default_sidebar_width() -> f32 {
     256.0
 }
 
+/// Width in logical pixels of the icon-only vertical sidebar rail (`ToolbarLayout::CollapsedSidebar`).
+pub const COLLAPSED_SIDEBAR_WIDTH: f32 = 52.0;
+
+/// Zen-style arrangement of the browser's top toolbar and left sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ToolbarLayout {
+    /// No top bar; nav controls & URL pill live in the full left sidebar.
+    SingleToolbar,
+    /// Full top bar + full left sidebar (default).
+    #[default]
+    MultipleToolbars,
+    /// Full top bar + narrow icon-only vertical sidebar rail (`COLLAPSED_SIDEBAR_WIDTH`).
+    CollapsedSidebar,
+}
+
 /// Customizable optional icon groups rendered in the main browser top bar / sidebar top strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TopBarItem {
@@ -1372,6 +1387,9 @@ pub struct BrowserData {
     pub sidebar_collapsed: bool,
     #[serde(default)]
     pub hide_top_bar: bool,
+    /// Preferred toolbar & sidebar arrangement (`None` derives from `hide_top_bar`).
+    #[serde(default)]
+    pub toolbar_layout: Option<ToolbarLayout>,
     /// No border around the web page.
     #[serde(default)]
     pub hide_frame: bool,
@@ -1596,6 +1614,7 @@ impl BrowserData {
             sidebar_width: default_sidebar_width(),
             sidebar_collapsed: false,
             hide_top_bar: false,
+            toolbar_layout: None,
             hide_frame: false,
             hide_folder_counts: false,
             favorites_per_row: None,
@@ -1633,6 +1652,15 @@ impl BrowserData {
             site_zoom: HashMap::new(),
             appearance: Default::default(),
         }
+    }
+
+    /// Returns the effective toolbar layout, falling back to `hide_top_bar` for legacy workspaces.
+    pub fn effective_toolbar_layout(&self) -> ToolbarLayout {
+        self.toolbar_layout.unwrap_or(if self.hide_top_bar {
+            ToolbarLayout::SingleToolbar
+        } else {
+            ToolbarLayout::MultipleToolbars
+        })
     }
 
     /// Normalizes a user-supplied hostname or URL for the Mini Media Player exclusion list.
@@ -3103,9 +3131,12 @@ impl BrowserData {
             (self.adblock_extra.block_popups, self.adblock_extra.cosmetic_filtering);
         move || {
             let lists: Vec<String> = subs.iter().filter_map(|s| s.load_cached()).collect();
-            let mut engine =
+            let mut engine = if with_lists && !lists.is_empty() {
+                AdblockEngine::with_lists_cached(enabled, &rules, &allowlist, &lists)
+            } else {
                 AdblockEngine::with_lists_debug(enabled, &rules, &allowlist, &lists, false)
-                    .with_source_key(key);
+            }
+            .with_source_key(key);
             engine.set_options(block_popups, cosmetic);
             engine
         }
@@ -5093,5 +5124,33 @@ mod tests {
         let roundtrip: BrowserData =
             serde_json::from_value(serde_json::to_value(&data).unwrap()).unwrap();
         assert_eq!(roundtrip.tab_sleep_timeout_mins, 30);
+    }
+
+    #[test]
+    fn toolbar_layout_backward_compat_and_serde_roundtrip() {
+        let mut data = BrowserData::default_workspace();
+        assert_eq!(data.toolbar_layout, None);
+        assert_eq!(data.effective_toolbar_layout(), ToolbarLayout::MultipleToolbars);
+
+        // Legacy workspace with `hide_top_bar: true` and no `toolbar_layout` field.
+        data.hide_top_bar = true;
+        let mut json = serde_json::to_value(&data).unwrap();
+        json.as_object_mut().unwrap().remove("toolbar_layout");
+        let legacy: BrowserData = serde_json::from_value(json).unwrap();
+        assert_eq!(legacy.toolbar_layout, None);
+        assert_eq!(legacy.effective_toolbar_layout(), ToolbarLayout::SingleToolbar);
+
+        // Explicit variants round-trip and override `hide_top_bar` fallback.
+        for layout in [
+            ToolbarLayout::SingleToolbar,
+            ToolbarLayout::MultipleToolbars,
+            ToolbarLayout::CollapsedSidebar,
+        ] {
+            data.toolbar_layout = Some(layout);
+            let roundtrip: BrowserData =
+                serde_json::from_value(serde_json::to_value(&data).unwrap()).unwrap();
+            assert_eq!(roundtrip.toolbar_layout, Some(layout));
+            assert_eq!(roundtrip.effective_toolbar_layout(), layout);
+        }
     }
 }

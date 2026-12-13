@@ -1,6 +1,6 @@
 //! Adblock filter list subscriptions (EasyList etc.): persisted metadata + on-disk text cache.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use chrono::{DateTime, Duration, Utc};
@@ -9,6 +9,8 @@ use sha2::{Digest, Sha256};
 
 /// Lists older than this are refreshed automatically (daily background refresh).
 pub const MAX_AGE_DAYS: i64 = 1;
+/// Maximum size accepted when downloading a remote filter list (32 MiB).
+pub const MAX_FILTER_LIST_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FilterSubscription {
@@ -23,6 +25,10 @@ pub struct FilterSubscription {
     pub last_updated: Option<DateTime<Utc>>,
     #[serde(default)]
     pub rule_count: usize,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub last_modified: Option<String>,
 }
 
 impl FilterSubscription {
@@ -33,6 +39,8 @@ impl FilterSubscription {
             enabled,
             last_updated: None,
             rule_count: 0,
+            etag: None,
+            last_modified: None,
         }
     }
 
@@ -138,24 +146,130 @@ pub fn count_rules(text: &str) -> usize {
         .count()
 }
 
+/// Result of refreshing a [`FilterSubscription`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FetchOutcome {
+    /// Server returned `304 Not Modified`; the existing `.txt` and compiled `.dat` caches stay valid.
+    NotModified,
+    /// List was downloaded (or read from disk) and written to the `.txt` cache.
+    Updated { rule_count: usize },
+}
+
+#[cfg(windows)]
+use crate::winhttp::ConditionalGet;
+
+#[cfg(not(windows))]
+enum ConditionalGet {
+    NotModified,
+    Modified {
+        body: String,
+        etag: Option<String>,
+        last_modified: Option<String>,
+    },
+}
+
+#[cfg(windows)]
+fn fetch_remote_conditional(
+    url: &str,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+    max_bytes: usize,
+) -> Result<ConditionalGet, String> {
+    crate::winhttp::get_text_conditional(url, etag, last_modified, max_bytes)
+}
+
+#[cfg(not(windows))]
+fn fetch_remote_conditional(
+    _url: &str,
+    _etag: Option<&str>,
+    _last_modified: Option<&str>,
+    _max_bytes: usize,
+) -> Result<ConditionalGet, String> {
+    Err("Filter list downloading requires Windows WinHttp".to_owned())
+}
+
+fn write_validated_cache(url: &str, cache_path: &Path, text: &str) -> Result<usize, String> {
+    let count = count_rules(text);
+    if count == 0 || text.trim_start().starts_with('<') {
+        return Err(format!("{url} is not a filter list"));
+    }
+    if let Some(dir) = cache_path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(cache_path, text).map_err(|e| e.to_string())?;
+    Ok(count)
+}
+
+fn fetch_and_cache_with(
+    sub: &mut FilterSubscription,
+    cache_path: &Path,
+    fetch_remote: impl FnOnce(&str, Option<&str>, Option<&str>) -> Result<ConditionalGet, String>,
+) -> Result<FetchOutcome, String> {
+    if !sub.is_remote() {
+        let text = std::fs::read_to_string(&sub.url).map_err(|e| format!("{}: {e}", sub.url))?;
+        let count = write_validated_cache(&sub.url, cache_path, &text)?;
+        sub.rule_count = count;
+        sub.last_updated = Some(Utc::now());
+        sub.etag = None;
+        sub.last_modified = None;
+        return Ok(FetchOutcome::Updated { rule_count: count });
+    }
+
+    // Only send conditional validators when a non-empty cached `.txt` already exists on disk;
+    // otherwise a `304` would leave us without list rules to load.
+    let has_cached_txt = std::fs::metadata(cache_path).is_ok_and(|m| m.is_file() && m.len() > 0);
+    let send_etag = has_cached_txt.then(|| sub.etag.as_deref()).flatten();
+    let send_last_modified = has_cached_txt
+        .then(|| sub.last_modified.as_deref())
+        .flatten();
+
+    match fetch_remote(&sub.url, send_etag, send_last_modified)? {
+        ConditionalGet::NotModified => {
+            sub.last_updated = Some(Utc::now());
+            Ok(FetchOutcome::NotModified)
+        }
+        ConditionalGet::Modified {
+            body,
+            etag,
+            last_modified,
+        } => {
+            let count = write_validated_cache(&sub.url, cache_path, &body)?;
+            sub.rule_count = count;
+            sub.last_updated = Some(Utc::now());
+            sub.etag = etag;
+            sub.last_modified = last_modified;
+            Ok(FetchOutcome::Updated { rule_count: count })
+        }
+    }
+}
+
+/// Fetches (or re-reads, for local files) a list and updates the subscription & `.txt` cache.
+///
+/// Uses conditional `If-None-Match` / `If-Modified-Since` headers when a cached `.txt` exists on
+/// disk; on `304 Not Modified`, updates `last_updated` without rewriting the cached `.txt`.
+/// Blocking; call off the UI thread.
+pub fn fetch_and_cache(sub: &mut FilterSubscription) -> Result<FetchOutcome, String> {
+    let cache_path = sub.cache_path();
+    fetch_and_cache_with(sub, &cache_path, |url, etag, last_modified| {
+        fetch_remote_conditional(url, etag, last_modified, MAX_FILTER_LIST_BYTES)
+    })
+}
+
 /// Fetches (or re-reads, for local files) a list and writes it to the cache.
 /// Blocking; call off the UI thread. Returns the rule count.
 pub fn download(sub: &FilterSubscription) -> Result<usize, String> {
-    let text = if sub.is_remote() {
-        crate::live_folders::http_get_text(&sub.url, 30_000)?
-    } else {
-        std::fs::read_to_string(&sub.url).map_err(|e| format!("{}: {e}", sub.url))?
-    };
-    let count = count_rules(&text);
-    if count == 0 || text.trim_start().starts_with('<') {
-        return Err(format!("{} is not a filter list", sub.url));
+    let mut updated = sub.clone();
+    match fetch_and_cache(&mut updated)? {
+        FetchOutcome::NotModified => Ok(if updated.rule_count > 0 {
+            updated.rule_count
+        } else {
+            updated
+                .load_cached()
+                .map(|text| count_rules(&text))
+                .unwrap_or(0)
+        }),
+        FetchOutcome::Updated { rule_count } => Ok(rule_count),
     }
-    let path = sub.cache_path();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&path, text).map_err(|e| e.to_string())?;
-    Ok(count)
 }
 
 static LAST_AUTO_ATTEMPT: AtomicI64 = AtomicI64::new(0);
@@ -170,6 +284,27 @@ pub fn auto_refresh_due(now: DateTime<Utc>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration as StdDuration, SystemTime};
+
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "arona-filter-lists-{tag}-{}-{}",
+                std::process::id(),
+                Utc::now().timestamp_nanos_opt().unwrap_or(0)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn defaults_disabled_and_stale_logic() {
@@ -186,5 +321,217 @@ mod tests {
         s.last_updated = Some(now - Duration::hours(25));
         assert!(s.is_stale(now));
         assert_eq!(count_rules("[Adblock Plus 2.0]\n! x\n\n||a^\n##.b\n"), 2);
+    }
+
+    #[test]
+    fn serde_backward_compatibility_without_etag_or_last_modified() {
+        let legacy_json = r#"{
+            "name": "EasyList",
+            "url": "https://easylist.to/easylist/easylist.txt",
+            "enabled": true,
+            "last_updated": "2026-01-01T00:00:00Z",
+            "rule_count": 42000
+        }"#;
+        let sub: FilterSubscription = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(sub.name, "EasyList");
+        assert_eq!(sub.url, "https://easylist.to/easylist/easylist.txt");
+        assert!(sub.enabled);
+        assert!(sub.last_updated.is_some());
+        assert_eq!(sub.rule_count, 42000);
+        assert_eq!(sub.etag, None);
+        assert_eq!(sub.last_modified, None);
+
+        let mut with_validators = sub.clone();
+        with_validators.etag = Some("\"abc-123\"".to_owned());
+        with_validators.last_modified = Some("Wed, 21 Oct 2015 07:28:00 GMT".to_owned());
+        let roundtrip: FilterSubscription =
+            serde_json::from_str(&serde_json::to_string(&with_validators).unwrap()).unwrap();
+        assert_eq!(roundtrip, with_validators);
+    }
+
+    #[test]
+    fn fetch_and_cache_conditional_304_and_200_behavior() {
+        let tmp = TempDirGuard::new("conditional");
+        let cache_path = tmp.0.join("list.txt");
+
+        // Even if validators were persisted in JSON, when no `.txt` cache exists on disk
+        // we must not send conditional headers (otherwise 304 would leave cache missing).
+        let mut sub = FilterSubscription::new("Test", "https://example.com/list.txt", true);
+        sub.etag = Some("\"stale-tag\"".to_owned());
+        sub.last_modified = Some("Mon, 01 Jan 2024 00:00:00 GMT".to_owned());
+
+        let outcome = fetch_and_cache_with(&mut sub, &cache_path, |_, etag, lm| {
+            assert_eq!(etag, None);
+            assert_eq!(lm, None);
+            Ok(ConditionalGet::Modified {
+                body: "[Adblock Plus 2.0]\n||ads.example^\n||tracker.example^\n".to_owned(),
+                etag: Some("\"v1\"".to_owned()),
+                last_modified: Some("Tue, 02 Jan 2024 00:00:00 GMT".to_owned()),
+            })
+        })
+        .unwrap();
+        assert_eq!(outcome, FetchOutcome::Updated { rule_count: 2 });
+        assert_eq!(sub.rule_count, 2);
+        assert_eq!(sub.etag.as_deref(), Some("\"v1\""));
+        assert_eq!(
+            sub.last_modified.as_deref(),
+            Some("Tue, 02 Jan 2024 00:00:00 GMT")
+        );
+        assert!(sub.last_updated.is_some());
+
+        // Pin file mtime in the past to assert 304 does NOT rewrite the cached `.txt`.
+        let pinned_mtime = SystemTime::UNIX_EPOCH + StdDuration::from_secs(1_700_000_000);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&cache_path)
+            .unwrap();
+        file.set_modified(pinned_mtime).unwrap();
+        drop(file);
+        sub.last_updated = None;
+
+        let outcome = fetch_and_cache_with(&mut sub, &cache_path, |_, etag, lm| {
+            assert_eq!(etag, Some("\"v1\""));
+            assert_eq!(lm, Some("Tue, 02 Jan 2024 00:00:00 GMT"));
+            Ok(ConditionalGet::NotModified)
+        })
+        .unwrap();
+        assert_eq!(outcome, FetchOutcome::NotModified);
+        assert!(sub.last_updated.is_some());
+        assert_eq!(sub.rule_count, 2);
+        assert_eq!(sub.etag.as_deref(), Some("\"v1\""));
+        assert_eq!(
+            std::fs::metadata(&cache_path).unwrap().modified().unwrap(),
+            pinned_mtime
+        );
+
+        // Invalid HTML error page must not clobber existing `.txt` cache or validators.
+        let err = fetch_and_cache_with(&mut sub, &cache_path, |_, _, _| {
+            Ok(ConditionalGet::Modified {
+                body: "<html>502 Bad Gateway</html>".to_owned(),
+                etag: Some("\"bad\"".to_owned()),
+                last_modified: None,
+            })
+        })
+        .unwrap_err();
+        assert!(err.contains("not a filter list"));
+        assert_eq!(sub.etag.as_deref(), Some("\"v1\""));
+        assert_eq!(
+            std::fs::read_to_string(&cache_path).unwrap(),
+            "[Adblock Plus 2.0]\n||ads.example^\n||tracker.example^\n"
+        );
+
+        // 200 OK with updated body rewrites cache and stores new ETag / Last-Modified.
+        let outcome = fetch_and_cache_with(&mut sub, &cache_path, |_, etag, lm| {
+            assert_eq!(etag, Some("\"v1\""));
+            assert_eq!(lm, Some("Tue, 02 Jan 2024 00:00:00 GMT"));
+            Ok(ConditionalGet::Modified {
+                body: "||a^\n||b^\n||c^\n".to_owned(),
+                etag: Some("\"v2\"".to_owned()),
+                last_modified: None,
+            })
+        })
+        .unwrap();
+        assert_eq!(outcome, FetchOutcome::Updated { rule_count: 3 });
+        assert_eq!(sub.rule_count, 3);
+        assert_eq!(sub.etag.as_deref(), Some("\"v2\""));
+        assert_eq!(sub.last_modified, None);
+        assert_eq!(
+            std::fs::read_to_string(&cache_path).unwrap(),
+            "||a^\n||b^\n||c^\n"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn winhttp_conditional_headers_and_local_304_roundtrip() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let hdrs = crate::winhttp::build_conditional_headers(
+            Some("  \"tag-1\" "),
+            Some("Wed, 21 Oct 2015 07:28:00 GMT"),
+        );
+        assert_eq!(
+            hdrs,
+            "If-None-Match: \"tag-1\"\r\nIf-Modified-Since: Wed, 21 Oct 2015 07:28:00 GMT\r\n"
+        );
+        assert_eq!(
+            crate::winhttp::build_conditional_headers(Some("bad\r\nInjected: 1"), Some("")),
+            ""
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for idx in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0_u8; 4096];
+                let mut req_bytes = Vec::new();
+                loop {
+                    let n = stream.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    req_bytes.extend_from_slice(&buf[..n]);
+                    if req_bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let req_text = String::from_utf8_lossy(&req_bytes).to_ascii_lowercase();
+                match idx {
+                    0 => {
+                        assert!(!req_text.contains("if-none-match:"));
+                        assert!(!req_text.contains("if-modified-since:"));
+                        let body = "[Adblock Plus 2.0]\n||ads.example^\n";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nLast-Modified: Wed, 21 Oct 2015 07:28:00 GMT\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        stream.write_all(resp.as_bytes()).unwrap();
+                    }
+                    1 => {
+                        assert!(req_text.contains("if-none-match: \"v1\""));
+                        assert!(req_text.contains("if-modified-since: wed, 21 oct 2015 07:28:00 gmt"));
+                        let resp = "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n";
+                        stream.write_all(resp.as_bytes()).unwrap();
+                    }
+                    _ => {
+                        let body = "||too-big^\n||exceeds-limit^\n";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        stream.write_all(resp.as_bytes()).unwrap();
+                    }
+                }
+            }
+        });
+
+        let url = format!("http://{addr}/list.txt");
+        let first = crate::winhttp::get_text_conditional(&url, None, None, 4096).unwrap();
+        assert_eq!(
+            first,
+            ConditionalGet::Modified {
+                body: "[Adblock Plus 2.0]\n||ads.example^\n".to_owned(),
+                etag: Some("\"v1\"".to_owned()),
+                last_modified: Some("Wed, 21 Oct 2015 07:28:00 GMT".to_owned()),
+            }
+        );
+
+        let second = crate::winhttp::get_text_conditional(
+            &url,
+            Some("\"v1\""),
+            Some("Wed, 21 Oct 2015 07:28:00 GMT"),
+            4096,
+        )
+        .unwrap();
+        assert_eq!(second, ConditionalGet::NotModified);
+
+        let third = crate::winhttp::get_text_conditional(&url, None, None, 8).unwrap_err();
+        assert!(third.contains("exceeds"));
+
+        server.join().unwrap();
     }
 }

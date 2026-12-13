@@ -265,8 +265,173 @@ pub(super) fn build_favorite_context_menu(tab: &Tab) -> Vec<ContextMenuItem> {
     items
 }
 
+fn render_rail_tab_tile(
+    s: &Sb,
+    tid: TabId,
+    is_pinned: bool,
+    cx: &Context<BrowserWindow>,
+) -> Option<AnyElement> {
+    let (tab, favicon, is_loaded) = s.entry(tid)?;
+    let pal = s.pal;
+    let is_visible = s.visible_ids.contains(&tid);
+    let is_focused = s.ctrl.data.active_tab_id() == Some(tid);
+    let is_sleeping =
+        !is_loaded && (is_pinned || !arona_core::url_util::is_internal_page_url(&tab.url));
+    let id_prefix = format!("rail-{}-{}", if is_pinned { "pin" } else { "today" }, tid.0);
+
+    Some(
+        rail_tab_tile(
+            s,
+            SharedString::from(id_prefix.clone()),
+            SharedString::from(format!("{id_prefix}-spin")),
+            tab,
+            favicon,
+            is_visible,
+            is_focused,
+            is_sleeping,
+            false,
+            cx,
+        )
+        .drag_over::<DraggedTab>(move |style, _, _, _| {
+            style
+                .border_t_2()
+                .border_color(pal.accent)
+                .bg(pal.row_hover)
+        })
+        .on_drop(on_tab_drop(cx, move |c, id, cx| {
+            if is_pinned {
+                c.move_tab_to_pinned(id, None, Some(tid), cx);
+            } else {
+                c.move_tab_to_today(id, Some(tid), cx);
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                let pos = ev.position;
+                let c = this.controller.read(cx);
+                let (Some(space), Some(tab)) = (c.data.active_space(), c.data.tabs.get(&tid))
+                else {
+                    return;
+                };
+                let spaces: Vec<(SpaceId, String)> = c
+                    .data
+                    .spaces
+                    .iter()
+                    .map(|sp| (sp.id, sp.name.clone()))
+                    .collect();
+                let mut folders = Vec::new();
+                collect_folders(&space.pinned, &mut folders);
+                let is_fav = c.data.favorites.iter().any(|f| f.tab_id == tid);
+                let sleep = (
+                    c.can_sleep_tab(tid),
+                    c.data.is_hibernation_excluded(&tab.url),
+                );
+                let items = build_tab_context_menu(
+                    tab, is_pinned, is_fav, sleep, &folders, space.id, &spaces,
+                );
+                this.controller
+                    .update(cx, |c, cx| c.open_context_menu(pos, items, cx));
+            }),
+        )
+        .on_click(on_ctrl(cx, move |c, cx| c.activate_tab(tid, cx)))
+        .into_any_element(),
+    )
+}
+
+fn render_rail_tabs(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow>) -> AnyElement {
+    let (pal, data) = (s.pal, &s.ctrl.data);
+    let active_tab_id = data.active_tab_id();
+    let pinned: &[SidebarNode] = s.space.map_or(&[], |sp| &sp.pinned);
+    let is_open = |tid| is_pinned_tab_open(s.ctrl, &s.visible_ids, tid);
+    let mut pinned_ids = Vec::new();
+    collect_visible_pinned_ids(pinned, &is_open, &mut pinned_ids);
+    pinned_ids.retain(|id| data.tabs.contains_key(id));
+
+    let today: Vec<TabId> = s
+        .space
+        .map_or(&[][..], |sp| &sp.today)
+        .iter()
+        .copied()
+        .filter(|id| data.tabs.contains_key(id))
+        .collect();
+
+    if win.last_scrolled_tab != active_tab_id {
+        win.last_scrolled_tab = active_tab_id;
+        if let Some(active) = active_tab_id {
+            let sep = usize::from(!pinned_ids.is_empty() && !today.is_empty());
+            let target = pinned_ids
+                .iter()
+                .position(|&t| t == active)
+                .or_else(|| today.iter().position(|&t| t == active).map(|i| pinned_ids.len() + sep + i));
+            if let Some(ix) = target {
+                win.tabs_scroll.scroll_to_item(ix);
+            }
+        }
+    }
+
+    let pinned_tiles: Vec<AnyElement> = pinned_ids
+        .iter()
+        .filter_map(|&tid| render_rail_tab_tile(s, tid, true, cx))
+        .collect();
+    let today_tiles: Vec<AnyElement> = today
+        .iter()
+        .filter_map(|&tid| render_rail_tab_tile(s, tid, false, cx))
+        .collect();
+    let has_both = !pinned_tiles.is_empty() && !today_tiles.is_empty();
+
+    let tabs_scroll = div()
+        .id("sb-scroll-tabs")
+        .flex()
+        .flex_col()
+        .items_center()
+        .flex_1()
+        .w_full()
+        .min_h_0()
+        .overflow_y_scroll()
+        .track_scroll(&win.tabs_scroll)
+        .gap(px(4.))
+        .children(pinned_tiles)
+        .when(has_both, |d| {
+            d.child(div().flex_none().w(px(14.)).h(px(1.)).my(px(2.)).bg(pal.chip))
+        })
+        .children(today_tiles)
+        .child(
+            div()
+                .flex_1()
+                .w_full()
+                .min_h(px(8.))
+                .window_control_area(WindowControlArea::Drag),
+        );
+
+    if win.space_switch_seq == 0 {
+        return tabs_scroll.into_any_element();
+    }
+    let dir = f32::from(win.space_switch_dir);
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .w_full()
+        .min_h_0()
+        .overflow_hidden()
+        .child(tabs_scroll.relative().with_animation(
+            SharedString::from(format!("sb-space-fade-{}", win.space_switch_seq)),
+            tween(arona_motion::Tween::Slide),
+            move |el, delta| {
+                let t = delta.clamp(0.0, 1.0);
+                el.opacity(0.25 + 0.75 * t).left(px((1.0 - t) * 56.0 * dir))
+            },
+        ))
+        .into_any_element()
+}
+
 /// Space header, pinned rows, `Clear` divider, New Tab row and Today rows in one scroller.
 pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow>) -> AnyElement {
+    if s.rail_mode {
+        return render_rail_tabs(s, win, cx);
+    }
     let (pal, data) = (s.pal, &s.ctrl.data);
     let active_space_id = data.active_space_id;
     let active_tab_id = data.active_tab_id();

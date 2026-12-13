@@ -33,7 +33,7 @@ pub mod url_util;
 pub(crate) mod winhttp;
 pub mod zen_import;
 
-pub use adblock::{AdblockEngine, RequestKind};
+pub use adblock::{AdblockEngine, AdblockLogAction, AdblockLogEntry, RequestKind};
 pub use commands::{BrowserAction, CommandItem, CommandKind, query_command_bar};
 pub use live_folders::{LiveFeedItem, fetch_live_feed, parse_feed_payload};
 pub use model::*;

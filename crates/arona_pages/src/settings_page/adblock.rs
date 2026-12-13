@@ -7,7 +7,7 @@ pub(super) fn render_adblock_section(
     theme: &SpaceTheme,
     cx: &mut Context<PagesView>,
 ) -> Div {
-    let (adblock_enabled, extra, subs, allowlist, rules, active_blocked, total_rules) = {
+    let (adblock_enabled, extra, subs, allowlist, rules, log_entries, active_blocked, total_rules) = {
         let ctrl = win.controller.read(cx);
         let active_blocked: usize = ctrl.tab_blocked_counts.values().copied().sum();
         let total_rules: usize = ctrl
@@ -18,12 +18,15 @@ pub(super) fn render_adblock_section(
             .map(|s| s.rule_count)
             .sum::<usize>()
             + ctrl.data.adblock_rules.len();
+        let log_entries: Vec<arona_core::adblock::AdblockLogEntry> =
+            ctrl.adblock_log.iter().take(40).cloned().collect();
         (
             ctrl.data.active_profile().adblock_enabled,
             ctrl.data.adblock_extra.clone(),
             ctrl.data.filter_subscriptions.clone(),
             ctrl.data.adblock_allowlist.clone(),
             ctrl.data.adblock_rules.clone(),
+            log_entries,
             active_blocked,
             total_rules,
         )
@@ -119,7 +122,7 @@ pub(super) fn render_adblock_section(
                         this.controller.update(cx, |c, cx| {
                             if i < c.data.adblock_rules.len() {
                                 c.data.adblock_rules.remove(i);
-                                c.sync_adblock_to_engine(cx);
+                                c.rebuild_adblock_overlay(cx);
                                 c.apply_boost_live_to_active_tab();
                                 c.save_now();
                                 cx.notify();
@@ -160,13 +163,141 @@ pub(super) fn render_adblock_section(
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.controller.update(cx, |c, cx| {
                             c.data.adblock_allowlist.retain(|h| h != &h_clone);
-                            c.sync_adblock_to_engine(cx);
+                            c.rebuild_adblock_overlay(cx);
                             c.apply_boost_live_to_active_tab();
                             c.apply_site_controls_to_open_tabs();
                             c.save_now();
                             cx.notify();
                         });
                     })),
+                )
+        })
+        .collect();
+
+    let log_rows: Vec<_> = log_entries
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            let (action_label, action_color) = match entry.action {
+                arona_core::adblock::AdblockLogAction::Blocked => ("Blocked", 0xEF4444),
+                arona_core::adblock::AdblockLogAction::Redirected => ("Redirected", 0xF59E0B),
+                arona_core::adblock::AdblockLogAction::Rewritten => ("Rewritten", 0x38BDF8),
+                arona_core::adblock::AdblockLogAction::Allowed => ("Allowed", 0x22C55E),
+            };
+            let req_host = arona_core::url_util::extract_host(&entry.url)
+                .map(|h| clean_host(&h))
+                .unwrap_or_default();
+            let site_host = {
+                let s = clean_host(&entry.source_host);
+                if s.is_empty() {
+                    req_host.clone()
+                } else {
+                    s
+                }
+            };
+            let already_allowed =
+                !site_host.is_empty() && allowlist.iter().any(|h| clean_host(h) == site_host);
+            let block_rule = if req_host.is_empty() {
+                String::new()
+            } else {
+                format!("||{req_host}^")
+            };
+            let already_blocked =
+                !block_rule.is_empty() && rules.iter().any(|r| r == &block_rule);
+            let meta = match (site_host.is_empty(), entry.rule.as_deref()) {
+                (false, Some(r)) if !r.is_empty() => format!("on {site_host} · {r}"),
+                (false, _) => format!("on {site_host}"),
+                (true, Some(r)) if !r.is_empty() => r.to_owned(),
+                (true, _) => req_host.clone(),
+            };
+            let allow_target = site_host.clone();
+            let block_target = req_host.clone();
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded_md()
+                .bg(hex_rgba(linear_ctrl(), 0.6))
+                .child(
+                    div()
+                        .flex_none()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded_sm()
+                        .bg(hex_rgba(action_color, 0.16))
+                        .border_1()
+                        .border_color(hex_rgba(action_color, 0.4))
+                        .text_size(spx(10.))
+                        .text_color(hex_rgba(ink(0xF5F6FA, false), 0.96))
+                        .child(action_label),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_xs()
+                                .truncate()
+                                .text_color(hex_rgba(ink(0xE8ECF4, false), 0.94))
+                                .child(entry.url.clone()),
+                        )
+                        .when(!meta.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_size(spx(11.))
+                                    .truncate()
+                                    .text_color(hex_rgba(ink(0x8A8F9E, true), 0.9))
+                                    .child(meta),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(6.))
+                        .when(!allow_target.is_empty(), |d| {
+                            d.child(
+                                pill_btn(
+                                    SharedString::from(format!("ab-log-allow-{i}")),
+                                    if already_allowed { "Allowed" } else { "Allow" },
+                                    already_allowed,
+                                    theme,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _: &ClickEvent, _, cx| {
+                                        this.controller.update(cx, |c, cx| {
+                                            c.allow_adblock_host(&allow_target, cx);
+                                        });
+                                    },
+                                )),
+                            )
+                        })
+                        .when(!block_target.is_empty(), |d| {
+                            d.child(
+                                pill_btn(
+                                    SharedString::from(format!("ab-log-block-{i}")),
+                                    if already_blocked { "Blocked" } else { "Block host" },
+                                    already_blocked,
+                                    theme,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _: &ClickEvent, _, cx| {
+                                        this.controller.update(cx, |c, cx| {
+                                            c.block_adblock_domain(&block_target, cx);
+                                        });
+                                    },
+                                )),
+                            )
+                        }),
                 )
         })
         .collect();
@@ -200,7 +331,7 @@ pub(super) fn render_adblock_section(
                             if let Some(p) = c.data.profile_mut(pid) {
                                 p.adblock_enabled = !p.adblock_enabled;
                             }
-                            c.sync_adblock_to_engine(cx);
+                            c.rebuild_adblock_overlay(cx);
                             c.apply_site_controls_to_open_tabs();
                             c.mark_dirty(cx);
                             cx.notify();
@@ -343,4 +474,49 @@ pub(super) fn render_adblock_section(
                     d.child(div().flex().flex_col().gap(px(4.)).children(rule_rows))
                 }),
         )
+        .child(
+            section_card(theme)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(card_title("Live request log", theme))
+                        .child(
+                            pill_btn("ab-log-clear", "Clear", false, theme).on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.controller.update(cx, |c, cx| {
+                                        c.clear_adblock_log(cx);
+                                    });
+                                }),
+                            ),
+                        ),
+                )
+                .child(card_note(
+                    if log_rows.is_empty() {
+                        "No blocked or redirected requests recorded yet in this session.".to_owned()
+                    } else {
+                        format!("Showing {} most recent intercepted requests.", log_rows.len())
+                    },
+                    theme,
+                ))
+                .when(!log_rows.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .id("ab-live-log-list")
+                            .max_h(px(340.))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .children(log_rows),
+                    )
+                }),
+        )
+}
+
+fn clean_host(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    lower.strip_prefix("www.").unwrap_or(&lower).to_owned()
 }

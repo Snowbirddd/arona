@@ -1,6 +1,7 @@
 //! CEF application, render-process V8 bridge, client, and handler wrappers.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::ptr;
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -22,6 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::downloads::AronaDownloadHandler;
 use super::extensions::inject_matching_extension_scripts;
+use super::response_filter::{MAX_FILTER_BYTES, classify_prune_mode, create_body_prune_filter};
 use super::{
     CEF_STARTUP_EXT_DIRS, CefSharedState, LiveView, PendingPageContextMenu, SendSync,
     SitePermissionRules, apply_browser_bounds, apply_spellcheck_prefs, cef_str_to_string,
@@ -1465,8 +1467,528 @@ wrap_request_context_handler! {
                 Arc::new(RwLock::new(extract_host(&initiator).unwrap_or_default())),
                 Arc::clone(&self.adblock),
                 self.tx.clone(),
+                Arc::new(Mutex::new(None)),
             ))
         }
+    }
+}
+
+struct ParsedDataUri {
+    mime_type: String,
+    charset: Option<String>,
+    body: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ByteRange {
+    Full,
+    Partial { start: usize, end_inclusive: usize },
+    Unsatisfiable,
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_percent(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let raw = if input.as_bytes().contains(&b'%') {
+        Cow::Owned(decode_percent(input.as_bytes()))
+    } else {
+        Cow::Borrowed(input.as_bytes())
+    };
+    let mut out = Vec::with_capacity((raw.len() / 4) * 3);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    let mut pad_count = 0u8;
+    for &b in raw.iter() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            pad_count = pad_count.saturating_add(1);
+            if pad_count > 2 {
+                return None;
+            }
+            continue;
+        }
+        if pad_count > 0 {
+            return None;
+        }
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1 << bits) - 1;
+        }
+    }
+    if bits == 6 {
+        return None;
+    }
+    Some(out)
+}
+
+fn parse_data_uri(uri: &str) -> Option<ParsedDataUri> {
+    let prefix = uri.get(..5)?;
+    if !prefix.eq_ignore_ascii_case("data:") {
+        return None;
+    }
+    let (meta, raw_data) = uri[5..].split_once(',')?;
+    let mut mime_type = String::new();
+    let mut charset = None;
+    let mut is_base64 = false;
+
+    for (idx, part) in meta.split(';').enumerate() {
+        let p = part.trim();
+        if p.is_empty() {
+            continue;
+        }
+        if idx == 0 && !p.contains('=') {
+            mime_type = p.to_ascii_lowercase();
+            continue;
+        }
+        if p.eq_ignore_ascii_case("base64") {
+            is_base64 = true;
+        } else if let Some((k, v)) = p.split_once('=')
+            && k.trim().eq_ignore_ascii_case("charset")
+        {
+            let val = v.trim().trim_matches('"');
+            if !val.is_empty() {
+                charset = Some(val.to_owned());
+            }
+        }
+    }
+    if mime_type.is_empty() {
+        mime_type = "text/plain".to_owned();
+    }
+
+    let body = if is_base64 {
+        decode_base64(raw_data)?
+    } else {
+        decode_percent(raw_data.as_bytes())
+    };
+
+    Some(ParsedDataUri {
+        mime_type,
+        charset,
+        body,
+    })
+}
+
+fn parse_byte_range(header: &str, total_len: usize) -> ByteRange {
+    let trimmed = header.trim();
+    if trimmed.len() < 6 || !trimmed[..6].eq_ignore_ascii_case("bytes=") {
+        return ByteRange::Full;
+    }
+    let spec = trimmed[6..].trim();
+    if spec.is_empty() || spec.contains(',') || total_len == 0 {
+        return ByteRange::Full;
+    }
+    let Some((start_s, end_s)) = spec.split_once('-') else {
+        return ByteRange::Full;
+    };
+    let start_s = start_s.trim();
+    let end_s = end_s.trim();
+    if start_s.is_empty() {
+        let Ok(suffix) = end_s.parse::<usize>() else {
+            return ByteRange::Full;
+        };
+        if suffix == 0 {
+            return ByteRange::Unsatisfiable;
+        }
+        return ByteRange::Partial {
+            start: total_len.saturating_sub(suffix),
+            end_inclusive: total_len - 1,
+        };
+    }
+    let Ok(start) = start_s.parse::<usize>() else {
+        return ByteRange::Full;
+    };
+    if start >= total_len {
+        return ByteRange::Unsatisfiable;
+    }
+    let end_inclusive = if end_s.is_empty() {
+        total_len - 1
+    } else {
+        let Ok(end) = end_s.parse::<usize>() else {
+            return ByteRange::Full;
+        };
+        if end < start {
+            return ByteRange::Unsatisfiable;
+        }
+        end.min(total_len - 1)
+    };
+    ByteRange::Partial {
+        start,
+        end_inclusive,
+    }
+}
+
+#[derive(Default)]
+struct RedirectResponseState {
+    is_options: bool,
+    is_head: bool,
+    origin: String,
+    req_headers: String,
+    range: Option<ByteRange>,
+    offset: usize,
+    end_exclusive: usize,
+}
+
+wrap_resource_handler! {
+    struct AronaRedirectResourceHandler {
+        payload: Arc<ParsedDataUri>,
+        state: Arc<Mutex<RedirectResponseState>>,
+    }
+
+    impl ResourceHandler {
+        fn open(
+            &self,
+            request: Option<&mut Request>,
+            handle_request: Option<&mut i32>,
+            _callback: Option<&mut Callback>,
+        ) -> i32 {
+            let mut st = self.state.lock();
+            if let Some(req) = request {
+                let method = cef_userfree_to_string(&req.method());
+                st.is_options = method.eq_ignore_ascii_case("OPTIONS");
+                st.is_head = method.eq_ignore_ascii_case("HEAD");
+                st.origin = cef_userfree_to_string(
+                    &req.header_by_name(Some(&CefString::from("Origin"))),
+                )
+                .trim()
+                .to_owned();
+                st.req_headers = cef_userfree_to_string(&req.header_by_name(Some(
+                    &CefString::from("Access-Control-Request-Headers"),
+                )))
+                .trim()
+                .to_owned();
+                let range_hdr = cef_userfree_to_string(
+                    &req.header_by_name(Some(&CefString::from("Range"))),
+                );
+                let range = if st.is_options {
+                    ByteRange::Full
+                } else {
+                    parse_byte_range(&range_hdr, self.payload.body.len())
+                };
+                let (offset, end_exclusive) = if st.is_options || st.is_head {
+                    (0, 0)
+                } else {
+                    match range {
+                        ByteRange::Full => (0, self.payload.body.len()),
+                        ByteRange::Partial {
+                            start,
+                            end_inclusive,
+                        } => (start, end_inclusive + 1),
+                        ByteRange::Unsatisfiable => (0, 0),
+                    }
+                };
+                st.range = Some(range);
+                st.offset = offset;
+                st.end_exclusive = end_exclusive;
+            } else {
+                st.range = Some(ByteRange::Full);
+                st.offset = 0;
+                st.end_exclusive = self.payload.body.len();
+            }
+            if let Some(flag) = handle_request {
+                *flag = 1;
+            }
+            1
+        }
+
+        fn response_headers(
+            &self,
+            response: Option<&mut Response>,
+            response_length: Option<&mut i64>,
+            _redirect_url: Option<&mut CefString>,
+        ) {
+            let st = self.state.lock();
+            let total = self.payload.body.len();
+            let range = st.range.unwrap_or(ByteRange::Full);
+            let mut resp_len = 0i64;
+
+            if let Some(resp) = response {
+                if !st.origin.is_empty() && !st.origin.eq_ignore_ascii_case("null") {
+                    resp.set_header_by_name(
+                        Some(&CefString::from("Access-Control-Allow-Origin")),
+                        Some(&CefString::from(st.origin.as_str())),
+                        1,
+                    );
+                    resp.set_header_by_name(
+                        Some(&CefString::from("Access-Control-Allow-Credentials")),
+                        Some(&CefString::from("true")),
+                        1,
+                    );
+                    resp.set_header_by_name(
+                        Some(&CefString::from("Vary")),
+                        Some(&CefString::from("Origin")),
+                        1,
+                    );
+                } else {
+                    resp.set_header_by_name(
+                        Some(&CefString::from("Access-Control-Allow-Origin")),
+                        Some(&CefString::from("*")),
+                        1,
+                    );
+                }
+                resp.set_header_by_name(
+                    Some(&CefString::from("Access-Control-Allow-Methods")),
+                    Some(&CefString::from("GET, HEAD, POST, PUT, DELETE, OPTIONS")),
+                    1,
+                );
+                let allow_headers = if st.req_headers.is_empty() {
+                    "*"
+                } else {
+                    st.req_headers.as_str()
+                };
+                resp.set_header_by_name(
+                    Some(&CefString::from("Access-Control-Allow-Headers")),
+                    Some(&CefString::from(allow_headers)),
+                    1,
+                );
+                resp.set_header_by_name(
+                    Some(&CefString::from("Cross-Origin-Resource-Policy")),
+                    Some(&CefString::from("cross-origin")),
+                    1,
+                );
+                resp.set_header_by_name(
+                    Some(&CefString::from("Cache-Control")),
+                    Some(&CefString::from("no-store")),
+                    1,
+                );
+
+                if st.is_options {
+                    resp.set_status(204);
+                    resp.set_status_text(Some(&CefString::from("No Content")));
+                    resp.set_header_by_name(
+                        Some(&CefString::from("Access-Control-Max-Age")),
+                        Some(&CefString::from("86400")),
+                        1,
+                    );
+                    resp.set_header_by_name(
+                        Some(&CefString::from("Content-Length")),
+                        Some(&CefString::from("0")),
+                        1,
+                    );
+                } else {
+                    match range {
+                        ByteRange::Unsatisfiable => {
+                            resp.set_status(416);
+                            resp.set_status_text(Some(&CefString::from("Range Not Satisfiable")));
+                            let cr = format!("bytes */{total}");
+                            resp.set_header_by_name(
+                                Some(&CefString::from("Content-Range")),
+                                Some(&CefString::from(cr.as_str())),
+                                1,
+                            );
+                            resp.set_header_by_name(
+                                Some(&CefString::from("Content-Length")),
+                                Some(&CefString::from("0")),
+                                1,
+                            );
+                        }
+                        ByteRange::Partial {
+                            start,
+                            end_inclusive,
+                        } => {
+                            let slice_len = end_inclusive - start + 1;
+                            resp.set_status(206);
+                            resp.set_status_text(Some(&CefString::from("Partial Content")));
+                            resp.set_mime_type(Some(&CefString::from(
+                                self.payload.mime_type.as_str(),
+                            )));
+                            if let Some(cs) = self.payload.charset.as_deref() {
+                                resp.set_charset(Some(&CefString::from(cs)));
+                            }
+                            resp.set_header_by_name(
+                                Some(&CefString::from("Accept-Ranges")),
+                                Some(&CefString::from("bytes")),
+                                1,
+                            );
+                            let cr = format!("bytes {start}-{end_inclusive}/{total}");
+                            resp.set_header_by_name(
+                                Some(&CefString::from("Content-Range")),
+                                Some(&CefString::from(cr.as_str())),
+                                1,
+                            );
+                            let cl = slice_len.to_string();
+                            resp.set_header_by_name(
+                                Some(&CefString::from("Content-Length")),
+                                Some(&CefString::from(cl.as_str())),
+                                1,
+                            );
+                            resp_len = if st.is_head { 0 } else { slice_len as i64 };
+                        }
+                        ByteRange::Full => {
+                            resp.set_status(200);
+                            resp.set_status_text(Some(&CefString::from("OK")));
+                            resp.set_mime_type(Some(&CefString::from(
+                                self.payload.mime_type.as_str(),
+                            )));
+                            if let Some(cs) = self.payload.charset.as_deref() {
+                                resp.set_charset(Some(&CefString::from(cs)));
+                            }
+                            resp.set_header_by_name(
+                                Some(&CefString::from("Accept-Ranges")),
+                                Some(&CefString::from("bytes")),
+                                1,
+                            );
+                            let cl = total.to_string();
+                            resp.set_header_by_name(
+                                Some(&CefString::from("Content-Length")),
+                                Some(&CefString::from(cl.as_str())),
+                                1,
+                            );
+                            resp_len = if st.is_head { 0 } else { total as i64 };
+                        }
+                    }
+                }
+            }
+            if let Some(len) = response_length {
+                *len = resp_len;
+            }
+        }
+
+        fn skip(
+            &self,
+            bytes_to_skip: i64,
+            bytes_skipped: Option<&mut i64>,
+            _callback: Option<&mut ResourceSkipCallback>,
+        ) -> i32 {
+            if bytes_to_skip <= 0 {
+                if let Some(s) = bytes_skipped {
+                    *s = 0;
+                }
+                return 1;
+            }
+            let mut st = self.state.lock();
+            let avail = st.end_exclusive.saturating_sub(st.offset);
+            let skipped = avail.min(bytes_to_skip as usize);
+            st.offset += skipped;
+            if skipped == 0 {
+                if let Some(s) = bytes_skipped {
+                    *s = -2;
+                }
+                return 0;
+            }
+            if let Some(s) = bytes_skipped {
+                *s = skipped as i64;
+            }
+            1
+        }
+
+        fn read(
+            &self,
+            data_out: *mut u8,
+            bytes_to_read: i32,
+            bytes_read: Option<&mut i32>,
+            _callback: Option<&mut ResourceReadCallback>,
+        ) -> i32 {
+            if data_out.is_null() || bytes_to_read <= 0 {
+                if let Some(r) = bytes_read {
+                    *r = 0;
+                }
+                return 0;
+            }
+            let mut st = self.state.lock();
+            if st.offset >= st.end_exclusive {
+                if let Some(r) = bytes_read {
+                    *r = 0;
+                }
+                return 0;
+            }
+            let avail = st.end_exclusive - st.offset;
+            let n = avail.min(bytes_to_read as usize);
+            unsafe {
+                ptr::copy_nonoverlapping(self.payload.body.as_ptr().add(st.offset), data_out, n);
+            }
+            st.offset += n;
+            if let Some(r) = bytes_read {
+                *r = n as i32;
+            }
+            1
+        }
+    }
+}
+
+fn resolve_page_host(
+    current_host: &RwLock<String>,
+    frame: Option<&Frame>,
+    req: &Request,
+) -> String {
+    let host = current_host.read().clone();
+    if !host.is_empty() {
+        return host;
+    }
+    if let Some(f) = frame {
+        let frame_url = cef_userfree_to_string(&f.url());
+        if let Some(h) = extract_host(&frame_url) {
+            return h;
+        }
+    }
+    let ref_url = cef_userfree_to_string(&req.referrer_url());
+    extract_host(&ref_url).unwrap_or_default()
+}
+
+fn strip_response_headers(resp: &mut Response, to_strip: &[String]) {
+    if to_strip.is_empty() || resp.is_read_only() != 0 {
+        return;
+    }
+    let strip_set: HashSet<String> = to_strip
+        .iter()
+        .map(|h| h.trim().to_ascii_lowercase())
+        .filter(|h| !h.is_empty())
+        .collect();
+    if strip_set.is_empty() {
+        return;
+    }
+    let mut current = CefStringMultimap::new();
+    resp.header_map(Some(&mut current));
+    let mut filtered = CefStringMultimap::new();
+    let mut removed_any = false;
+    for (key, values) in current {
+        if strip_set.contains(&key.to_ascii_lowercase()) {
+            removed_any = true;
+            continue;
+        }
+        for val in values {
+            filtered.append(&key, &val);
+        }
+    }
+    if removed_any {
+        resp.set_header_map(Some(&mut filtered));
     }
 }
 
@@ -1476,6 +1998,7 @@ wrap_resource_request_handler! {
         current_host: Arc<RwLock<String>>,
         adblock: Arc<RwLock<Arc<AdblockEngine>>>,
         tx: flume::Sender<WebEvent>,
+        redirect_payload: Arc<Mutex<Option<Arc<ParsedDataUri>>>>,
     }
 
     impl ResourceRequestHandler {
@@ -1486,6 +2009,7 @@ wrap_resource_request_handler! {
             request: Option<&mut Request>,
             _callback: Option<&mut Callback>,
         ) -> ReturnValue {
+            *self.redirect_payload.lock() = None;
             let Some(req) = request else {
                 return ReturnValue::CONTINUE;
             };
@@ -1546,7 +2070,13 @@ wrap_resource_request_handler! {
                         url,
                         host: page_host,
                     });
-                    req.set_url(Some(&CefString::from(data_uri.as_str())));
+                    // Serve via `resource_handler` with CORS + Range support rather than redirecting
+                    // to a `data:` URL, which Chromium blocks on CORS `fetch`/`XHR` and some media loads.
+                    if let Some(parsed) = parse_data_uri(&data_uri) {
+                        *self.redirect_payload.lock() = Some(Arc::new(parsed));
+                    } else {
+                        req.set_url(Some(&CefString::from(data_uri.as_str())));
+                    }
                 }
                 NetworkDecision::RewriteUrl(rewritten) => {
                     req.set_url(Some(&CefString::from(rewritten.as_str())));
@@ -1554,6 +2084,97 @@ wrap_resource_request_handler! {
                 NetworkDecision::Allow => {}
             }
             ReturnValue::CONTINUE
+        }
+
+        fn resource_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+        ) -> Option<ResourceHandler> {
+            let payload = self.redirect_payload.lock().take()?;
+            Some(AronaRedirectResourceHandler::new(
+                payload,
+                Arc::new(Mutex::new(RedirectResponseState::default())),
+            ))
+        }
+
+        fn on_resource_response(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            response: Option<&mut Response>,
+        ) -> i32 {
+            let Some(resp) = response else {
+                return 0;
+            };
+            if resp.is_read_only() != 0 {
+                return 0;
+            }
+            let Some(req) = request else {
+                return 0;
+            };
+            let url = cef_userfree_to_string(&req.url());
+            if skip_adblock_url(&url) {
+                return 0;
+            }
+            let engine = Arc::clone(&*self.adblock.read());
+            if !engine.is_enabled() {
+                return 0;
+            }
+            let page_host = resolve_page_host(&self.current_host, frame.as_deref(), req);
+            if !page_host.is_empty() && engine.is_host_allowlisted(&page_host) {
+                return 0;
+            }
+            let source_url = if page_host.is_empty() {
+                String::new()
+            } else {
+                format!("https://{page_host}/")
+            };
+            let to_strip = engine.response_headers_to_strip(&url, &source_url);
+            if !to_strip.is_empty() {
+                strip_response_headers(resp, &to_strip);
+            }
+            0
+        }
+
+        fn resource_response_filter(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            response: Option<&mut Response>,
+        ) -> Option<ResponseFilter> {
+            let req = request?;
+            let resp = response?;
+            let url = cef_userfree_to_string(&req.url());
+            if skip_adblock_url(&url) {
+                return None;
+            }
+            let status = resp.status();
+            if status != 0 && !(200..300).contains(&status) {
+                return None;
+            }
+            let content_len = cef_userfree_to_string(
+                &resp.header_by_name(Some(&CefString::from("content-length"))),
+            );
+            if let Ok(len) = content_len.trim().parse::<usize>()
+                && len > MAX_FILTER_BYTES
+            {
+                return None;
+            }
+            let engine = Arc::clone(&*self.adblock.read());
+            if !engine.is_enabled() {
+                return None;
+            }
+            let page_host = resolve_page_host(&self.current_host, frame.as_deref(), req);
+            if !page_host.is_empty() && engine.is_host_allowlisted(&page_host) {
+                return None;
+            }
+            let mime = cef_userfree_to_string(&resp.mime_type());
+            let mode = classify_prune_mode(&mime, &url)?;
+            Some(create_body_prune_filter(mode))
         }
     }
 }
@@ -1722,6 +2343,7 @@ wrap_request_handler! {
                 Arc::clone(&self.current_host),
                 Arc::clone(&self.adblock),
                 self.tx.clone(),
+                Arc::new(Mutex::new(None)),
             ))
         }
     }
@@ -2402,5 +3024,85 @@ mod skip_adblock_url_tests {
         for u in ["https://ads.example/a.js", "http://x.y/", ""] {
             assert!(!super::skip_adblock_url(u), "{u}");
         }
+    }
+}
+
+#[cfg(test)]
+mod redirect_handler_tests {
+    use super::{ByteRange, parse_byte_range, parse_data_uri};
+
+    #[test]
+    fn parses_base64_and_binary_data_uris() {
+        let js = parse_data_uri("data:application/javascript;base64,KCgpID0+IHt9KSgpOw==").unwrap();
+        assert_eq!(js.mime_type, "application/javascript");
+        assert_eq!(js.charset, None);
+        assert_eq!(js.body, b"(() => {})();");
+
+        // Binary payload with 0x00 and 0xFF (like MP4/MP3 frames)
+        let bin = parse_data_uri("data:video/mp4;base64,AAAA//8=").unwrap();
+        assert_eq!(bin.mime_type, "video/mp4");
+        assert_eq!(bin.body, vec![0x00, 0x00, 0x00, 0xff, 0xff]);
+
+        let mp3 = parse_data_uri("data:audio/mpeg;base64,//uQ").unwrap();
+        assert_eq!(mp3.mime_type, "audio/mpeg");
+        assert_eq!(mp3.body, vec![0xff, 0xfb, 0x90]);
+
+        let empty = parse_data_uri("data:text/css;base64,").unwrap();
+        assert_eq!(empty.mime_type, "text/css");
+        assert!(empty.body.is_empty());
+    }
+
+    #[test]
+    fn parses_plain_and_percent_encoded_data_uris() {
+        let xml = parse_data_uri(
+            "data:application/xml;charset=utf-8,%3C?xml%20version=%221.0%22?%3E%3CVAST/%3E",
+        )
+        .unwrap();
+        assert_eq!(xml.mime_type, "application/xml");
+        assert_eq!(xml.charset.as_deref(), Some("utf-8"));
+        assert_eq!(xml.body, b"<?xml version=\"1.0\"?><VAST/>");
+
+        let default_mime = parse_data_uri("data:,a+b%20c").unwrap();
+        assert_eq!(default_mime.mime_type, "text/plain");
+        assert_eq!(default_mime.body, b"a+b c");
+
+        assert!(parse_data_uri("https://example.com").is_none());
+        assert!(parse_data_uri("data:text/plain;base64,not!valid").is_none());
+    }
+
+    #[test]
+    fn parses_http_byte_ranges() {
+        assert_eq!(parse_byte_range("", 100), ByteRange::Full);
+        assert_eq!(
+            parse_byte_range("bytes=0-", 100),
+            ByteRange::Partial {
+                start: 0,
+                end_inclusive: 99,
+            }
+        );
+        assert_eq!(
+            parse_byte_range("bytes=10-19", 100),
+            ByteRange::Partial {
+                start: 10,
+                end_inclusive: 19,
+            }
+        );
+        assert_eq!(
+            parse_byte_range("bytes=50-500", 100),
+            ByteRange::Partial {
+                start: 50,
+                end_inclusive: 99,
+            }
+        );
+        assert_eq!(
+            parse_byte_range("bytes=-12", 100),
+            ByteRange::Partial {
+                start: 88,
+                end_inclusive: 99,
+            }
+        );
+        assert_eq!(parse_byte_range("bytes=100-", 100), ByteRange::Unsatisfiable);
+        assert_eq!(parse_byte_range("bytes=0-", 0), ByteRange::Full);
+        assert_eq!(parse_byte_range("bytes=0-1, 2-3", 100), ByteRange::Full);
     }
 }

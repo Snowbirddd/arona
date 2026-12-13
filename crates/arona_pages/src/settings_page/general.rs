@@ -67,7 +67,11 @@ fn render_update_card(
 ) -> Div {
     use arona_state::UpdateStatus;
     let status = win.controller.read(cx).update_status.clone();
-    let current = env!("CARGO_PKG_VERSION");
+    let current = option_env!("ARONA_BUILD_VERSION").unwrap_or(if cfg!(debug_assertions) {
+        "dev"
+    } else {
+        env!("CARGO_PKG_VERSION")
+    });
     let (note, install) = match &status {
         UpdateStatus::Idle => (format!("Version {current}."), false),
         UpdateStatus::Checking => (format!("Version {current}. Checking..."), false),
@@ -618,7 +622,7 @@ pub(super) fn render_appearance_section(
         hidden_items,
         sidebar_width,
         sidebar_collapsed,
-        hide_top_bar,
+        toolbar_layout,
         hide_frame,
         hide_folder_counts,
         favorites_per_row,
@@ -631,13 +635,14 @@ pub(super) fn render_appearance_section(
             ctrl.data.hidden_top_bar_items.clone(),
             ctrl.data.sidebar_width,
             ctrl.data.sidebar_collapsed,
-            ctrl.data.hide_top_bar,
+            ctrl.data.effective_toolbar_layout(),
             ctrl.data.hide_frame,
             ctrl.data.hide_folder_counts,
             ctrl.data.favorites_per_row,
             ctrl.data.effective_app_icon().to_owned(),
         )
     };
+    let top_bar_shown = toolbar_layout != arona_core::ToolbarLayout::SingleToolbar;
     let browser_icon_btns: Vec<_> = arona_core::model::APP_ICON_PRESETS
         .iter()
         .enumerate()
@@ -939,9 +944,10 @@ pub(super) fn render_appearance_section(
         .gap(px(16.))
         .child(section_heading(
             "Appearance",
-            "Change how Arona looks: colors, icons, the sidebar, and the top bar.",
+            "Change how Arona looks: layout, colors, icons, the sidebar, and the top bar.",
             theme,
         ))
+        .child(super::appearance_ui::render_toolbar_layout_card(win, theme, cx))
         .child(
             section_card(theme)
                 .child(card_title("Theme colors", theme))
@@ -1110,35 +1116,6 @@ pub(super) fn render_appearance_section(
             section_card(theme)
                 .child(card_title("Top bar", theme))
                 .child(setting_row(
-                    "Show or hide",
-                    "The strip across the top of the window. Shortcut: Ctrl+Shift+B.",
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(
-                                pill_btn("set-tb-show", "Show", !hide_top_bar, theme).on_click(
-                                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        if this.controller.read(cx).data.hide_top_bar {
-                                            this.controller
-                                                .update(cx, |c, cx| c.toggle_top_bar(cx));
-                                        }
-                                    }),
-                                ),
-                            )
-                            .child(
-                                pill_btn("set-tb-hide", "Hide", hide_top_bar, theme).on_click(
-                                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        if !this.controller.read(cx).data.hide_top_bar {
-                                            this.controller
-                                                .update(cx, |c, cx| c.toggle_top_bar(cx));
-                                        }
-                                    }),
-                                ),
-                            ),
-                    theme,
-                ))
-                .child(setting_row(
                     "Page frame",
                     "The border around the web page. Without it, resize the window from the top bar or sidebar edge.",
                     div().flex().items_center().gap(px(6.)).children(
@@ -1158,17 +1135,25 @@ pub(super) fn render_appearance_section(
                     ),
                     theme,
                 ))
-                .child(setting_row(
-                    "Top bar buttons",
-                    "Click a button to show or hide it. Highlighted buttons are shown.",
-                    pill_btn("set-app-tb-reset", "Reset", false, theme).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.controller.update(cx, |c, cx| c.reset_top_bar_items(cx));
-                        }),
-                    ),
-                    theme,
-                ))
-                .child(div().flex().flex_wrap().gap(px(6.)).children(topbar_btns)),
+                .when(top_bar_shown, |d| {
+                    d.child(setting_row(
+                        "Top bar buttons",
+                        "Click a button to show or hide it. Highlighted buttons are shown.",
+                        pill_btn("set-app-tb-reset", "Reset", false, theme).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.controller.update(cx, |c, cx| c.reset_top_bar_items(cx));
+                            }),
+                        ),
+                        theme,
+                    ))
+                    .child(div().flex().flex_wrap().gap(px(6.)).children(topbar_btns))
+                })
+                .when(!top_bar_shown, |d| {
+                    d.child(card_note(
+                        "Top bar buttons are shown when using Multiple toolbars or Collapsed sidebar.",
+                        theme,
+                    ))
+                }),
         )
         .child(
             section_card(theme)

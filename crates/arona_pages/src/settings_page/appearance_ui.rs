@@ -1,17 +1,19 @@
 use arona_core::appearance::{
     ColorOverrides, apply_pack, export_pack, import_pack, reset_all, resolve,
 };
-use arona_core::SpaceTheme;
+use arona_core::{SpaceTheme, ToolbarLayout};
+use arona_motion::ColorRgba;
 use gpui::{
-    AnyElement, ClickEvent, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    AnyElement, BoxShadow, ClickEvent, ClipboardItem, Context, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder, px,
 };
 
 use super::general::{choice_group, setting_row};
 use super::{card_note, card_title, pill_btn, section_card};
 use crate::PagesView;
 use crate::color_picker::{format_hex_color, parse_hex_color};
-use crate::theme_util::hex_rgba;
+use crate::theme_util::{hex_rgba, ink, subtle_white, to_gpui_rgba};
 
 const PIN_TOKENS: [(&str, fn(&ColorOverrides) -> Option<u32>, fn(&mut ColorOverrides) -> &mut Option<u32>); 11] = [
     ("Frame", |c| c.frame, |c| &mut c.frame),
@@ -41,6 +43,228 @@ fn resolved_pin_color(t: &arona_core::appearance::Tokens, idx: usize) -> u32 {
         9 => t.warning,
         _ => t.danger,
     }
+}
+
+/// Miniature browser preview thumbnail for a single `ToolbarLayout` option.
+fn render_layout_preview(
+    layout: ToolbarLayout,
+    selected: bool,
+    group_name: &'static str,
+    theme: &SpaceTheme,
+) -> gpui::Div {
+    let accent_color = ColorRgba::from_hex(theme.accent);
+    let bg_start = to_gpui_rgba(
+        ColorRgba::from_hex(theme.sidebar_bg)
+            .lerp(accent_color, 0.38)
+            .with_alpha(0.95),
+    );
+    let bg_end = to_gpui_rgba(
+        ColorRgba::from_hex(theme.frame_bg)
+            .lerp(ColorRgba::from_hex(theme.surface_bg), 0.45)
+            .with_alpha(0.98),
+    );
+    let pane_bg = to_gpui_rgba(
+        ColorRgba::from_hex(theme.surface_bg)
+            .lerp(ColorRgba { r: 0.95, g: 0.96, b: 0.99, a: 1.0 }, 0.78)
+            .with_alpha(0.92),
+    );
+
+    let content_pane = div()
+        .flex_1()
+        .h_full()
+        .rounded(px(4.))
+        .bg(pane_bg)
+        .border_1()
+        .border_color(subtle_white(0.22));
+
+    let has_top_bar = layout != ToolbarLayout::SingleToolbar;
+    let top_strip = div()
+        .h(px(12.))
+        .w_full()
+        .px(px(5.))
+        .flex()
+        .items_center()
+        .gap(px(3.))
+        .bg(hex_rgba(theme.sidebar_bg, 0.72))
+        .border_b_1()
+        .border_color(subtle_white(0.08))
+        .child(div().w(px(3.)).h(px(3.)).rounded_full().bg(subtle_white(0.38)))
+        .child(div().w(px(3.)).h(px(3.)).rounded_full().bg(subtle_white(0.25)))
+        .child(div().flex_1().h(px(5.)).rounded(px(2.5)).bg(subtle_white(0.16)))
+        .child(div().w(px(4.)).h(px(4.)).rounded_full().bg(subtle_white(0.28)));
+
+    let sidebar_el = match layout {
+        ToolbarLayout::SingleToolbar | ToolbarLayout::MultipleToolbars => {
+            let wide = layout == ToolbarLayout::SingleToolbar;
+            div()
+                .w(px(if wide { 40. } else { 34. }))
+                .h_full()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .when(wide, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .child(div().w(px(2.5)).h(px(2.5)).rounded_full().bg(subtle_white(0.36)))
+                            .child(div().w(px(2.5)).h(px(2.5)).rounded_full().bg(subtle_white(0.24)))
+                            .child(div().w(px(2.5)).h(px(2.5)).rounded_full().bg(subtle_white(0.24))),
+                    )
+                    .child(div().h(px(6.)).w_full().rounded(px(3.)).bg(subtle_white(0.16)))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(2.))
+                        .child(div().flex_1().h(px(8.)).rounded(px(2.)).bg(subtle_white(0.14)))
+                        .child(div().flex_1().h(px(8.)).rounded(px(2.)).bg(subtle_white(0.14))),
+                )
+                .child(div().h(px(4.)).w_full().rounded(px(2.)).bg(hex_rgba(theme.accent, 0.72)))
+                .child(div().h(px(4.)).w(px(26.)).rounded(px(2.)).bg(subtle_white(0.16)))
+                .child(div().h(px(4.)).w(px(20.)).rounded(px(2.)).bg(subtle_white(0.11)))
+        }
+        ToolbarLayout::CollapsedSidebar => div()
+            .w(px(12.))
+            .h_full()
+            .py(px(3.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(3.))
+            .rounded(px(3.))
+            .bg(hex_rgba(theme.sidebar_bg, 0.55))
+            .child(div().w(px(6.)).h(px(6.)).rounded(px(2.)).bg(hex_rgba(theme.accent, 0.78)))
+            .child(div().w(px(6.)).h(px(6.)).rounded(px(2.)).bg(subtle_white(0.22)))
+            .child(div().w(px(6.)).h(px(6.)).rounded(px(2.)).bg(subtle_white(0.22)))
+            .child(div().w(px(6.)).h(px(6.)).rounded(px(2.)).bg(subtle_white(0.18))),
+    };
+
+    let mini_window = div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .rounded(px(6.))
+        .overflow_hidden()
+        .bg(hex_rgba(theme.frame_bg, 0.94))
+        .border_1()
+        .border_color(subtle_white(0.14))
+        .when(has_top_bar, |d| d.child(top_strip))
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_row()
+                .p(px(4.))
+                .gap(px(4.))
+                .child(sidebar_el)
+                .child(content_pane),
+        );
+
+    let accent_hex = theme.accent;
+    let border_hex = theme.border;
+    div()
+        .w(px(148.))
+        .h(px(96.))
+        .p(px(8.))
+        .rounded(px(10.))
+        .overflow_hidden()
+        .bg(linear_gradient(
+            135.0,
+            linear_color_stop(bg_start, 0.0),
+            linear_color_stop(bg_end, 1.0),
+        ))
+        .when(selected, |d| {
+            d.border_2()
+                .border_color(hex_rgba(accent_hex, 0.95))
+                .shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), hex_rgba(accent_hex, 0.28).into())
+                        .blur_radius(px(12.)),
+                    BoxShadow::new(px(0.), px(4.), hex_rgba(0x000000, 0.25).into())
+                        .blur_radius(px(10.)),
+                ])
+        })
+        .when(!selected, |d| {
+            d.border_1()
+                .border_color(hex_rgba(border_hex, 0.6))
+                .group_hover(group_name, move |s| s.border_color(hex_rgba(accent_hex, 0.55)))
+        })
+        .child(mini_window)
+}
+
+/// Visual 3-card toolbar layout picker rendered near the top of Settings > Appearance.
+pub(super) fn render_toolbar_layout_card(
+    win: &PagesView,
+    theme: &SpaceTheme,
+    cx: &mut Context<PagesView>,
+) -> AnyElement {
+    let active_layout = win.controller.read(cx).data.effective_toolbar_layout();
+    let options: [(ToolbarLayout, &'static str, &'static str, &'static str); 3] = [
+        (
+            ToolbarLayout::SingleToolbar,
+            "set-layout-single",
+            "grp-layout-single",
+            "Single toolbar",
+        ),
+        (
+            ToolbarLayout::MultipleToolbars,
+            "set-layout-multiple",
+            "grp-layout-multiple",
+            "Multiple toolbars",
+        ),
+        (
+            ToolbarLayout::CollapsedSidebar,
+            "set-layout-collapsed",
+            "grp-layout-collapsed",
+            "Collapsed sidebar",
+        ),
+    ];
+
+    let cards = options
+        .into_iter()
+        .map(|(layout, id, group_name, label)| {
+            let selected = active_layout == layout;
+            div()
+                .id(id)
+                .group(group_name)
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(8.))
+                .cursor_pointer()
+                .child(render_layout_preview(layout, selected, group_name, theme))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_center()
+                        .when(selected, |d| {
+                            d.font_weight(FontWeight::SEMIBOLD)
+                                .text_color(hex_rgba(ink(0xF5F6FA, false), 0.98))
+                        })
+                        .when(!selected, |d| {
+                            d.text_color(hex_rgba(ink(0xA4A9B6, true), 0.92))
+                                .group_hover(group_name, |s| {
+                                    s.text_color(hex_rgba(ink(0xE2E5EE, false), 0.96))
+                                })
+                        })
+                        .child(label),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.controller
+                        .update(cx, |c, cx| c.set_toolbar_layout(layout, cx));
+                }))
+        });
+
+    section_card(theme)
+        .child(card_title("Toolbar layout", theme))
+        .child(card_note(
+            "Choose how the sidebar and top bar are arranged.",
+            theme,
+        ))
+        .child(div().flex().flex_wrap().gap(px(14.)).children(cards))
+        .into_any_element()
 }
 
 pub(super) fn render_appearance_extra_cards(

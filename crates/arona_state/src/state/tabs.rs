@@ -1350,16 +1350,46 @@ impl BrowserController {
         cx.notify();
     }
 
-    /// Toggles visibility of the frameless top titlebar (`Ctrl+Shift+B`) and persists immediately.
+    /// Toggles between Single toolbar and Multiple toolbars (`Ctrl+Shift+B`) and persists immediately.
     pub fn toggle_top_bar(&mut self, cx: &mut Context<Self>) {
-        self.data.hide_top_bar = !self.data.hide_top_bar;
-        self.mark_dirty(cx);
-        let msg = if self.data.hide_top_bar {
-            "Top titlebar hidden (Ctrl+Shift+B to show)"
-        } else {
-            "Top titlebar shown"
+        let next = match self.data.effective_toolbar_layout() {
+            ToolbarLayout::SingleToolbar => ToolbarLayout::MultipleToolbars,
+            ToolbarLayout::MultipleToolbars | ToolbarLayout::CollapsedSidebar => {
+                ToolbarLayout::SingleToolbar
+            }
+        };
+        self.set_toolbar_layout(next, cx);
+        let msg = match next {
+            ToolbarLayout::SingleToolbar => "Toolbar layout: Single toolbar",
+            ToolbarLayout::MultipleToolbars => "Toolbar layout: Multiple toolbars",
+            ToolbarLayout::CollapsedSidebar => "Toolbar layout: Collapsed sidebar",
         };
         self.show_toast(msg, cx);
+    }
+
+    /// Cycles through Single toolbar -> Multiple toolbars -> Collapsed sidebar (`Ctrl+Alt+B`).
+    pub fn cycle_toolbar_layout(&mut self, cx: &mut Context<Self>) {
+        let next = match self.data.effective_toolbar_layout() {
+            ToolbarLayout::SingleToolbar => ToolbarLayout::MultipleToolbars,
+            ToolbarLayout::MultipleToolbars => ToolbarLayout::CollapsedSidebar,
+            ToolbarLayout::CollapsedSidebar => ToolbarLayout::SingleToolbar,
+        };
+        self.set_toolbar_layout(next, cx);
+        let msg = match next {
+            ToolbarLayout::SingleToolbar => "Toolbar layout: Single toolbar",
+            ToolbarLayout::MultipleToolbars => "Toolbar layout: Multiple toolbars",
+            ToolbarLayout::CollapsedSidebar => "Toolbar layout: Collapsed sidebar",
+        };
+        self.show_toast(msg, cx);
+    }
+
+    /// Sets the Zen-style 3-mode toolbar layout (`SingleToolbar`, `MultipleToolbars`, or `CollapsedSidebar`).
+    pub fn set_toolbar_layout(&mut self, layout: ToolbarLayout, cx: &mut Context<Self>) {
+        self.data.toolbar_layout = Some(layout);
+        self.data.hide_top_bar = matches!(layout, ToolbarLayout::SingleToolbar);
+        self.data.sidebar_collapsed = false;
+        self.mark_dirty(cx);
+        cx.notify();
     }
 
     /// Toggles item count badges inside pinned sidebar folders and persists immediately.

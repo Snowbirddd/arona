@@ -36,13 +36,14 @@ use arona_core::url_util::{EASELS_URL, HISTORY_URL, display_host, extract_host, 
 use arona_core::zen_import::{
     ImportedIconFormat, ZenProfileInfo, discover_zen_profiles, import_zen_profile as run_zen_import,
 };
+use arona_core::adblock::{AdblockLogAction, AdblockLogEntry};
 use arona_core::{
     AdblockEngine, AirTrafficRuleId, BoostTint, BrowserAction, BrowserData, CloseTabOutcome,
     CommandKind, DeleteProfileOutcome, DeleteSpaceOutcome, DownloadEntry, DownloadStatus, EaselCard,
     EaselCardId,
-    EaselCardKind, EaselId, FolderId, LiveFeedItem, PermissionDecision, ProfileId, SidebarNode,
-    SitePermissionKind, SpaceId, SpaceTheme, Tab, TabId, TopBarItem, Userscript, UserscriptId,
-    fetch_live_feed, store,
+    EaselCardKind, EaselId, FolderId, LiveFeedItem, PermissionDecision, ProfileId, RequestKind,
+    SidebarNode, SitePermissionKind, SpaceId, SpaceTheme, Tab, TabId, ToolbarLayout, TopBarItem,
+    Userscript, UserscriptId, fetch_live_feed, store,
 };
 use arona_engine::{ParentWindowHandle, ShortcutKey, WebEngine, WebEvent, WebViewConfig};
 use chrono::{Local, Utc};
@@ -205,7 +206,8 @@ impl SettingsSection {
                 videos picture-in-picture pip playback media controls pictures images hover zoom \
                 enlarge default browser updates version",
             Self::Appearance => "theme colors colours accent dark light font text size sidebar \
-                top bar page frame app icon space name motion animation",
+                top bar page frame app icon space name motion animation \
+                toolbar layout collapsed sidebar single multiple",
             Self::Performance => "performance sleep tabs timeout efficiency memory restore tabs \
                 game mode cpu cores core limit usage cap throttle",
             Self::Profiles => "profiles spaces add remove delete rename",
@@ -397,6 +399,7 @@ pub struct BrowserController {
     pub environment_ready: bool,
     pub environment_error: Option<String>,
     pub recent_blocked: VecDeque<(String, String)>,
+    pub adblock_log: VecDeque<AdblockLogEntry>,
     pub active_drawer: Option<DrawerTab>,
     pub settings_page_open: bool,
     pub settings_section: SettingsSection,
@@ -409,6 +412,8 @@ pub struct BrowserController {
     pub(crate) reauth_until: Option<std::time::Instant>,
     /// Source key of the ad-block build in flight, so repeated syncs don't start another.
     pub(crate) adblock_pending_key: std::cell::Cell<u64>,
+    /// Subscription-list key of the compiled base currently loaded in `self.adblock`.
+    pub(crate) adblock_base_loaded_key: std::cell::Cell<Option<u64>>,
     /// Full-list ad-block engine spawned on a background thread at startup.
     pub(crate) startup_adblock:
         std::cell::RefCell<Option<(u64, std::thread::JoinHandle<AdblockEngine>)>>,
@@ -633,6 +638,7 @@ impl BrowserController {
             environment_ready: false,
             environment_error: None,
             recent_blocked: VecDeque::with_capacity(64),
+            adblock_log: VecDeque::with_capacity(ADBLOCK_LOG_CAP),
             active_drawer: None,
             settings_page_open: initial_settings_open,
             settings_section: SettingsSection::General,
@@ -643,6 +649,7 @@ impl BrowserController {
             revealed_password_ids: HashSet::new(),
             reauth_until: None,
             adblock_pending_key: std::cell::Cell::new(0),
+            adblock_base_loaded_key: std::cell::Cell::new(None),
             startup_adblock: std::cell::RefCell::new(None),
             browser_profiles: Vec::new(),
             last_import_summary: None,
@@ -743,11 +750,101 @@ impl BrowserController {
         if let Ok(engine) = handle.join() {
             let current_key = self.adblock.read().source_key();
             if current_key == 0 || self.data.adblock_source_key() == key {
+                let subs_key = adblock_subscriptions_key(&self.data);
+                let has_lists = self.data.active_profile().adblock_enabled
+                    || !has_enabled_adblock_subs(&self.data);
                 let next = Arc::new(engine);
                 *self.adblock.write() = Arc::clone(&next);
                 self.engine.update_adblock(next);
+                if self.data.adblock_source_key() == key && has_lists {
+                    self.adblock_base_loaded_key.set(Some(subs_key));
+                }
             }
         }
+    }
+
+    /// Rebuilds only the lightweight adblock overlay (`enabled`, `block_popups`,
+    /// `cosmetic_filtering`, `custom_rules`, `allowlist`) synchronously in `<1 ms`
+    /// without re-reading or recompiling base filter lists.
+    pub fn rebuild_adblock_overlay(&mut self, cx: &mut Context<Self>) {
+        self.rebuild_adblock_overlay_inner(cx);
+    }
+
+    pub(crate) fn rebuild_adblock_overlay_inner(&self, cx: &mut Context<Self>) {
+        self.apply_startup_adblock_if_ready(false);
+        let key = self.data.adblock_source_key();
+        let enabled = self.data.active_profile().adblock_enabled;
+        let subs_key = adblock_subscriptions_key(&self.data);
+        let base_ready = (!enabled
+            || !has_enabled_adblock_subs(&self.data)
+            || self.adblock_base_loaded_key.get() == Some(subs_key))
+            && self.startup_adblock.borrow().is_none()
+            && self.adblock_pending_key.get() == 0;
+
+        let next_key = if base_ready { key } else { 0 };
+        let next = {
+            let current = self.adblock.read();
+            Arc::new(
+                current
+                    .with_updated_overlay(
+                        enabled,
+                        self.data.adblock_extra.block_popups,
+                        self.data.adblock_extra.cosmetic_filtering,
+                        &self.data.adblock_rules,
+                        &self.data.adblock_allowlist,
+                    )
+                    .with_source_key(next_key),
+            )
+        };
+        *self.adblock.write() = Arc::clone(&next);
+        self.engine.update_adblock(next);
+
+        if !base_ready {
+            self.sync_adblock_to_engine(cx);
+        }
+    }
+
+    /// Clears the live adblock request log and legacy recent-blocked list.
+    pub fn clear_adblock_log(&mut self, cx: &mut Context<Self>) {
+        self.adblock_log.clear();
+        self.recent_blocked.clear();
+        cx.notify();
+    }
+
+    /// Adds `host` (or URL's host) to the site allowlist and updates the adblock overlay in `<1 ms`.
+    pub fn allow_adblock_host(&mut self, host: &str, cx: &mut Context<Self>) {
+        let Some(clean) = normalize_adblock_host(host) else {
+            return;
+        };
+        let already = self.data.adblock_allowlist.iter().any(|h| {
+            let hl = h.trim().to_ascii_lowercase();
+            hl.strip_prefix("www.").unwrap_or(&hl) == clean
+        });
+        if !already {
+            self.data.adblock_allowlist.push(clean.clone());
+        }
+        self.rebuild_adblock_overlay(cx);
+        self.apply_boost_live_to_active_tab();
+        self.apply_site_controls_to_open_tabs();
+        self.mark_dirty(cx);
+        self.show_toast(format!("Allowed {clean}"), cx);
+        cx.notify();
+    }
+
+    /// Adds `||host^` to custom adblock rules and updates the adblock overlay in `<1 ms`.
+    pub fn block_adblock_domain(&mut self, host: &str, cx: &mut Context<Self>) {
+        let Some(clean) = normalize_adblock_host(host) else {
+            return;
+        };
+        let rule = format!("||{clean}^");
+        if !self.data.adblock_rules.iter().any(|r| r == &rule) {
+            self.data.adblock_rules.push(rule);
+        }
+        self.rebuild_adblock_overlay(cx);
+        self.apply_boost_live_to_active_tab();
+        self.mark_dirty(cx);
+        self.show_toast(format!("Blocked {clean}"), cx);
+        cx.notify();
     }
 
     pub fn start_background_asset_prewarm(&mut self, cx: &mut Context<Self>) {
@@ -996,6 +1093,39 @@ fn find_folder_children_mut(
         }
     }
     None
+}
+
+pub(crate) const ADBLOCK_LOG_CAP: usize = 120;
+
+pub(crate) fn adblock_subscriptions_key(data: &BrowserData) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for s in &data.filter_subscriptions {
+        (&s.url, s.enabled, s.last_updated.map(|t| t.timestamp_millis())).hash(&mut h);
+    }
+    h.finish()
+}
+
+pub(crate) fn has_enabled_adblock_subs(data: &BrowserData) -> bool {
+    data.filter_subscriptions.iter().any(|s| s.enabled)
+}
+
+fn normalize_adblock_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let extracted = if trimmed.contains("://") {
+        extract_host(trimmed)?
+    } else {
+        trimmed.to_owned()
+    };
+    let lower = extracted.trim().to_ascii_lowercase();
+    let clean = lower.strip_prefix("www.").unwrap_or(&lower).to_owned();
+    if clean.is_empty() || clean.contains(char::is_whitespace) {
+        return None;
+    }
+    Some(clean)
 }
 
 pub(super) use crate::theme_util::clamp_bounds_to_display;

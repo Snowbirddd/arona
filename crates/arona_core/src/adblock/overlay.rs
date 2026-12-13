@@ -1,0 +1,124 @@
+//! Fast mutable overlay layer (`CompiledOverlay`) for user rules, allowlists, and runtime flags.
+
+use std::collections::HashSet;
+
+use adblock::Engine as BraveEngine;
+use adblock::lists::{FilterSet, ParseOptions};
+
+use super::preprocess::{ResponseHeaderRule, normalize_host, preprocess_filter_lines};
+use super::resources::{TRUSTED_PERMISSION, attach_builtin_resources};
+
+/// Lightweight user-controlled rule and toggle layer that compiles in <1 ms with zero disk I/O.
+pub(crate) struct CompiledOverlay {
+    pub(crate) enabled: bool,
+    pub(crate) block_popups: bool,
+    pub(crate) cosmetic_filtering: bool,
+    pub(crate) engine: BraveEngine,
+    pub(crate) popup_engine: BraveEngine,
+    pub(crate) allowlisted_hosts: HashSet<String>,
+    pub(crate) response_header_rules: Vec<ResponseHeaderRule>,
+}
+
+impl CompiledOverlay {
+    pub(crate) fn build(
+        enabled: bool,
+        block_popups: bool,
+        cosmetic_filtering: bool,
+        custom_rules: &[String],
+        allowlist: &[String],
+    ) -> Self {
+        // Keep debug info enabled for tiny user custom rules so Request Logger always identifies them.
+        let mut filter_set = FilterSet::new(true);
+        let mut popup_set = FilterSet::new(true);
+        let mut popup_rules: Vec<String> = Vec::new();
+        let mut allowlisted_hosts: HashSet<String> = HashSet::new();
+        let mut response_header_rules: Vec<ResponseHeaderRule> = Vec::new();
+        let opts = ParseOptions::default();
+
+        // User custom rules (granted TRUSTED_PERMISSION for state-writing scriptlets)
+        let custom_clean: Vec<&str> = custom_rules
+            .iter()
+            .map(|r| r.trim())
+            .filter(|r| !r.is_empty() && (!r.starts_with('!') || r.starts_with("!#")))
+            .collect();
+        if !custom_clean.is_empty() {
+            // Bare hostnames like `ads.example.com` are normalized to `||ads.example.com^`
+            let normalized: Vec<String> = custom_clean
+                .into_iter()
+                .map(|r| {
+                    if !r.starts_with('!')
+                        && !r.starts_with('[')
+                        && !r.contains("##")
+                        && !r.contains("#@#")
+                        && !r.contains("#?#")
+                        && !r.starts_with("@@")
+                        && !r.starts_with("||")
+                        && !r.starts_with('|')
+                        && !r.starts_with('/')
+                        && !r.contains('/')
+                        && !r.contains('*')
+                        && !r.contains('$')
+                        && !r.contains(' ')
+                    {
+                        format!("||{}^", normalize_host(r))
+                    } else {
+                        r.to_owned()
+                    }
+                })
+                .collect();
+            // Brave only reports an exception once a block rule matched, and `$popup` rules live
+            // in the companion popup engine, so user `@@` rules must be added there too.
+            popup_rules.extend(
+                normalized
+                    .iter()
+                    .filter(|r| r.starts_with("@@") && !r.contains('$'))
+                    .cloned(),
+            );
+            let custom_hint: usize = normalized.iter().map(|r| r.len() + 1).sum();
+            let cleaned = preprocess_filter_lines(
+                normalized.iter().map(String::as_str),
+                custom_hint,
+                &mut popup_rules,
+                &mut allowlisted_hosts,
+                &mut response_header_rules,
+            );
+            let user_opts = ParseOptions {
+                permissions: TRUSTED_PERMISSION,
+                ..opts
+            };
+            filter_set.add_filter_list(cleaned, user_opts);
+        }
+
+        // Site allowlist (both fast host-set check and Brave `@@||host^$document`)
+        let mut allow_rules: Vec<String> = Vec::new();
+        for host in allowlist {
+            let norm = normalize_host(host);
+            if !norm.is_empty() {
+                allow_rules.push(format!("@@||{norm}^$document"));
+                allowlisted_hosts.insert(norm);
+            }
+        }
+        if !allow_rules.is_empty() {
+            let allow_text = allow_rules.join("\n");
+            filter_set.add_filter_list(allow_text.clone(), opts);
+            popup_set.add_filter_list(allow_text, opts);
+        }
+        if !popup_rules.is_empty() {
+            popup_set.add_filter_list(popup_rules.join("\n"), opts);
+        }
+
+        let mut engine = BraveEngine::new_with_filter_set(filter_set);
+        attach_builtin_resources(&mut engine);
+        let popup_engine = BraveEngine::new_with_filter_set(popup_set);
+
+        Self {
+            enabled,
+            block_popups,
+            cosmetic_filtering,
+            engine,
+            popup_engine,
+            allowlisted_hosts,
+            response_header_rules,
+        }
+    }
+}
