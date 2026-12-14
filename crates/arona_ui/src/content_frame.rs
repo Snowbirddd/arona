@@ -812,7 +812,7 @@ pub fn render_top_bar(
                 .when(!window.is_maximized(), |d| {
                     d.h(px(top_chrome_h() - 4.0)).mt(px(4.))
                 })
-                .when(window.is_maximized(), |d| d.h_full())
+                .when(window.is_maximized(), |d| d.h(px(top_chrome_h())))
                 .window_control_area(WindowControlArea::Drag),
             None,
             cx,
@@ -1536,6 +1536,7 @@ pub fn render_top_bar(
                 div()
                     .flex()
                     .flex_1()
+                    .h_full()
                     .min_w_0()
                     .items_center()
                     .child(left_group)
@@ -1546,6 +1547,7 @@ pub fn render_top_bar(
                 div()
                     .flex()
                     .flex_1()
+                    .h_full()
                     .min_w_0()
                     .items_center()
                     .justify_end()
