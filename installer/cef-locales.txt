@@ -1,0 +1,3 @@
+# Shipped Chromium/CEF locale packs (one filename per line under locales/).
+# Defaulting to en-US.pak saves ~48 MB and drops unused/zero-byte *_FEMININE/MASCULINE/NEUTER.pak files.
+en-US.pak

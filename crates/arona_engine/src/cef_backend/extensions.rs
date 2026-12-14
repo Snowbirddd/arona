@@ -32,6 +32,15 @@ pub(super) struct StoredExtension {
     pub(super) web_accessible: Vec<String>,
 }
 
+impl StoredExtension {
+    /// True if any content script can be hot-injected outside Chromium's isolated worlds.
+    fn has_hot_injectable_scripts(&self) -> bool {
+        self.content_scripts
+            .iter()
+            .any(StoredContentScript::has_hot_injectable_assets)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct StoredContentScript {
     pub(super) matches: Vec<String>,
@@ -41,6 +50,12 @@ pub(super) struct StoredContentScript {
     /// in the page's main world; isolated-world scripts wait for the native runtime.
     #[serde(default)]
     pub(super) main_world: bool,
+}
+
+impl StoredContentScript {
+    fn has_hot_injectable_assets(&self) -> bool {
+        !self.css_files.is_empty() || (self.main_world && !self.js_files.is_empty())
+    }
 }
 
 pub(super) fn sanitize_profile_dir(profile_name: &str) -> String {
@@ -61,10 +76,20 @@ pub(super) fn sanitize_profile_dir(profile_name: &str) -> String {
     }
 }
 
+pub(super) fn profile_cache_dir(root_dir: &Path, profile_name: &str) -> PathBuf {
+    root_dir.join(format!("profile_{}", sanitize_profile_dir(profile_name)))
+}
+
+fn profile_extension_roots(user_data_dir: &Path, profile_name: &str) -> Vec<PathBuf> {
+    let mut roots = vec![profile_cache_dir(user_data_dir, profile_name).join("Extensions")];
+    if profile_name.eq_ignore_ascii_case("default") {
+        roots.push(user_data_dir.join("default").join("Extensions"));
+    }
+    roots
+}
+
 fn extension_registry_path(root_dir: &Path, profile_name: &str) -> PathBuf {
-    root_dir
-        .join(format!("profile_{}", sanitize_profile_dir(profile_name)))
-        .join("arona_extensions.json")
+    profile_cache_dir(root_dir, profile_name).join("arona_extensions.json")
 }
 
 pub(super) fn normalize_ext_dir_key(path: &Path) -> String {
@@ -134,16 +159,32 @@ pub(super) fn collect_startup_extension_dirs(user_data_dir: &Path) -> (Vec<Strin
     (dirs, keys)
 }
 
-fn discover_native_cef_extensions(user_data_dir: &Path, profile_name: &str) -> Vec<StoredExtension> {
-    let mut roots = vec![
-        user_data_dir
-            .join(format!("profile_{}", sanitize_profile_dir(profile_name)))
-            .join("Extensions"),
-    ];
-    if profile_name.eq_ignore_ascii_case("default") {
-        roots.push(user_data_dir.join("default").join("Extensions"));
+fn parse_latest_versioned_extension(id_dir: &Path, id_lowercase: &str) -> Option<StoredExtension> {
+    let ver_entries = std::fs::read_dir(id_dir).ok()?;
+    let mut versions: Vec<(String, PathBuf)> = ver_entries
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if p.is_dir() && p.join("manifest.json").is_file() {
+                Some((e.file_name().to_string_lossy().into_owned(), p))
+            } else {
+                None
+            }
+        })
+        .collect();
+    versions.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, ver_dir) in versions {
+        let folder_str = ver_dir.to_string_lossy().into_owned();
+        if let Ok(mut parsed) = parse_unpacked_extension(&folder_str) {
+            parsed.id = id_lowercase.to_owned();
+            return Some(parsed);
+        }
     }
+    None
+}
 
+fn discover_native_cef_extensions(user_data_dir: &Path, profile_name: &str) -> Vec<StoredExtension> {
+    let roots = profile_extension_roots(user_data_dir, profile_name);
     let mut found = Vec::new();
     let mut seen_ids = HashSet::new();
 
@@ -160,30 +201,10 @@ fn discover_native_cef_extensions(user_data_dir: &Path, profile_name: &str) -> V
             if id_name.len() != 32 || !id_name.bytes().all(|b| matches!(b, b'a'..=b'p')) {
                 continue;
             }
-            let Ok(ver_entries) = std::fs::read_dir(&id_dir) else {
-                continue;
-            };
-            let mut versions: Vec<(String, PathBuf)> = ver_entries
-                .flatten()
-                .filter_map(|e| {
-                    let p = e.path();
-                    if p.is_dir() && p.join("manifest.json").is_file() {
-                        Some((e.file_name().to_string_lossy().into_owned(), p))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            versions.sort_by(|a, b| b.0.cmp(&a.0));
-            for (_, ver_dir) in versions {
-                let folder_str = ver_dir.to_string_lossy().into_owned();
-                if let Ok(mut parsed) = parse_unpacked_extension(&folder_str) {
-                    parsed.id = id_name.clone();
-                    if seen_ids.insert(parsed.id.clone()) {
-                        found.push(parsed);
-                    }
-                    break;
-                }
+            if let Some(parsed) = parse_latest_versioned_extension(&id_dir, &id_name)
+                && seen_ids.insert(parsed.id.clone())
+            {
+                found.push(parsed);
             }
         }
     }
@@ -236,6 +257,13 @@ pub(super) fn save_profile_extensions(root_dir: &Path, profile_name: &str, items
     }
 }
 
+fn string_array_field(val: &serde_json::Value, key: &str) -> Vec<String> {
+    val.get(key)
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect())
+        .unwrap_or_default()
+}
+
 pub(super) fn parse_unpacked_extension(folder_path: &str) -> Result<StoredExtension, String> {
     let dir = Path::new(folder_path);
     let manifest_path = dir.join("manifest.json");
@@ -256,33 +284,9 @@ pub(super) fn parse_unpacked_extension(folder_path: &str) -> Result<StoredExtens
     let mut content_scripts = Vec::new();
     if let Some(arr) = val.get("content_scripts").and_then(|v| v.as_array()) {
         for item in arr {
-            let matches: Vec<String> = item
-                .get("matches")
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|s| s.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let js_files: Vec<String> = item
-                .get("js")
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|s| s.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let css_files: Vec<String> = item
-                .get("css")
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|s| s.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let matches = string_array_field(item, "matches");
+            let js_files = string_array_field(item, "js");
+            let css_files = string_array_field(item, "css");
             let main_world = item
                 .get("world")
                 .and_then(|v| v.as_str())
@@ -397,20 +401,45 @@ fn url_matches_pattern(url: &str, pattern: &str) -> bool {
     url_matches_pattern_parsed(&parsed, pattern)
 }
 
+/// Returns `true` when Chromium's native extension runtime already loaded `ext`
+/// (either via startup `--load-extension` or from CEF's native `Extensions/` storage).
+pub(super) fn is_native_cef_extension(ext: &StoredExtension) -> bool {
+    let normalized;
+    let key = if ext.dir_key.is_empty() && !ext.folder_path.is_empty() {
+        normalized = normalize_ext_dir_key(Path::new(&ext.folder_path));
+        normalized.as_str()
+    } else {
+        ext.dir_key.as_str()
+    };
+    CEF_STARTUP_EXT_KEYS
+        .get()
+        .is_some_and(|loaded| loaded.contains(key))
+        || (key.contains("/cef/profile_") && key.contains("/extensions/"))
+        || key.contains("/cef/default/extensions/")
+}
+
 fn inject_extension_content_scripts_with_parsed_url(
     frame: &Frame,
     url: &str,
     parsed: &url::Url,
     ext: &StoredExtension,
 ) {
+    if !ext.enabled || is_native_cef_extension(ext) || !ext.has_hot_injectable_scripts() {
+        return;
+    }
     let url_scheme = parsed.scheme();
     if url_scheme != "http" && url_scheme != "https" {
         return;
     }
     let base = Path::new(&ext.folder_path);
+    let Ok(canon_base) = std::fs::canonicalize(base) else {
+        return;
+    };
     let mut encoded_id: Option<String> = None;
     for cs in &ext.content_scripts {
-        if !cs.matches.iter().any(|p| url_matches_pattern_parsed(parsed, p)) {
+        if !cs.has_hot_injectable_assets()
+            || !cs.matches.iter().any(|p| url_matches_pattern_parsed(parsed, p))
+        {
             continue;
         }
         if !cs.css_files.is_empty() {
@@ -418,7 +447,7 @@ fn inject_extension_content_scripts_with_parsed_url(
                 serde_json::to_string(&ext.id).unwrap_or_else(|_| "\"\"".into())
             });
             for css_rel in &cs.css_files {
-                if let Some(path) = resolve_ext_asset_path(base, css_rel)
+                if let Some(path) = resolve_ext_asset_path_with_canon(&canon_base, base, css_rel)
                     && let Ok(css) = std::fs::read_to_string(&path)
                 {
                     let encoded_css = serde_json::to_string(&css).unwrap_or_else(|_| "\"\"".into());
@@ -440,7 +469,7 @@ fn inject_extension_content_scripts_with_parsed_url(
             continue;
         }
         for js_rel in &cs.js_files {
-            if let Some(path) = resolve_ext_asset_path(base, js_rel)
+            if let Some(path) = resolve_ext_asset_path_with_canon(&canon_base, base, js_rel)
                 && let Ok(js) = std::fs::read_to_string(&path)
             {
                 frame.execute_java_script(
@@ -454,7 +483,10 @@ fn inject_extension_content_scripts_with_parsed_url(
 }
 
 pub(super) fn inject_extension_content_scripts_for_url(frame: &Frame, url: &str, ext: &StoredExtension) {
-    if ext.content_scripts.is_empty() {
+    if !ext.enabled || is_native_cef_extension(ext) || !ext.has_hot_injectable_scripts() {
+        return;
+    }
+    if !url.starts_with("http://") && !url.starts_with("https://") {
         return;
     }
     let Ok(parsed) = url::Url::parse(url) else {
@@ -473,17 +505,7 @@ pub(super) fn inject_matching_extension_scripts(
     }
     let mut parsed_url: Option<url::Url> = None;
     for ext in extensions {
-        if !ext.enabled || ext.content_scripts.is_empty() {
-            continue;
-        }
-        // Skip fallback JS injection if Chromium's native extension runtime already loaded this extension.
-        let key = &ext.dir_key;
-        if CEF_STARTUP_EXT_KEYS
-            .get()
-            .is_some_and(|loaded| loaded.contains(key.as_str()))
-            || (key.contains("/cef/profile_") && key.contains("/extensions/"))
-            || key.contains("/cef/default/extensions/")
-        {
+        if !ext.enabled || is_native_cef_extension(ext) || !ext.has_hot_injectable_scripts() {
             continue;
         }
         let parsed = match parsed_url.as_ref() {
@@ -521,44 +543,18 @@ pub(super) fn resolve_extension_for_hot_inject(
     }
 
     // Fallback: inspect Extensions/{id} (unpacked directly or versioned subdir) on disk.
-    let mut candidates = vec![
-        user_data_dir
-            .join(format!("profile_{}", sanitize_profile_dir(profile_name)))
-            .join("Extensions")
-            .join(extension_id),
-    ];
-    if profile_name.eq_ignore_ascii_case("default") {
-        candidates.push(user_data_dir.join("default").join("Extensions").join(extension_id));
-    }
-
-    for dir in candidates {
+    let id_lower = extension_id.to_ascii_lowercase();
+    for root in profile_extension_roots(user_data_dir, profile_name) {
+        let dir = root.join(extension_id);
         if dir.join("manifest.json").is_file() {
             let folder_str = dir.to_string_lossy().into_owned();
             if let Ok(mut parsed) = parse_unpacked_extension(&folder_str) {
-                parsed.id = extension_id.to_ascii_lowercase();
+                parsed.id = id_lower;
                 return Some(parsed);
             }
         }
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            let mut versions: Vec<(String, PathBuf)> = entries
-                .flatten()
-                .filter_map(|e| {
-                    let p = e.path();
-                    if p.is_dir() && p.join("manifest.json").is_file() {
-                        Some((e.file_name().to_string_lossy().into_owned(), p))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            versions.sort_by(|a, b| b.0.cmp(&a.0));
-            for (_, ver_dir) in versions {
-                let folder_str = ver_dir.to_string_lossy().into_owned();
-                if let Ok(mut parsed) = parse_unpacked_extension(&folder_str) {
-                    parsed.id = extension_id.to_ascii_lowercase();
-                    return Some(parsed);
-                }
-            }
+        if let Some(parsed) = parse_latest_versioned_extension(&dir, &id_lower) {
+            return Some(parsed);
         }
     }
     None
@@ -589,7 +585,7 @@ fn mime_type_for_path(path: &Path) -> &'static str {
     }
 }
 
-fn resolve_ext_asset_path(base: &Path, rel: &str) -> Option<PathBuf> {
+fn resolve_ext_asset_path_with_canon(canon_base: &Path, base: &Path, rel: &str) -> Option<PathBuf> {
     let mut out = base.to_path_buf();
     for seg in rel.split(['/', '\\']) {
         if seg.is_empty() || seg == "." {
@@ -600,12 +596,16 @@ fn resolve_ext_asset_path(base: &Path, rel: &str) -> Option<PathBuf> {
         }
         out.push(seg);
     }
-    let canon_base = std::fs::canonicalize(base).ok()?;
     let canon_asset = std::fs::canonicalize(&out).ok()?;
-    if !canon_asset.starts_with(&canon_base) {
+    if !canon_asset.starts_with(canon_base) {
         return None;
     }
     Some(canon_asset)
+}
+
+fn resolve_ext_asset_path(base: &Path, rel: &str) -> Option<PathBuf> {
+    let canon_base = std::fs::canonicalize(base).ok()?;
+    resolve_ext_asset_path_with_canon(&canon_base, base, rel)
 }
 
 wrap_resource_handler! {
@@ -863,5 +863,60 @@ mod tests {
         assert!(resolve_ext_asset_path(&base, "C:/Windows/win.ini").is_none());
         assert!(resolve_ext_asset_path(&base, "js/missing.js").is_none());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn native_and_hot_injectable_checks_filter_extensions() {
+        use super::{
+            StoredContentScript, StoredExtension, is_native_cef_extension, profile_cache_dir,
+        };
+        let root = std::path::Path::new("C:/Users/test/AppData/Local/arc-gpui/cef");
+        assert_eq!(
+            profile_cache_dir(root, "Default"),
+            root.join("profile_Default")
+        );
+        assert_eq!(
+            profile_cache_dir(root, "Work/1"),
+            root.join("profile_Work_1")
+        );
+
+        let native = StoredExtension {
+            id: "a".repeat(32),
+            name: "Native".into(),
+            folder_path: "C:/Users/test/AppData/Local/arc-gpui/cef/profile_Default/Extensions/aaa/1.0".into(),
+            dir_key: "c:/users/test/appdata/local/arc-gpui/cef/profile_default/extensions/aaa/1.0".into(),
+            enabled: true,
+            content_scripts: vec![],
+            web_accessible: vec![],
+        };
+        assert!(is_native_cef_extension(&native));
+
+        let isolated_only = StoredExtension {
+            id: "b".repeat(32),
+            name: "Isolated".into(),
+            folder_path: "C:/Users/test/exts/isolated".into(),
+            dir_key: "c:/users/test/exts/isolated".into(),
+            enabled: true,
+            content_scripts: vec![StoredContentScript {
+                matches: vec!["<all_urls>".into()],
+                js_files: vec!["content.js".into()],
+                css_files: vec![],
+                main_world: false,
+            }],
+            web_accessible: vec![],
+        };
+        assert!(!is_native_cef_extension(&isolated_only));
+        assert!(!isolated_only.has_hot_injectable_scripts());
+
+        let main_world = StoredExtension {
+            content_scripts: vec![StoredContentScript {
+                matches: vec!["<all_urls>".into()],
+                js_files: vec!["main.js".into()],
+                css_files: vec![],
+                main_world: true,
+            }],
+            ..isolated_only
+        };
+        assert!(main_world.has_hot_injectable_scripts());
     }
 }

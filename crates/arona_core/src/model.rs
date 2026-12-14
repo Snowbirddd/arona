@@ -1415,9 +1415,6 @@ pub struct BrowserData {
     /// Fetch Command Bar search suggestions from the profile's search engine (off by default).
     #[serde(default)]
     pub search_suggestions: bool,
-    /// Efficiency mode: background tabs sleep sooner and fewer stay loaded.
-    #[serde(default)]
-    pub efficiency_mode: bool,
     /// Minutes an inactive background tab waits before sleeping (`0` = Never).
     #[serde(default = "default_tab_sleep_timeout_mins")]
     pub tab_sleep_timeout_mins: u32,
@@ -1433,6 +1430,9 @@ pub struct BrowserData {
     /// Yield GPU and CPU time while a game is on screen.
     #[serde(default = "default_game_mode")]
     pub game_mode: bool,
+    /// Run CEF with memory-saving renderer process/V8 heap caps and disabled WebGPU/SwiftShader.
+    #[serde(default = "default_true")]
+    pub slim_cef_mode: bool,
     /// True while a game is on screen (never saved).
     #[serde(skip)]
     pub game_running: bool,
@@ -1626,12 +1626,12 @@ impl BrowserData {
             live_folders: Vec::new(),
             site_permissions: HashMap::new(),
             search_suggestions: false,
-            efficiency_mode: false,
             tab_sleep_timeout_mins: default_tab_sleep_timeout_mins(),
             cpu_core_limit: 0,
             cpu_usage_cap_pct: 0,
             restore_tabs: false,
             game_mode: true,
+            slim_cef_mode: true,
             game_running: false,
             shortcut_overrides: HashMap::new(),
             spellcheck_enabled: true,
@@ -2592,7 +2592,7 @@ impl BrowserData {
     /// `(minutes a background tab may idle before it sleeps, most tabs kept loaded)`.
     /// `0` minutes disables timer-based idle sleeping.
     pub fn tab_sleep_limits(&self) -> (i64, usize) {
-        if self.efficiency_mode || self.game_running {
+        if self.game_running {
             (1, 3)
         } else {
             (i64::from(self.tab_sleep_timeout_mins), 8)
@@ -4729,10 +4729,10 @@ mod tests {
     }
 
     #[test]
-    fn efficiency_mode_tightens_limits_and_idle_starts_when_a_tab_is_left() {
+    fn game_mode_tightens_limits_and_idle_starts_when_a_tab_is_left() {
         let mut data = BrowserData::default_workspace();
         assert_eq!(data.tab_sleep_limits(), (5, 8));
-        data.efficiency_mode = true;
+        data.game_running = true;
         assert_eq!(data.tab_sleep_limits(), (1, 3));
 
         let first = data.open_tab_in_active_space("https://a.example".into(), "A".into(), true);
@@ -5105,14 +5105,11 @@ mod tests {
                 .is_empty()
         );
 
-        // Efficiency mode and Game mode still tighten limits while keeping the saved timeout.
-        data.efficiency_mode = true;
-        assert_eq!(data.tab_sleep_limits(), (1, 3));
-        data.efficiency_mode = false;
-        assert_eq!(data.tab_sleep_limits(), (0, 8));
+        // Game mode still tightens limits while keeping the saved timeout.
         data.game_running = true;
         assert_eq!(data.tab_sleep_limits(), (1, 3));
         data.game_running = false;
+        assert_eq!(data.tab_sleep_limits(), (0, 8));
 
         // Backward-compatible serde: missing field defaults to 5, explicit value round-trips.
         let mut json = serde_json::to_value(&data).unwrap();
@@ -5152,5 +5149,23 @@ mod tests {
             assert_eq!(roundtrip.toolbar_layout, Some(layout));
             assert_eq!(roundtrip.effective_toolbar_layout(), layout);
         }
+    }
+
+    #[test]
+    fn slim_cef_mode_defaults_true_and_roundtrips_false() {
+        let mut data = BrowserData::default_workspace();
+        assert!(data.slim_cef_mode);
+
+        // Legacy workspace without `slim_cef_mode` defaults to `true`.
+        let mut json = serde_json::to_value(&data).unwrap();
+        json.as_object_mut().unwrap().remove("slim_cef_mode");
+        let legacy: BrowserData = serde_json::from_value(json).unwrap();
+        assert!(legacy.slim_cef_mode);
+
+        // Explicit `false` round-trips cleanly.
+        data.slim_cef_mode = false;
+        let roundtrip: BrowserData =
+            serde_json::from_value(serde_json::to_value(&data).unwrap()).unwrap();
+        assert!(!roundtrip.slim_cef_mode);
     }
 }

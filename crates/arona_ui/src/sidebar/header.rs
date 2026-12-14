@@ -439,19 +439,19 @@ pub(super) fn render(
                 .children(fav_tiles)
         });
 
-    // Smoothly animate the sidebar nav row + URL pill collapsing into an 8px top margin
-    // when switching between SingleToolbar (`sb_chrome_t = 1.0`) and MultipleToolbars (`0.0`).
+    // Smoothly animate the sidebar nav row + URL pill collapsing into a crisp 4px top inset
+    // below the full-width top bar when switching between SingleToolbar (`1.0`) and MultipleToolbars (`0.0`).
     let t = sb_chrome_t.clamp(0.0, 1.0);
     if t < 0.02 {
         return [
-            div().h(px(8.)).flex_none().into_any_element(),
+            div().h(px(4.)).flex_none().into_any_element(),
             div().into_any_element(),
             favorites.into_any_element(),
         ];
     }
     if t < 0.99 {
         let full_h = crate::content_frame::top_chrome_h() + fav_tile_h + 6.0;
-        let anim_h = 8.0 + (full_h - 8.0) * t;
+        let anim_h = 4.0 + (full_h - 4.0) * t;
         let animated_chrome = div()
             .flex()
             .flex_col()

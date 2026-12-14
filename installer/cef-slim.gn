@@ -1,0 +1,53 @@
+# Reproducible slim Chromium / CEF 150.x GN configuration for Arona (Windows x64).
+# Target baseline: cef_binary_150.0.14+gabc1ece+chromium-150.0.7871.287 (branch 7871).
+#
+# Consumed by scripts/build-cef-slim.ps1 to generate args.gn / GN_DEFINES.
+# Keep lines as `key = value` (comments start with `#`) so the PowerShell parser
+# can flatten them cleanly into GN_DEFINES or write them directly into args.gn.
+
+# --- Core official / size / LTO build settings ---
+is_official_build = true
+is_debug = false
+is_component_build = false
+target_cpu = "x64"
+use_thin_lto = true
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+# Disable PGO profile requirement so local/CI builds remain reproducible without Google PGO data.
+chrome_pgo_phase = 0
+
+# --- Strip unused Chromium subsystems / telemetry / bloat ---
+enable_nacl = false
+enable_vr = false
+enable_reporting = false
+safe_browsing_mode = 0
+enable_print_preview = false
+enable_remoting = false
+enable_updater = false
+enable_hangout_services_extension = false
+use_official_google_api_keys = false
+
+# --- Strip Dawn / WebGPU / Vulkan shader compilers from Skia & Chromium ---
+dawn_enable_d3d12 = false
+dawn_enable_vulkan = false
+skia_use_dawn = false
+
+# --- Optional feature toggles ---
+# PDF viewer (PDFium): keep enabled by default (~10-15 MB). Set `enable_pdf = false`
+# if built-in PDF rendering is not needed.
+enable_pdf = true
+
+# Widevine CDM: disabled in slim builds. Set `enable_widevine = true` (and supply
+# proprietary_codecs / CDM) if DRM playback (Netflix, Spotify Web, etc.) is required.
+enable_widevine = false
+
+# Chromium extension subsystem: keep enabled because Arona's native extension host
+# (crates/arona_engine/src/cef_backend/extensions.rs) loads unpacked extensions.
+# Only set `enable_extensions = false` for an ultra-minimal build without extension support.
+enable_extensions = true
+
+# Optional proprietary media codecs (H.264/AAC). Uncomment only if distributing with
+# appropriate codec licensing:
+# proprietary_codecs = true
+# ffmpeg_branding = "Chrome"

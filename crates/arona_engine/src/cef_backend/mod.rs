@@ -52,9 +52,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use self::extensions::{
     AronaExtSchemeHandlerFactory, StoredExtension, collect_startup_extension_dirs,
-    inject_extension_content_scripts_for_url, load_profile_extensions, normalize_ext_dir_key,
-    parse_unpacked_extension, resolve_extension_for_hot_inject, sanitize_profile_dir,
-    save_profile_extensions,
+    inject_extension_content_scripts_for_url, is_native_cef_extension, load_profile_extensions,
+    normalize_ext_dir_key, parse_unpacked_extension, profile_cache_dir,
+    resolve_extension_for_hot_inject, save_profile_extensions,
 };
 use self::handlers::{AronaCefApp, AronaCefClient, AronaRequestContextHandler};
 use crate::{
@@ -63,6 +63,16 @@ use crate::{
 
 static CEF_STARTUP_EXT_DIRS: OnceLock<Vec<String>> = OnceLock::new();
 static CEF_STARTUP_EXT_KEYS: OnceLock<HashSet<String>> = OnceLock::new();
+pub(super) static CEF_SLIM_MODE: OnceLock<bool> = OnceLock::new();
+
+/// Configures whether CEF runs in slim memory/process mode (defaults to `true`; call before `initialize()`).
+pub fn set_slim_cef_mode(enabled: bool) {
+    let _ = CEF_SLIM_MODE.set(enabled);
+}
+
+pub(super) fn is_slim_cef_mode() -> bool {
+    CEF_SLIM_MODE.get().copied().unwrap_or(true)
+}
 
 const _: () = {
     assert!(crate::page_menu_cmd::BACK == cef::sys::cef_menu_id_t::MENU_ID_BACK as i32);
@@ -261,9 +271,7 @@ impl CefSharedState {
             return Some(ctx);
         }
 
-        let cache_dir = self
-            .user_data_dir
-            .join(format!("profile_{}", sanitize_profile_dir(profile_name)));
+        let cache_dir = profile_cache_dir(&self.user_data_dir, profile_name);
         let _ = std::fs::create_dir_all(&cache_dir);
         let cache_str = cache_dir.to_string_lossy().into_owned();
 
@@ -372,18 +380,17 @@ pub struct CefEngine {
     init_lock: Mutex<()>,
 }
 
-/// Pre-warms `libcef.dll` and large Chromium resource bundles on a worker thread while GPUI opens the main window.
+/// Pre-warms small, hot Chromium ICU/V8/UI asset files on a worker thread while GPUI opens the main window.
 pub fn preload_cef_runtime_files() {
-    // Warm OS file page cache only (never call LoadLibraryW here — holding Windows
-    // LdrpLoaderLock on 294 MB libcef.dll stalls GPUI's D3D11/DirectWrite DLL loads
-    // on the main thread and delays the first painted window frame).
+    // Warm OS file page cache only for the small 100%-hot assets (~11.7 MB total).
+    // Never sequential-read ~280 MB `libcef.dll` or ~15 MB `resources.pak` (let Windows
+    // demand-page only the sections actually touched), and never call LoadLibraryW here
+    // (holding LdrpLoaderLock stalls GPUI's D3D11/DirectWrite loads on the main thread).
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
         for name in [
-            "libcef.dll",
             "icudtl.dat",
-            "resources.pak",
             "v8_context_snapshot.bin",
             "chrome_100_percent.pak",
         ] {
@@ -392,6 +399,60 @@ pub fn preload_cef_runtime_files() {
                 let mut buf = [0u8; 262_144];
                 while matches!(std::io::Read::read(&mut file, &mut buf), Ok(n) if n > 0) {}
             }
+        }
+    }
+}
+
+const OBSOLETE_CEF_TELEMETRY_DIRS: &[&str] = &[
+    "segmentation_platform",
+    "OptimizationGuideModelsManifest",
+    "Safe Browsing",
+    "JumpListIconsMostVisited",
+];
+
+fn remove_dir_quietly(path: &Path) {
+    if !path.exists() {
+        return;
+    }
+    if std::fs::remove_dir_all(path).is_ok() {
+        return;
+    }
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                remove_dir_quietly(&p);
+            } else {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(path);
+}
+
+/// Quietly removes unused Chromium telemetry/ML directories (and `DawnWebGPUCache` in slim mode).
+fn prune_obsolete_cef_dirs(user_data_dir: &Path, slim_mode: bool) {
+    for dir_name in OBSOLETE_CEF_TELEMETRY_DIRS {
+        remove_dir_quietly(&user_data_dir.join(dir_name));
+    }
+
+    let Ok(entries) = std::fs::read_dir(user_data_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("profile_") {
+            continue;
+        }
+        let profile_dir = entry.path();
+        for dir_name in OBSOLETE_CEF_TELEMETRY_DIRS {
+            remove_dir_quietly(&profile_dir.join(dir_name));
+        }
+        if slim_mode {
+            remove_dir_quietly(&profile_dir.join("DawnWebGPUCache"));
         }
     }
 }
@@ -459,7 +520,7 @@ impl CefEngine {
         let _ = std::fs::create_dir_all(user_data_dir);
         // Align CEF's global RequestContext cache_path with `profile_Default` so `--load-extension`
         // and native Chromium extensions share the exact same profile as Default-profile tabs.
-        let default_cache = user_data_dir.join("profile_Default");
+        let default_cache = profile_cache_dir(user_data_dir, "Default");
         let _ = std::fs::create_dir_all(&default_cache);
 
         let (startup_ext_dirs, startup_ext_keys) = collect_startup_extension_dirs(user_data_dir);
@@ -520,6 +581,11 @@ impl CefEngine {
                 None,
                 Some(&mut ext_factory),
             );
+            let prune_dir = user_data_dir.clone();
+            let slim_mode = is_slim_cef_mode();
+            std::thread::spawn(move || {
+                prune_obsolete_cef_dirs(&prune_dir, slim_mode);
+            });
             let _ = self.shared.tx.send(WebEvent::EnvironmentReady);
         } else {
             let exe_dir = std::env::current_exe()
@@ -1360,17 +1426,9 @@ impl WebEngine for CefEngine {
             return false;
         }
         let exts = self.shared.extensions_for_profile(profile_name);
-        let Some(ext) = exts
-            .iter()
+        exts.iter()
             .find(|e| e.id.eq_ignore_ascii_case(extension_id))
-        else {
-            return false;
-        };
-        let key = &ext.dir_key;
-        CEF_STARTUP_EXT_KEYS
-            .get()
-            .is_some_and(|loaded| loaded.contains(key.as_str()))
-            || (key.contains("/cef/profile_default/extensions/"))
+            .is_some_and(is_native_cef_extension)
     }
 }
 
@@ -1635,4 +1693,42 @@ fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Stri
     write_png_chunk(&mut png, *b"IDAT", &idat);
     write_png_chunk(&mut png, *b"IEND", &[]);
     Ok(png)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_slim_cef_mode, prune_obsolete_cef_dirs};
+
+    #[test]
+    fn slim_mode_defaults_to_true() {
+        assert!(is_slim_cef_mode());
+    }
+
+    #[test]
+    fn prune_obsolete_cef_dirs_cleans_telemetry_and_respects_slim_mode() {
+        let root = std::env::temp_dir().join(format!("arona_cef_prune_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let prof = root.join("profile_Default");
+        std::fs::create_dir_all(root.join("Safe Browsing")).unwrap();
+        std::fs::create_dir_all(prof.join("segmentation_platform")).unwrap();
+        std::fs::create_dir_all(prof.join("OptimizationGuideModelsManifest")).unwrap();
+        std::fs::create_dir_all(prof.join("JumpListIconsMostVisited")).unwrap();
+        std::fs::create_dir_all(prof.join("DawnWebGPUCache")).unwrap();
+        std::fs::create_dir_all(prof.join("Extensions")).unwrap();
+        std::fs::write(prof.join("DawnWebGPUCache").join("index"), b"x").unwrap();
+
+        prune_obsolete_cef_dirs(&root, false);
+        assert!(!root.join("Safe Browsing").exists());
+        assert!(!prof.join("segmentation_platform").exists());
+        assert!(!prof.join("OptimizationGuideModelsManifest").exists());
+        assert!(!prof.join("JumpListIconsMostVisited").exists());
+        assert!(prof.join("DawnWebGPUCache").exists());
+        assert!(prof.join("Extensions").exists());
+
+        prune_obsolete_cef_dirs(&root, true);
+        assert!(!prof.join("DawnWebGPUCache").exists());
+        assert!(prof.join("Extensions").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

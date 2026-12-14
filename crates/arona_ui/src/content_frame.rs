@@ -42,7 +42,7 @@ fn attach_top_bar_ctx<E: InteractiveElement>(
     )
 }
 
-pub const TOP_CHROME_HEIGHT: f32 = 34.0;
+pub const TOP_CHROME_HEIGHT: f32 = 38.0;
 pub const SAVE_BAR_HEIGHT: f32 = 40.0;
 pub const SPLIT_PANE_HEADER_HEIGHT: f32 = 30.0;
 pub const SPLIT_DIVIDER_WIDTH: f32 = 4.0;
@@ -670,34 +670,20 @@ pub fn render_top_bar(
     let address_in_top_bar = toolbar_layout != ToolbarLayout::SingleToolbar || toolbar_mode_t > 0.02;
     let top_bar_collapsed_mode = (sidebar_collapsed && !win.sidebar_hover_reveal) || address_in_top_bar;
     let url_pill = top_bar_collapsed_mode.then(|| {
-        let hover_preview = (sidebar_collapsed || toolbar_layout == ToolbarLayout::CollapsedSidebar)
-            .then(|| win.controller.read(cx).hover_link_url.clone())
-            .flatten();
-        let showing_hover = hover_preview.is_some();
-        let url_text = if let Some(ref hovered) = hover_preview {
-            hovered
-                .strip_prefix("https://")
-                .or_else(|| hovered.strip_prefix("http://"))
-                .unwrap_or(hovered)
-                .to_owned()
-        } else {
-            active_tab
-                .as_ref()
-                .map(|t| display_host(&t.url))
-                .filter(|h| !h.is_empty() && h != "about:blank" && h != "newtab")
-                .unwrap_or_else(|| "Search or enter URL".to_owned())
-        };
-        let (addr_icon, url_badge) = if showing_hover {
-            (Icon::Link, None)
-        } else {
-            active_tab
-                .as_ref()
-                .map_or((Icon::Search, None), |t| crate::sidebar::address_kind(&t.url))
-        };
-        let is_placeholder = !showing_hover && url_text == "Search or enter URL";
-        // Balanced address bar width that scales with window width without crowding side controls.
-        let max_avail = (f32::from(window.viewport_size().width) - 520.0 * ts()).max(160.0);
-        let url_pill_w = (460.0 * ts()).min(max_avail);
+        let url_text = active_tab
+            .as_ref()
+            .map(|t| display_host(&t.url))
+            .filter(|h| !h.is_empty() && h != "about:blank" && h != "newtab")
+            .unwrap_or_else(|| "Search or enter URL".to_owned());
+        let (addr_icon, url_badge) = active_tab
+            .as_ref()
+            .map_or((Icon::Search, None), |t| crate::sidebar::address_kind(&t.url));
+        let is_placeholder = url_text == "Search or enter URL";
+        // Match the floating Command Bar width (capped to viewport) so clicking the
+        // true-centered address bar opens the Command Bar on the exact same vertical axis.
+        let cmd_w = tok(|t| t.cmdbar_width);
+        let max_avail = (f32::from(window.viewport_size().width) - 560.0 * ts()).max(180.0);
+        let url_pill_w = cmd_w.min(max_avail);
         // Smoothly grows/fades in lockstep with `toolbar_mode_spring` (or `sidebar_width_spring` when collapsing).
         let sidebar_collapse_t =
             (1.0 - win.sidebar_width_spring.value() / win.sidebar_open_w.max(1.0)).clamp(0.0, 1.0);
@@ -758,10 +744,9 @@ pub fn render_top_bar(
             .items_center()
             .gap(px(6.))
             .w(px(url_pill_w * collapse_t))
-            .when(!window.is_maximized(), |d| d.mt(px(4.)))
             .opacity(collapse_t)
             .overflow_hidden()
-            .h(spx(24.))
+            .h(spx(26.))
             .pl(px(if multiple_t > 0.5 { 6. } else { 10. }))
             .pr(px(10.))
             .rounded(px(8.))
@@ -814,24 +799,28 @@ pub fn render_top_bar(
                 )
             })
     });
-    // Top Frameless Drag & Window Controls Strip (34px, full width across content + drawer).
-    // Only the empty drag spacer carries WindowControlArea::Drag so button and title clicks always fire.
-    let bar = div()
-        .id("top-bar-chrome")
-        .relative()
-        .flex()
-        .items_center()
-        .justify_between()
-        .w_full()
-        .h(px(top_chrome_h()))
-        .px_2p5()
-        .gap_2()
-        .border_b_1()
-        .border_color(hex_rgba(theme.border, 0.22))
-        .opacity(top_bar_opacity)
-        .child(
+    // Top Frameless Drag & Window Controls Strip (38px Windows-native height, full window width).
+    // Only the empty drag spacers carry WindowControlArea::Drag so button and title clicks always fire.
+    let drag_spacer = |cx: &mut Context<BrowserWindow>| {
+        attach_top_bar_ctx(
             div()
                 .flex()
+                .items_center()
+                .justify_center()
+                .flex_1()
+                .min_w(px(8.))
+                .when(!window.is_maximized(), |d| {
+                    d.h(px(top_chrome_h() - 4.0)).mt(px(4.))
+                })
+                .when(window.is_maximized(), |d| d.h_full())
+                .window_control_area(WindowControlArea::Drag),
+            None,
+            cx,
+        )
+    };
+    let left_group = div()
+                .flex()
+                .flex_none()
                 .items_center()
                 .gap_1()
                 .when(top_bar_collapsed_mode, |d| {
@@ -1116,41 +1105,11 @@ pub fn render_top_bar(
                                 .when(!window.is_maximized(), |d| d.mt(px(4.))),
                         )
                     })
-                }),
-        )
-        .child(
-            attach_top_bar_ctx(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_1()
-                    .min_w(px(8.))
-                    .when(!window.is_maximized(), |d| d.h(spx(30.)).mt(px(4.)))
-                    .when(window.is_maximized(), |d| d.h_full())
-                    .window_control_area(WindowControlArea::Drag),
-                None,
-                cx,
-            ),
-        )
-        .when_some(url_pill, |d, pill| {
-            d.child(pill).child(attach_top_bar_ctx(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_1()
-                    .min_w(px(8.))
-                    .when(!window.is_maximized(), |d| d.h(spx(30.)).mt(px(4.)))
-                    .when(window.is_maximized(), |d| d.h_full())
-                    .window_control_area(WindowControlArea::Drag),
-                None,
-                cx,
-            ))
-        })
-        .child(
-            div()
+                });
+
+    let right_group = div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap_1()
                 .when(zap_active, |d| {
@@ -1555,8 +1514,51 @@ pub fn render_top_bar(
                         this.controller.update(cx, |c, _| c.force_save());
                         window.remove_window();
                     })),
-                ),
-        );
+                );
+
+    let bar_base = div()
+        .id("top-bar-chrome")
+        .relative()
+        .flex()
+        .items_center()
+        .w_full()
+        .h(px(top_chrome_h()))
+        .px_2p5()
+        .gap_2()
+        .border_b_1()
+        .border_color(hex_rgba(theme.border, 0.22))
+        .opacity(top_bar_opacity);
+
+    let bar = if let Some(pill) = url_pill {
+        // Equal-weight flex_1 wings keep the address pill pixel-centered to the full window width.
+        bar_base
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .child(left_group)
+                    .child(drag_spacer(cx)),
+            )
+            .child(pill)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .justify_end()
+                    .child(drag_spacer(cx))
+                    .child(right_group),
+            )
+    } else {
+        bar_base
+            .justify_between()
+            .child(left_group)
+            .child(drag_spacer(cx))
+            .child(right_group)
+    };
 
     div()
         .w_full()

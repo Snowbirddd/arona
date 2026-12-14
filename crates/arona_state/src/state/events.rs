@@ -227,8 +227,14 @@ impl BrowserController {
             ContextMenuAction::OpenInSplit(tid) => self.toggle_split_with_tab(Some(tid), cx),
             ContextMenuAction::OpenInPeek(url) => self.open_peek_window(url, PeekMode::Peek, cx),
             ContextMenuAction::CopyUrl(url) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(url));
-                self.show_toast("Copied URL to clipboard", cx);
+                let (clean, stripped) = arona_core::url_util::strip_tracking_params(&url);
+                cx.write_to_clipboard(ClipboardItem::new_string(clean));
+                let msg = if stripped {
+                    "Copied clean URL"
+                } else {
+                    "Copied URL to clipboard"
+                };
+                self.show_toast(msg, cx);
             }
             ContextMenuAction::ReloadTab(tid) => {
                 self.tab_init_script_hashes.remove(&tid);
@@ -583,7 +589,13 @@ impl BrowserController {
                 self.show_toast(format!("Switched Space to Profile {n}"), cx);
             }
             BrowserAction::ToggleSidebar => self.toggle_sidebar(cx),
+            BrowserAction::FilterSidebarTabs => self.toggle_sidebar_filter(cx),
+            BrowserAction::MoveTabUp => self.move_active_tab(-1, cx),
+            BrowserAction::MoveTabDown => self.move_active_tab(1, cx),
+            BrowserAction::JumpToAudioTab => self.jump_to_audio_tab(cx),
             BrowserAction::ToggleTopBar => self.toggle_top_bar(cx),
+            BrowserAction::ToggleSingleCollapsed => self.toggle_single_collapsed(cx),
+            BrowserAction::ToggleMultipleCollapsed => self.toggle_multiple_collapsed(cx),
             BrowserAction::CycleToolbarLayout => self.cycle_toolbar_layout(cx),
             BrowserAction::ToggleFolderCounts => self.toggle_folder_counts(cx),
             BrowserAction::ToggleSplitView => self.toggle_split_with_tab(None, cx),
@@ -705,7 +717,13 @@ impl BrowserController {
                 self.open_command_bar(current, CommandBarMode::EditCurrentUrl, cx);
             }
             ShortcutKey::ToggleSidebar => self.toggle_sidebar(cx),
+            ShortcutKey::FilterSidebarTabs => self.toggle_sidebar_filter(cx),
+            ShortcutKey::MoveTabUp => self.move_active_tab(-1, cx),
+            ShortcutKey::MoveTabDown => self.move_active_tab(1, cx),
+            ShortcutKey::JumpToAudioTab => self.jump_to_audio_tab(cx),
             ShortcutKey::ToggleTopBar => self.toggle_top_bar(cx),
+            ShortcutKey::ToggleSingleCollapsed => self.toggle_single_collapsed(cx),
+            ShortcutKey::ToggleMultipleCollapsed => self.toggle_multiple_collapsed(cx),
             ShortcutKey::CycleToolbarLayout => self.cycle_toolbar_layout(cx),
             ShortcutKey::NewWindow => self.open_new_browser_window(cx),
             ShortcutKey::CloseTab => {
@@ -780,6 +798,8 @@ impl BrowserController {
                     self.close_peek_session(peek_tid, cx);
                 } else if self.fullscreen {
                     self.request_fullscreen(false, cx);
+                } else if self.sidebar_filter_open {
+                    self.close_sidebar_filter(cx);
                 } else if self.find_bar_open {
                     self.find_bar_open = false;
                     if let Some(tid) = self.data.active_tab_id() {

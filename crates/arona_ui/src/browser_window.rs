@@ -79,6 +79,8 @@ pub struct BrowserWindow {
     pub pages_view: Entity<arona_pages::PagesView>,
     /// Shared inline rename field for sidebar folders / tabs.
     pub rename_input: Entity<TextField>,
+    /// Inline sidebar tab filter field (`Ctrl+Shift+A`).
+    pub sidebar_filter_input: Entity<TextField>,
     /// Whether this window is currently fullscreen (sidebar + top bar hidden).
     pub fullscreen: bool,
     pub last_drawer_host: Option<String>,
@@ -459,11 +461,51 @@ impl BrowserWindow {
             this.controller.update(cx, |c, cx| c.cancel_sidebar_rename(cx));
         });
 
+        let sidebar_filter_input = cx.new(|cx| {
+            TextField::new("Filter tabs...", false, window, cx).with_colors(
+                theme.surface_bg,
+                theme.border,
+                theme.accent,
+                theme.text_primary,
+                theme.text_muted,
+            )
+        });
+        let sub_sidebar_filter = cx.subscribe_in(
+            &sidebar_filter_input,
+            window,
+            |this, input, ev, window, cx| match ev {
+                TextFieldEvent::Changed(_) => {
+                    cx.notify();
+                }
+                TextFieldEvent::Submit(text) => {
+                    let query = text.trim().to_ascii_lowercase();
+                    let target = {
+                        let ctrl = this.controller.read(cx);
+                        crate::sidebar::tabs::first_matching_tab(&ctrl.data, &query)
+                    };
+                    input.update(cx, |tf, cx| tf.set_text(String::new(), window, cx));
+                    this.controller.update(cx, |c, cx| {
+                        c.close_sidebar_filter(cx);
+                        if let Some(tid) = target {
+                            c.activate_tab(tid, cx);
+                        }
+                    });
+                }
+                TextFieldEvent::Cancel => {
+                    input.update(cx, |tf, cx| tf.set_text(String::new(), window, cx));
+                    this.controller
+                        .update(cx, |c, cx| c.close_sidebar_filter(cx));
+                }
+                _ => {}
+            },
+        );
+
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let subscriptions = vec![
             sub_rename,
             sub_rename_blur,
+            sub_sidebar_filter,
             sub_find,
             sub_color_hex,
             sub_ctrl,
@@ -504,6 +546,7 @@ impl BrowserWindow {
             drawer_inputs: None,
             pages_view,
             rename_input,
+            sidebar_filter_input,
             fullscreen: false,
             last_drawer_host: None,
             last_drawer_space: None,
@@ -926,14 +969,21 @@ fn cursor_in_client_win32(_window: &Window) -> Option<(Option<(f32, f32)>, bool)
 
 impl Render for BrowserWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Focus Find input or New Tab search input if newly opened
-        let (focus_find, focus_new_tab) = self.controller.update(cx, |c, _| {
-            let pf = c.find_focus_pending;
-            let pnt = c.new_tab_focus_pending;
-            c.find_focus_pending = false;
-            c.new_tab_focus_pending = false;
-            (pf, pnt)
-        });
+        // Focus Find input, New Tab search input, or Sidebar tab filter if newly opened
+        let (focus_find, focus_new_tab, focus_sidebar_filter, sidebar_filter_open) =
+            self.controller.update(cx, |c, _| {
+                let pf = c.find_focus_pending;
+                let pnt = c.new_tab_focus_pending;
+                let psf = c.sidebar_filter_focus_pending;
+                c.find_focus_pending = false;
+                c.new_tab_focus_pending = false;
+                c.sidebar_filter_focus_pending = false;
+                (pf, pnt, psf, c.sidebar_filter_open)
+            });
+        if !sidebar_filter_open && !self.sidebar_filter_input.read(cx).text().is_empty() {
+            self.sidebar_filter_input
+                .update(cx, |tf, cx| tf.set_text(String::new(), window, cx));
+        }
         let rename_text = self.controller.update(cx, |c, _| {
             std::mem::take(&mut c.rename_focus_pending).then(|| c.sidebar_rename_initial_text())
         });
@@ -956,7 +1006,13 @@ impl Render for BrowserWindow {
             self.fullscreen = want;
             self.controller.update(cx, |c, _| c.fullscreen = want);
         }
-        if focus_find {
+        if focus_sidebar_filter {
+            arona_ui_kit::win_util::reclaim_win32_focus(window);
+            self.sidebar_filter_input.update(cx, |tf, cx| {
+                tf.select_all_text(window, cx);
+                tf.focus(window, cx);
+            });
+        } else if focus_find {
             arona_ui_kit::win_util::reclaim_win32_focus(window);
             self.find_input.update(cx, |tf, cx| {
                 tf.select_all_text(window, cx);
@@ -1007,6 +1063,16 @@ impl Render for BrowserWindow {
             );
         });
         self.pages_view.update(cx, |p, cx| p.sync_theme_colors(&theme, cx));
+        self.sidebar_filter_input.update(cx, |tf, cx| {
+            tf.set_colors(
+                theme.surface_bg,
+                theme.border,
+                theme.accent,
+                theme.text_primary,
+                theme.text_muted,
+                cx,
+            );
+        });
         self.color_hex_input.update(cx, |tf, cx| {
             tf.set_colors(
                 theme.frame_bg,
@@ -1036,7 +1102,27 @@ impl Render for BrowserWindow {
         let rail_mode = self.controller.read(cx).data.effective_toolbar_layout()
             == ToolbarLayout::CollapsedSidebar
             && !self.sidebar_hover_reveal;
-        let collapsed_toast = if (sb_w <= 2.0 || rail_mode) && toast_alpha > 0.02 {
+        let show_collapsed_toast = (sb_w <= 2.0 || rail_mode) && toast_alpha > 0.02;
+        {
+            let ctrl = self.controller.read(cx);
+            let popup_blocking = ctrl.command_bar_window.is_some()
+                || ctrl.context_menu_window.is_some()
+                || ctrl.site_info_window.is_some()
+                || ctrl.inline_peek.is_some();
+            let hover_url = (window.is_window_active() && !self.window_minimized && !popup_blocking)
+                .then(|| ctrl.hover_link_url.as_deref())
+                .flatten();
+            let bottom_offset = if show_collapsed_toast { 38.0 } else { 0.0 };
+            arona_ui_kit::win_util::sync_hover_link_pill(
+                window,
+                hover_url,
+                theme.surface_bg,
+                theme.accent,
+                theme.text_primary,
+                bottom_offset,
+            );
+        }
+        let collapsed_toast = if show_collapsed_toast {
             let toast_a = toast_alpha.clamp(0.0, 1.0);
             let msg_opt = self.controller.read(cx).toast.as_ref().map(|(m, _)| m.clone());
             msg_opt.map(|msg| {
@@ -1076,6 +1162,55 @@ impl Render for BrowserWindow {
             })
         } else {
             None
+        };
+
+        let full_width_top_bar = self.controller.read(cx).data.effective_toolbar_layout()
+            != ToolbarLayout::SingleToolbar;
+        let main_body = if full_width_top_bar {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .size_full()
+                .overflow_hidden()
+                .child(top_bar_el)
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_hidden()
+                        .child(sidebar_el)
+                        .child(content_el)
+                        .child(drawer_el),
+                )
+        } else {
+            div()
+                .flex()
+                .flex_1()
+                .size_full()
+                .overflow_hidden()
+                .child(sidebar_el)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .h_full()
+                        .overflow_hidden()
+                        .child(top_bar_el)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .overflow_hidden()
+                                .child(content_el)
+                                .child(drawer_el),
+                        ),
+                )
         };
 
         root_type(div(), window)
@@ -1187,25 +1322,7 @@ impl Render for BrowserWindow {
             .bg(to_gpui_rgba(frame_bg))
             .text_color(hex_rgba(theme.text_primary, 1.0))
             .child(div().w(px(0.)).h(px(0.)).track_focus(&self.focus_handle))
-            .child(sidebar_el)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .h_full()
-                    .overflow_hidden()
-                    .child(top_bar_el)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .w_full()
-                            .overflow_hidden()
-                            .child(content_el)
-                            .child(drawer_el),
-                    ),
-            )
+            .child(main_body)
             .children(collapsed_toast)
             .children(inline_peek_el)
             .into_any_element()

@@ -303,7 +303,11 @@ fn handle_client(mut stream: TcpStream, state: Arc<ServerState>) {
         write_json(
             &mut stream,
             "200 OK",
-            &serde_json::json!({ "ok": true, "service": "arona-sync-server" }),
+            &serde_json::json!({
+                "ok": true,
+                "service": "arona-sync-server",
+                "version": env!("CARGO_PKG_VERSION"),
+            }),
         );
         return;
     }

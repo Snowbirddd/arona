@@ -135,6 +135,20 @@ impl BrowserController {
         cx.notify();
     }
 
+    pub fn set_slim_cef_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.data.slim_cef_mode = enabled;
+        self.mark_dirty(cx);
+        cx.notify();
+        self.show_toast(
+            if enabled {
+                "Slim Chromium engine enabled (restart Arona to apply)"
+            } else {
+                "Standard Chromium engine enabled (restart Arona to apply)"
+            },
+            cx,
+        );
+    }
+
     /// Watches for games every two seconds (see `game_mode`).
     pub fn start_game_mode_monitor(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
@@ -177,13 +191,6 @@ impl BrowserController {
         } else {
             crate::game_mode::set_yield(false);
         }
-    }
-
-    pub fn set_efficiency_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.data.efficiency_mode = enabled;
-        self.sleep_idle_tabs();
-        self.mark_dirty(cx);
-        cx.notify();
     }
 
     pub fn set_tab_sleep_timeout_mins(&mut self, minutes: u32, cx: &mut Context<Self>) {
@@ -1353,12 +1360,38 @@ impl BrowserController {
 
     /// Toggles between Single toolbar and Multiple toolbars (`Ctrl+Shift+B`) and persists immediately.
     pub fn toggle_top_bar(&mut self, cx: &mut Context<Self>) {
-        let next = match self.data.effective_toolbar_layout() {
-            ToolbarLayout::SingleToolbar => ToolbarLayout::MultipleToolbars,
-            ToolbarLayout::MultipleToolbars | ToolbarLayout::CollapsedSidebar => {
-                ToolbarLayout::SingleToolbar
-            }
-        };
+        self.toggle_toolbar_pair(
+            ToolbarLayout::SingleToolbar,
+            ToolbarLayout::MultipleToolbars,
+            cx,
+        );
+    }
+
+    /// Toggles between Single toolbar and Collapsed sidebar (`Alt+Shift+B`).
+    pub fn toggle_single_collapsed(&mut self, cx: &mut Context<Self>) {
+        self.toggle_toolbar_pair(
+            ToolbarLayout::SingleToolbar,
+            ToolbarLayout::CollapsedSidebar,
+            cx,
+        );
+    }
+
+    /// Toggles between Multiple toolbars and Collapsed sidebar (`Ctrl+Alt+Shift+B`).
+    pub fn toggle_multiple_collapsed(&mut self, cx: &mut Context<Self>) {
+        self.toggle_toolbar_pair(
+            ToolbarLayout::MultipleToolbars,
+            ToolbarLayout::CollapsedSidebar,
+            cx,
+        );
+    }
+
+    fn toggle_toolbar_pair(
+        &mut self,
+        a: ToolbarLayout,
+        b: ToolbarLayout,
+        cx: &mut Context<Self>,
+    ) {
+        let next = if self.data.effective_toolbar_layout() == a { b } else { a };
         self.set_toolbar_layout(next, cx);
         let msg = match next {
             ToolbarLayout::SingleToolbar => "Toolbar layout: Single toolbar",
@@ -2011,6 +2044,96 @@ impl BrowserController {
             format!("Copied {count} tab URLs")
         };
         self.show_toast(msg, cx);
+    }
+
+    /// Toggles the inline sidebar tab filter bar (`Ctrl+Shift+A`).
+    pub fn toggle_sidebar_filter(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_filter_open = !self.sidebar_filter_open;
+        if self.sidebar_filter_open {
+            if self.data.sidebar_collapsed {
+                self.data.sidebar_collapsed = false;
+            }
+            self.sidebar_filter_focus_pending = true;
+        }
+        cx.notify();
+    }
+
+    /// Closes the inline sidebar tab filter bar.
+    pub fn close_sidebar_filter(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar_filter_open {
+            self.sidebar_filter_open = false;
+            self.sidebar_filter_focus_pending = false;
+            cx.notify();
+        }
+    }
+
+    /// Moves the active Today tab up (`delta < 0`) or down (`delta > 0`) in the active Space.
+    pub fn move_active_tab(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(tid) = self.data.active_tab_id() else {
+            return;
+        };
+        let Some(space) = self.data.active_space_mut() else {
+            return;
+        };
+        let Some(pos) = space.today.iter().position(|&id| id == tid) else {
+            return;
+        };
+        let target = pos.saturating_add_signed(delta);
+        if target >= space.today.len() || target == pos {
+            return;
+        }
+        space.today.swap(pos, target);
+        self.mark_dirty(cx);
+        cx.notify();
+    }
+
+    /// Activates the next tab currently playing audio across all Spaces (`Alt+A`).
+    pub fn jump_to_audio_tab(&mut self, cx: &mut Context<Self>) {
+        let mut playing: Vec<TabId> = Vec::new();
+        for sp in &self.data.spaces {
+            for &tid in &sp.today {
+                if self.data.tabs.get(&tid).is_some_and(|t| t.is_playing_audio) {
+                    playing.push(tid);
+                }
+            }
+            fn collect_pinned_audio(
+                nodes: &[SidebarNode],
+                tabs: &HashMap<TabId, Tab>,
+                out: &mut Vec<TabId>,
+            ) {
+                for n in nodes {
+                    match n {
+                        SidebarNode::Tab { tab_id } => {
+                            if tabs.get(tab_id).is_some_and(|t| t.is_playing_audio) {
+                                out.push(*tab_id);
+                            }
+                        }
+                        SidebarNode::Folder { children, .. } => {
+                            collect_pinned_audio(children, tabs, out)
+                        }
+                    }
+                }
+            }
+            collect_pinned_audio(&sp.pinned, &self.data.tabs, &mut playing);
+        }
+        for fav in &self.data.favorites {
+            let tid = fav.tab_id;
+            if self.data.tabs.get(&tid).is_some_and(|t| t.is_playing_audio)
+                && !playing.contains(&tid)
+            {
+                playing.push(tid);
+            }
+        }
+        if playing.is_empty() {
+            self.show_toast("No tabs playing audio", cx);
+            return;
+        }
+        let active = self.data.active_tab_id();
+        let next = active
+            .and_then(|cur| playing.iter().position(|&id| id == cur))
+            .map(|idx| playing[(idx + 1) % playing.len()])
+            .unwrap_or(playing[0]);
+        self.activate_tab(next, cx);
     }
 
     /// Updates cached main window bounds and display metrics without re-entering `Window`.

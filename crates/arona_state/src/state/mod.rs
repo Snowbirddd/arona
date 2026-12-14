@@ -208,7 +208,8 @@ impl SettingsSection {
             Self::Appearance => "theme colors colours accent dark light font text size sidebar \
                 top bar page frame app icon space name motion animation \
                 toolbar layout collapsed sidebar single multiple",
-            Self::Performance => "performance sleep tabs timeout efficiency memory restore tabs \
+            Self::Performance => "performance sleep tabs timeout memory restore tabs \
+                slim chromium engine webgpu swiftshader process \
                 game mode cpu cores core limit usage cap throttle",
             Self::Profiles => "profiles spaces add remove delete rename",
             Self::Shortcuts => "keyboard shortcuts hotkeys keys bindings",
@@ -425,6 +426,8 @@ pub struct BrowserController {
     pub confirm_clear_history: bool,
     pub pending_password_save: Option<PendingPasswordSave>,
     pub find_bar_open: bool,
+    pub sidebar_filter_open: bool,
+    pub sidebar_filter_focus_pending: bool,
     pub find_query: String,
     pub find_focus_pending: bool,
     pub new_tab_focus_pending: bool,
@@ -660,6 +663,8 @@ impl BrowserController {
             confirm_clear_history: false,
             pending_password_save: None,
             find_bar_open: false,
+            sidebar_filter_open: false,
+            sidebar_filter_focus_pending: false,
             find_query: String::new(),
             find_focus_pending: false,
             sidebar_rename: None,

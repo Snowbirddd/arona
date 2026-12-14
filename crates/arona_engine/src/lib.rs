@@ -34,7 +34,13 @@ pub enum ShortcutKey {
     CommandBar,
     EditUrl,
     ToggleSidebar,
+    FilterSidebarTabs,
+    MoveTabUp,
+    MoveTabDown,
+    JumpToAudioTab,
     ToggleTopBar,
+    ToggleSingleCollapsed,
+    ToggleMultipleCollapsed,
     CycleToolbarLayout,
     NewWindow,
     CloseTab,
@@ -76,7 +82,13 @@ impl ShortcutKey {
             "command_bar" => Self::CommandBar,
             "edit_url" => Self::EditUrl,
             "toggle_sidebar" => Self::ToggleSidebar,
+            "filter_sidebar_tabs" => Self::FilterSidebarTabs,
+            "move_tab_up" => Self::MoveTabUp,
+            "move_tab_down" => Self::MoveTabDown,
+            "jump_to_audio_tab" => Self::JumpToAudioTab,
             "toggle_top_bar" => Self::ToggleTopBar,
+            "toggle_single_collapsed" => Self::ToggleSingleCollapsed,
+            "toggle_multiple_collapsed" => Self::ToggleMultipleCollapsed,
             "cycle_toolbar_layout" => Self::CycleToolbarLayout,
             "new_window" => Self::NewWindow,
             "close_tab" => Self::CloseTab,
@@ -128,6 +140,7 @@ impl ShortcutKey {
             self,
             Self::CommandBar
                 | Self::EditUrl
+                | Self::FilterSidebarTabs
                 | Self::ToggleTopBar
                 | Self::FindInPage
                 | Self::ToggleBoostStudio

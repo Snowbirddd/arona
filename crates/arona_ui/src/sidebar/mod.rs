@@ -5,7 +5,7 @@ mod footer;
 mod header;
 pub(crate) use header::address_kind;
 mod media;
-mod tabs;
+pub(crate) mod tabs;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -781,39 +781,6 @@ pub fn render_sidebar(
                 )
         });
 
-    let hover_link_pill = (!rail_mode)
-        .then(|| s.ctrl.hover_link_url.as_ref())
-        .flatten()
-        .map(|url| {
-            let clean_display = url
-                .strip_prefix("https://")
-                .or_else(|| url.strip_prefix("http://"))
-                .unwrap_or(url);
-            div()
-                .id("sb-hover-link-pill")
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(6.))
-                .h(spx(22.))
-                .px(px(8.))
-                .mt(px(4.))
-                .rounded(px(7.))
-                .bg(hex_rgba(s.theme.surface_bg, 0.86))
-                .border_1()
-                .border_color(hex_rgba(s.theme.text_primary, 0.08))
-                .child(icon(Icon::Link, 11.0, s.pal.dim))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(spx(11.))
-                        .text_color(hex_rgba(s.theme.text_muted, 0.92))
-                        .truncate()
-                        .child(SharedString::from(clean_display.to_owned())),
-                )
-        });
-
     let target_sidebar_width = win.sidebar_open_w;
     let content_w = if rail_mode {
         COLLAPSED_SIDEBAR_WIDTH
@@ -857,8 +824,7 @@ pub fn render_sidebar(
                 ))
                 .child(tabs::render(&s, win, cx))
                 .when(!rail_mode, |d| {
-                    d.children(hover_link_pill)
-                        .children(status_toast)
+                    d.children(status_toast)
                         .child(downloads_flyout)
                         .child(media::render(&s, win, cx))
                 })

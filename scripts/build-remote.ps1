@@ -8,7 +8,8 @@ param(
     [string]$RemoteHost = 'root@10.0.0.20',
     [string]$RemoteDir = '/root/arona-build',
     [int]$Jobs = 6,
-    [switch]$Install
+    [switch]$Install,
+    [switch]$IncludeWebGpu
 )
 
 $ErrorActionPreference = 'Stop'
@@ -51,13 +52,33 @@ cargo xwin build --profile fast --target x86_64-pc-windows-msvc --bin arona -j $
     if ($LASTEXITCODE -ne 0) { throw "scp download failed ($LASTEXITCODE)" }
 
     if ($Install) {
-        taskkill /F /IM arona.exe /T 2>$null | Out-Null
+        if (Get-Process -Name arona -ErrorAction SilentlyContinue) {
+            cmd /c "taskkill /F /IM arona.exe /T >nul 2>&1"
+        }
         for ($i = 0; $i -lt 20; $i++) {
             if (-not (Get-Process -Name arona -ErrorAction SilentlyContinue)) { break }
             Start-Sleep -Milliseconds 250
         }
-        $dest = Join-Path $env:LOCALAPPDATA 'Programs\Arona\arona.exe'
+        $destDir = Join-Path $env:LOCALAPPDATA 'Programs\Arona'
+        New-Item -ItemType Directory -Force $destDir | Out-Null
+        $dest = Join-Path $destDir 'arona.exe'
         Copy-Item -Force $localExe $dest
+
+        # Keep local install slimmed in sync with installer manifests.
+        $webgpuList = Join-Path $root 'installer\cef-webgpu-files.txt'
+        if (-not $IncludeWebGpu -and (Test-Path -LiteralPath $webgpuList)) {
+            Get-Content -LiteralPath $webgpuList | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') } | ForEach-Object {
+                $p = Join-Path $destDir $_
+                if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
+            }
+        }
+        $localesList = Join-Path $root 'installer\cef-locales.txt'
+        $localesDir = Join-Path $destDir 'locales'
+        if ((Test-Path -LiteralPath $localesList) -and (Test-Path -LiteralPath $localesDir)) {
+            $allowedLocales = @(Get-Content -LiteralPath $localesList | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
+            Get-ChildItem -LiteralPath $localesDir -File | Where-Object { $allowedLocales -notcontains $_.Name } | Remove-Item -Force -ErrorAction SilentlyContinue
+        }
+
         Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "`"$dest`"" } | Out-Null
         Start-Sleep -Milliseconds 600
         Write-Host "Installed and restarted: $dest"

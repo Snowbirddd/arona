@@ -346,21 +346,21 @@ pub(super) fn render_performance_section(
     cx: &mut Context<PagesView>,
 ) -> AnyElement {
     let (
-        efficiency_on,
         tab_sleep_timeout_mins,
         restore_on,
         game_mode_on,
         cpu_core_limit,
         cpu_usage_cap_pct,
+        slim_cef_on,
     ) = {
         let d = &win.controller.read(cx).data;
         (
-            d.efficiency_mode,
             d.tab_sleep_timeout_mins,
             d.restore_tabs,
             d.game_mode,
             d.cpu_core_limit,
             d.cpu_usage_cap_pct,
+            d.slim_cef_mode,
         )
     };
     let available_cores = arona_ui_kit::game_mode::logical_cpu_count();
@@ -446,23 +446,9 @@ pub(super) fn render_performance_section(
         .child(
             section_card(theme)
                 .child(card_title("Memory & tabs", theme))
-                .child(setting_row(
-                    "Efficiency mode",
-                    "Uses less memory and power: background tabs sleep after 1 minute and at most 3 tabs stay loaded instead of 8. A sleeping tab reloads when you open it.",
-                    pill_btn("set-efficiency", if efficiency_on { "On" } else { "Off" }, efficiency_on, theme)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.controller
-                                .update(cx, |c, cx| c.set_efficiency_mode(!efficiency_on, cx));
-                        })),
-                    theme,
-                ))
                 .child(choice_group(
                     "Tab timeout",
-                    if efficiency_on {
-                        "Currently overridden to 1 minute while Efficiency mode is on. Choose the timeout used when Efficiency mode is off."
-                    } else {
-                        "Put idle background tabs to sleep after this long (up to 8 tabs stay loaded). A sleeping tab reloads when you open it."
-                    },
+                    "Put idle background tabs to sleep after this long (up to 8 tabs stay loaded). A sleeping tab reloads when you open it.",
                     tab_timeout_btns,
                     theme,
                 ))
@@ -475,6 +461,18 @@ pub(super) fn render_performance_section(
                                 .update(cx, |c, cx| c.set_restore_tabs(!restore_on, cx));
                         })),
                     theme,
+                ))
+                .child(toggle_row(
+                    "set-slim-cef-mode",
+                    "Slim Chromium engine",
+                    "Shares renderers per site, caps renderer processes & V8 heap, disables WebGPU/SwiftShader (restart to apply)",
+                    slim_cef_on,
+                    theme,
+                    |this, _, _, cx| {
+                        this.controller
+                            .update(cx, |c, cx| c.set_slim_cef_mode(!c.data.slim_cef_mode, cx));
+                    },
+                    cx,
                 )),
         )
         .child(

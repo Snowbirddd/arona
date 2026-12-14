@@ -83,3 +83,357 @@ pub struct PageArea {
 /// Where the focused browser client area and website view are on screen. Updated on layout sync
 /// and window activation; the Command Bar centres on the whole window while blurring only the page.
 pub static PAGE_AREA: parking_lot::Mutex<Option<PageArea>> = parking_lot::Mutex::new(None);
+
+/// Displays or hides a non-activating, click-through bottom-left hover link pill above the page.
+/// Uses an owned Win32 layered popup with DWM rounded corners so it renders cleanly over CEF views.
+pub fn sync_hover_link_pill(
+    window: &Window,
+    text: Option<&str>,
+    bg_rgb: u32,
+    accent_rgb: u32,
+    text_rgb: u32,
+    bottom_offset_logical: f32,
+) {
+    #[cfg(windows)]
+    win_hover_pill::sync(window, text, bg_rgb, accent_rgb, text_rgb, bottom_offset_logical);
+    #[cfg(not(windows))]
+    let _ = (window, text, bg_rgb, accent_rgb, text_rgb, bottom_offset_logical);
+}
+
+#[cfg(windows)]
+mod win_hover_pill {
+    use std::ffi::c_void;
+    use std::sync::Once;
+
+    use parking_lot::Mutex;
+    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL,
+        DwmSetWindowAttribute,
+    };
+    use windows::Win32::Graphics::Gdi::{
+        BeginPaint, CLEARTYPE_QUALITY, CreateFontW, CreateSolidBrush, DT_END_ELLIPSIS, DT_NOPREFIX,
+        DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, Ellipse, EndPaint, FONT_CHARSET,
+        FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FillRect, GetDC, GetTextExtentPoint32W,
+        HFONT, InvalidateRect, PAINTSTRUCT, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
+        TRANSPARENT,
+    };
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, HWND_TOP, LWA_ALPHA, RegisterClassW, SW_HIDE,
+        SWP_NOACTIVATE, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
+        WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    };
+    use windows::core::PCWSTR;
+
+    use super::{PAGE_AREA, ParentWindowHandle, Window, hwnd_from_window};
+
+    const CLASS_NAME: &[u16] = &[
+        b'A' as u16, b'r' as u16, b'o' as u16, b'n' as u16, b'a' as u16, b'H' as u16, b'o' as u16,
+        b'v' as u16, b'e' as u16, b'r' as u16, b'P' as u16, b'i' as u16, b'l' as u16, b'l' as u16,
+        0,
+    ];
+    const FONT_NAME: &[u16] = &[
+        b'S' as u16, b'e' as u16, b'g' as u16, b'o' as u16, b'e' as u16, b' ' as u16, b'U' as u16,
+        b'I' as u16, 0,
+    ];
+
+    struct PillState {
+        hwnd: isize,
+        owner: isize,
+        visible: bool,
+        text: String,
+        rect: [i32; 4],
+        bg_rgb: u32,
+        accent_rgb: u32,
+        text_rgb: u32,
+        scale_x100: i32,
+    }
+
+    static STATE: Mutex<Option<PillState>> = Mutex::new(None);
+    static REGISTER_ONCE: Once = Once::new();
+
+    fn rgb_to_colorref(rgb: u32) -> COLORREF {
+        COLORREF(((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 0xff))
+    }
+
+    fn blend_rgb(a: u32, b: u32, t: f32) -> u32 {
+        let mix = |ca: u32, cb: u32| -> u32 {
+            ((ca as f32) * (1.0 - t) + (cb as f32) * t).round().clamp(0.0, 255.0) as u32
+        };
+        (mix((a >> 16) & 0xff, (b >> 16) & 0xff) << 16)
+            | (mix((a >> 8) & 0xff, (b >> 8) & 0xff) << 8)
+            | mix(a & 0xff, b & 0xff)
+    }
+
+    unsafe fn create_pill_font(scale: f32) -> HFONT {
+        let font_h = -((12.0 * scale).round().max(10.0) as i32);
+        unsafe {
+            CreateFontW(
+                font_h,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                FONT_CHARSET(1),
+                FONT_OUTPUT_PRECISION(0),
+                FONT_CLIP_PRECISION(0),
+                CLEARTYPE_QUALITY,
+                0,
+                PCWSTR(FONT_NAME.as_ptr()),
+            )
+        }
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        const WM_PAINT: u32 = 0x000F;
+        const WM_ERASEBKGND: u32 = 0x0014;
+        if msg == WM_ERASEBKGND {
+            return LRESULT(1);
+        }
+        if msg == WM_PAINT {
+            let snapshot = {
+                let guard = STATE.lock();
+                guard.as_ref().map(|s| {
+                    (s.text.clone(), s.bg_rgb, s.accent_rgb, s.text_rgb, s.scale_x100)
+                })
+            };
+            unsafe {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                if let Some((text, bg_rgb, accent_rgb, text_rgb, scale_x100)) = snapshot {
+                    let scale = (scale_x100 as f32 / 100.0).max(0.75);
+                    let mut rc = RECT::default();
+                    let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rc);
+
+                    let bg_brush = CreateSolidBrush(rgb_to_colorref(bg_rgb));
+                    FillRect(hdc, &rc, bg_brush);
+                    let _ = DeleteObject(bg_brush.into());
+
+                    // Small accent dot matching the floating toast pill aesthetic.
+                    let dot_r = (2.5 * scale).round().max(2.0) as i32;
+                    let dot_cx = (12.0 * scale).round() as i32;
+                    let dot_cy = (rc.top + rc.bottom) / 2;
+                    let dot_brush = CreateSolidBrush(rgb_to_colorref(accent_rgb));
+                    let old_brush = SelectObject(hdc, dot_brush.into());
+                    let _ = Ellipse(
+                        hdc,
+                        dot_cx - dot_r,
+                        dot_cy - dot_r,
+                        dot_cx + dot_r + 1,
+                        dot_cy + dot_r + 1,
+                    );
+                    SelectObject(hdc, old_brush);
+                    let _ = DeleteObject(dot_brush.into());
+
+                    let font = create_pill_font(scale);
+                    let old_font = SelectObject(hdc, font.into());
+                    SetBkMode(hdc, TRANSPARENT);
+                    SetTextColor(hdc, rgb_to_colorref(text_rgb));
+
+                    let mut text_rc = RECT {
+                        left: (22.0 * scale).round() as i32,
+                        top: rc.top,
+                        right: (rc.right - (10.0 * scale).round() as i32).max(rc.left + 4),
+                        bottom: rc.bottom,
+                    };
+                    let mut wide: Vec<u16> = text.encode_utf16().collect();
+                    let _ = DrawTextW(
+                        hdc,
+                        &mut wide,
+                        &mut text_rc,
+                        DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+                    );
+                    SelectObject(hdc, old_font);
+                    let _ = DeleteObject(font.into());
+                }
+                let _ = EndPaint(hwnd, &ps);
+            }
+            return LRESULT(0);
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    pub fn sync(
+        window: &Window,
+        text: Option<&str>,
+        bg_rgb: u32,
+        accent_rgb: u32,
+        text_rgb: u32,
+        bottom_offset_logical: f32,
+    ) {
+        let clean = text
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|url| {
+                url.strip_prefix("https://")
+                    .or_else(|| url.strip_prefix("http://"))
+                    .unwrap_or(url)
+            });
+
+        let Some(display) = clean else {
+            let mut guard = STATE.lock();
+            if let Some(st) = guard.as_mut()
+                && st.visible
+            {
+                st.visible = false;
+                unsafe {
+                    let _ = ShowWindow(HWND(st.hwnd as *mut c_void), SW_HIDE);
+                }
+            }
+            return;
+        };
+
+        let Some(ParentWindowHandle::Win32(owner_raw)) = hwnd_from_window(window) else {
+            return;
+        };
+        let Some(page) = *PAGE_AREA.lock() else {
+            return;
+        };
+        let [px_left, px_top, px_w, px_h] = page.page_screen_px;
+        if px_w < 80 || px_h < 40 {
+            return;
+        }
+
+        let scale = window.scale_factor().max(0.75);
+        let scale_x100 = (scale * 100.0).round() as i32;
+        let pill_h = (28.0 * scale).round() as i32;
+        let max_w = ((440.0 * scale).round() as i32).min(px_w - (28.0 * scale).round() as i32).max(96);
+
+        let text_w = unsafe {
+            let hdc = GetDC(None);
+            let font = create_pill_font(scale);
+            let old = SelectObject(hdc, font.into());
+            let wide: Vec<u16> = display.encode_utf16().collect();
+            let mut sz = SIZE::default();
+            let _ = GetTextExtentPoint32W(hdc, &wide, &mut sz);
+            SelectObject(hdc, old);
+            let _ = DeleteObject(font.into());
+            ReleaseDC(None, hdc);
+            sz.cx
+        };
+
+        let pill_w = (text_w + (34.0 * scale).round() as i32).clamp((80.0 * scale).round() as i32, max_w);
+        let margin_x = (12.0 * scale).round() as i32;
+        let margin_y = ((12.0 + bottom_offset_logical) * scale).round() as i32;
+        let x = px_left + margin_x;
+        let y = (px_top + px_h - pill_h - margin_y).max(px_top + 4);
+        let rect = [x, y, pill_w, pill_h];
+
+        let mut guard = STATE.lock();
+        let need_create = guard.as_ref().is_none_or(|st| st.owner != owner_raw);
+        if need_create {
+            if let Some(old) = guard.take() {
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(HWND(
+                        old.hwnd as *mut c_void,
+                    ));
+                }
+            }
+            let hinst = unsafe { GetModuleHandleW(None).ok() };
+            REGISTER_ONCE.call_once(|| unsafe {
+                let wc = WNDCLASSW {
+                    lpfnWndProc: Some(wnd_proc),
+                    hInstance: hinst.unwrap_or_default().into(),
+                    lpszClassName: PCWSTR(CLASS_NAME.as_ptr()),
+                    ..Default::default()
+                };
+                let _ = RegisterClassW(&wc);
+            });
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+                    PCWSTR(CLASS_NAME.as_ptr()),
+                    PCWSTR::null(),
+                    WS_POPUP,
+                    x,
+                    y,
+                    pill_w,
+                    pill_h,
+                    Some(HWND(owner_raw as *mut c_void)),
+                    None,
+                    hinst.map(Into::into),
+                    None,
+                )
+            };
+            let Ok(hwnd) = hwnd else {
+                return;
+            };
+            unsafe {
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 244, LWA_ALPHA);
+                let pref = DWMWCP_ROUNDSMALL;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&pref as *const _) as *const c_void,
+                    std::mem::size_of_val(&pref) as u32,
+                );
+            }
+            *guard = Some(PillState {
+                hwnd: hwnd.0 as isize,
+                owner: owner_raw,
+                visible: false,
+                text: String::new(),
+                rect: [0; 4],
+                bg_rgb: 0,
+                accent_rgb: 0,
+                text_rgb: 0,
+                scale_x100: 0,
+            });
+        }
+
+        let Some(st) = guard.as_mut() else {
+            return;
+        };
+        let border_changed = st.bg_rgb != bg_rgb || st.accent_rgb != accent_rgb;
+        let dirty = !st.visible
+            || st.text != display
+            || st.rect != rect
+            || border_changed
+            || st.text_rgb != text_rgb
+            || st.scale_x100 != scale_x100;
+        if !dirty {
+            return;
+        }
+        st.text.clear();
+        st.text.push_str(display);
+        st.rect = rect;
+        st.bg_rgb = bg_rgb;
+        st.accent_rgb = accent_rgb;
+        st.text_rgb = text_rgb;
+        st.scale_x100 = scale_x100;
+        st.visible = true;
+        let hwnd = HWND(st.hwnd as *mut c_void);
+        drop(guard);
+
+        unsafe {
+            if border_changed {
+                let border = rgb_to_colorref(blend_rgb(bg_rgb, accent_rgb, 0.55));
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_BORDER_COLOR,
+                    (&border as *const _) as *const c_void,
+                    std::mem::size_of_val(&border) as u32,
+                );
+            }
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOP),
+                x,
+                y,
+                pill_w,
+                pill_h,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+    }
+}

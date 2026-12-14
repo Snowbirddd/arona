@@ -10,12 +10,12 @@ resolver = "3"
 members = ["crates/arona_core", "crates/arona_sync_server"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 aes-gcm = "0.10"
 aes = "0.8"
 cbc = "0.1"
@@ -24,16 +24,20 @@ pbkdf2 = "0.12"
 hmac = "0.12"
 sha1 = "0.10"
 sha2 = "0.10"
-base64 = "0.22"
+ed25519-dalek = "2"
+base64 = "0.23"
 flate2 = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+adblock = { version = "0.13.6", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 url = "2"
+psl = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
-dirs = "6"
+dirs = "7"
 parking_lot = "0.12"
-flume = "0.11"
+flume = "0.12"
+tracing = "0.1"
 windows = "0.62"
 windows-core = "0.62"
 EOF

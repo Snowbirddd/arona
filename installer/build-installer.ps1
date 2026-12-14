@@ -1,44 +1,40 @@
 param(
-    [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot)
+    [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
+    [switch]$IncludeWebGpu
 )
 
 $ErrorActionPreference = 'Stop'
 
 $ReleaseDir = Join-Path $RepoRoot 'target\release'
 $ReleaseExe = Join-Path $ReleaseDir 'arona.exe'
-$CefSdkDir = Join-Path $RepoRoot '.cef'
+$CefSdkDir = if ($env:CEF_PATH -and (Test-Path $env:CEF_PATH)) { $env:CEF_PATH } else { Join-Path $RepoRoot '.cef' }
 $IcoFile = Join-Path $RepoRoot 'crates\arona_app\assets\arona.ico'
 $RcFile = Join-Path $RepoRoot 'crates\arona_app\assets\arona.rc'
 $AssetsDir = Join-Path $RepoRoot 'crates\arona_app\assets'
 $InstallPs1 = Join-Path $RepoRoot 'installer\install.ps1'
 $UninstallPs1 = Join-Path $RepoRoot 'installer\uninstall.ps1'
 $StubRs = Join-Path $RepoRoot 'installer\setup_stub.rs'
+$RuntimeManifest = Join-Path $RepoRoot 'installer\cef-runtime-files.txt'
+$WebGpuManifest = Join-Path $RepoRoot 'installer\cef-webgpu-files.txt'
+$LocalesManifest = Join-Path $RepoRoot 'installer\cef-locales.txt'
 $DistDir = Join-Path $RepoRoot 'dist'
 $OutExe = Join-Path $DistDir 'AronaSetup.exe'
 
-$CefRuntimeFiles = @(
-    'chrome_100_percent.pak',
-    'chrome_200_percent.pak',
-    'chrome_elf.dll',
-    'd3dcompiler_47.dll',
-    'dxcompiler.dll',
-    'dxil.dll',
-    'icudtl.dat',
-    'libcef.dll',
-    'libEGL.dll',
-    'libGLESv2.dll',
-    'resources.pak',
-    'v8_context_snapshot.bin',
-    'vk_swiftshader.dll',
-    'vk_swiftshader_icd.json',
-    'vulkan-1.dll'
-)
+function Read-ManifestList([string]$Path) {
+    @(Get-Content -LiteralPath $Path | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
+}
 
-foreach ($f in @($ReleaseExe, $IcoFile, $RcFile, $InstallPs1, $UninstallPs1, $StubRs)) {
+foreach ($f in @($ReleaseExe, $IcoFile, $RcFile, $InstallPs1, $UninstallPs1, $StubRs, $RuntimeManifest, $WebGpuManifest, $LocalesManifest)) {
     if (-not (Test-Path $f)) {
         throw "Required installer input missing: $f"
     }
 }
+
+$CefRuntimeFiles = @(Read-ManifestList $RuntimeManifest)
+if ($IncludeWebGpu) {
+    $CefRuntimeFiles += @(Read-ManifestList $WebGpuManifest)
+}
+$CefLocales = @(Read-ManifestList $LocalesManifest)
 
 # Refuse to ship a binary that still names this machine's user folder (build paths in panic
 # messages and debug info). scripts\build-release.ps1 builds with those paths remapped.
@@ -63,6 +59,9 @@ try {
     Copy-Item $IcoFile (Join-Path $PayloadDir 'arona.ico') -Force
     Copy-Item $InstallPs1 (Join-Path $PayloadDir 'install.ps1') -Force
     Copy-Item $UninstallPs1 (Join-Path $PayloadDir 'uninstall.ps1') -Force
+    Copy-Item $RuntimeManifest (Join-Path $PayloadDir 'cef-runtime-files.txt') -Force
+    Copy-Item $WebGpuManifest (Join-Path $PayloadDir 'cef-webgpu-files.txt') -Force
+    Copy-Item $LocalesManifest (Join-Path $PayloadDir 'cef-locales.txt') -Force
     # First-time setup page + background video
     $SetupSrc = Join-Path $AssetsDir 'setup'
     if (-not (Test-Path (Join-Path $SetupSrc 'index.html'))) {
@@ -81,12 +80,22 @@ try {
         Copy-Item $src (Join-Path $PayloadDir $name) -Force
     }
 
-    $localesSrc = Join-Path $ReleaseDir 'locales'
-    if (-not (Test-Path $localesSrc)) {
-        $localesSrc = Join-Path $CefSdkDir 'locales'
-    }
-    if (Test-Path $localesSrc) {
-        Copy-Item $localesSrc (Join-Path $PayloadDir 'locales') -Recurse -Force
+    if ($CefLocales.Count -gt 0) {
+        $PayloadLocalesDir = Join-Path $PayloadDir 'locales'
+        New-Item -ItemType Directory -Path $PayloadLocalesDir -Force | Out-Null
+        foreach ($locale in $CefLocales) {
+            $localeSrc = Join-Path (Join-Path $ReleaseDir 'locales') $locale
+            if (-not (Test-Path -LiteralPath $localeSrc) -or ((Get-Item -LiteralPath $localeSrc).Length -le 0)) {
+                $localeSrc = Join-Path (Join-Path $CefSdkDir 'locales') $locale
+            }
+            if (-not (Test-Path -LiteralPath $localeSrc)) {
+                throw "Required CEF locale file missing: locales\$locale"
+            }
+            if ((Get-Item -LiteralPath $localeSrc).Length -le 0) {
+                throw "Required CEF locale file is empty (0 bytes): locales\$locale"
+            }
+            Copy-Item -LiteralPath $localeSrc -Destination (Join-Path $PayloadLocalesDir $locale) -Force
+        }
     }
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem

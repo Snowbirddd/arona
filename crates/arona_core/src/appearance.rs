@@ -163,7 +163,7 @@ pub const MAX_PACK_BYTES: usize = 65_536;
 pub const MIN_TEXT_CONTRAST: f32 = 4.5;
 pub const MIN_ACCENT_CONTRAST: f32 = 3.0;
 
-const TOP_BAR_H: f32 = 34.0;
+const TOP_BAR_H: f32 = 38.0;
 const FRAME_PAD: f32 = 6.0;
 const REM_PX: f32 = 16.0;
 const RGB: u32 = 0x00FF_FFFF;
@@ -710,7 +710,7 @@ mod tests {
         }
         let t = resolve(&data, data.spaces[0].id);
         assert_eq!((t.sidebar_w, t.sidebar_min, t.sidebar_max, t.row_h), (256.0, 180.0, 380.0, 32.0));
-        assert_eq!((t.top_bar_h, t.frame_pad, t.rem_px, t.duration_scale), (34.0, 6.0, 16.0, 1.0));
+        assert_eq!((t.top_bar_h, t.frame_pad, t.rem_px, t.duration_scale), (38.0, 6.0, 16.0, 1.0));
         assert_eq!((t.font_family, t.reduced_motion), (None, false));
         data.retard_mode = true;
         data.hide_frame = true;

@@ -13,12 +13,18 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use uuid::Uuid;
 
+use crate::appearance::Appearance;
 use crate::extensions::InstalledExtension;
+use crate::filter_lists::FilterSubscription;
 use crate::model::{
     AirTrafficRule, ArchivedTab, Boost, BrowserData, EaselBoard, Favorite, HistoryEntry,
-    LiveFolderFeed, Profile, SidebarNode, Space, Tab, TabId, TopBarItem, Userscript,
+    LiveFolderFeed, Profile, SidebarNode, Space, Tab, TabId, ToolbarLayout, TopBarItem, Userscript,
 };
 use crate::password_vault::{PasswordEntry, PasswordVault};
+use crate::site_controls::{
+    AdblockExtraSettings, RedditControlPanelSettings, XControlPanelSettings,
+    YouTubeControlPanelSettings,
+};
 
 const PBKDF2_ROUNDS: u32 = 100_000;
 
@@ -395,11 +401,47 @@ pub struct WorkspaceSyncPayload {
     #[serde(default)]
     pub hide_top_bar: bool,
     #[serde(default)]
+    pub toolbar_layout: Option<ToolbarLayout>,
+    #[serde(default)]
+    pub hide_frame: bool,
+    #[serde(default)]
     pub hide_folder_counts: bool,
     #[serde(default)]
     pub favorites_per_row: Option<u8>,
     #[serde(default)]
+    pub favorite_icon_size: Option<u8>,
+    #[serde(default)]
     pub hidden_top_bar_items: Vec<TopBarItem>,
+    #[serde(default)]
+    pub shortcut_overrides: HashMap<String, String>,
+    #[serde(default)]
+    pub filter_subscriptions: Vec<FilterSubscription>,
+    #[serde(default)]
+    pub hibernation_excluded_hosts: Vec<String>,
+    #[serde(default)]
+    pub media_controls_excluded_hosts: Vec<String>,
+    #[serde(default)]
+    pub site_zoom: HashMap<String, f64>,
+    #[serde(default)]
+    pub tab_sleep_timeout_mins: Option<u32>,
+    #[serde(default)]
+    pub cpu_core_limit: Option<u32>,
+    #[serde(default)]
+    pub cpu_usage_cap_pct: Option<u8>,
+    #[serde(default)]
+    pub game_mode: Option<bool>,
+    #[serde(default)]
+    pub slim_cef_mode: Option<bool>,
+    #[serde(default)]
+    pub appearance: Option<Appearance>,
+    #[serde(default)]
+    pub adblock_extra: Option<AdblockExtraSettings>,
+    #[serde(default)]
+    pub x_control_panel: Option<XControlPanelSettings>,
+    #[serde(default)]
+    pub youtube_control_panel: Option<YouTubeControlPanelSettings>,
+    #[serde(default)]
+    pub reddit_control_panel: Option<RedditControlPanelSettings>,
 }
 
 impl WorkspaceSyncPayload {
@@ -419,9 +461,27 @@ impl WorkspaceSyncPayload {
             live_folders: data.live_folders.clone(),
             extensions: data.extensions.clone(),
             hide_top_bar: data.hide_top_bar,
+            toolbar_layout: Some(data.effective_toolbar_layout()),
+            hide_frame: data.hide_frame,
             hide_folder_counts: data.hide_folder_counts,
             favorites_per_row: data.favorites_per_row,
+            favorite_icon_size: data.favorite_icon_size,
             hidden_top_bar_items: data.hidden_top_bar_items.clone(),
+            shortcut_overrides: data.shortcut_overrides.clone(),
+            filter_subscriptions: data.filter_subscriptions.clone(),
+            hibernation_excluded_hosts: data.hibernation_excluded_hosts.clone(),
+            media_controls_excluded_hosts: data.media_controls_excluded_hosts.clone(),
+            site_zoom: data.site_zoom.clone(),
+            tab_sleep_timeout_mins: Some(data.tab_sleep_timeout_mins),
+            cpu_core_limit: Some(data.cpu_core_limit),
+            cpu_usage_cap_pct: Some(data.cpu_usage_cap_pct),
+            game_mode: Some(data.game_mode),
+            slim_cef_mode: Some(data.slim_cef_mode),
+            appearance: Some(data.appearance.clone()),
+            adblock_extra: Some(data.adblock_extra.clone()),
+            x_control_panel: Some(data.x_control_panel.clone()),
+            youtube_control_panel: Some(data.youtube_control_panel.clone()),
+            reddit_control_panel: Some(data.reddit_control_panel.clone()),
         }
     }
 
@@ -446,9 +506,61 @@ impl WorkspaceSyncPayload {
         data.air_traffic_rules = self.air_traffic_rules.clone();
         data.live_folders = self.live_folders.clone();
         data.hide_top_bar = self.hide_top_bar;
+        if let Some(layout) = self.toolbar_layout {
+            data.toolbar_layout = Some(layout);
+            data.hide_top_bar = matches!(layout, ToolbarLayout::SingleToolbar);
+        }
+        data.hide_frame = self.hide_frame;
         data.hide_folder_counts = self.hide_folder_counts;
         data.favorites_per_row = self.favorites_per_row;
+        data.favorite_icon_size = self.favorite_icon_size;
         data.hidden_top_bar_items = self.hidden_top_bar_items.clone();
+        if !self.shortcut_overrides.is_empty() {
+            data.shortcut_overrides = self.shortcut_overrides.clone();
+        }
+        if !self.filter_subscriptions.is_empty() {
+            data.filter_subscriptions = self.filter_subscriptions.clone();
+        }
+        if !self.hibernation_excluded_hosts.is_empty() {
+            data.hibernation_excluded_hosts = self.hibernation_excluded_hosts.clone();
+        }
+        if !self.media_controls_excluded_hosts.is_empty() {
+            data.media_controls_excluded_hosts = self.media_controls_excluded_hosts.clone();
+        }
+        if !self.site_zoom.is_empty() {
+            data.site_zoom = self.site_zoom.clone();
+        }
+        if let Some(mins) = self.tab_sleep_timeout_mins {
+            data.tab_sleep_timeout_mins = mins;
+        }
+        if let Some(cores) = self.cpu_core_limit {
+            data.cpu_core_limit = cores;
+        }
+        if let Some(cap) = self.cpu_usage_cap_pct {
+            data.cpu_usage_cap_pct = cap;
+        }
+        if let Some(gm) = self.game_mode {
+            data.game_mode = gm;
+        }
+        if let Some(v) = self.slim_cef_mode {
+            data.slim_cef_mode = v;
+        }
+        if let Some(app) = &self.appearance {
+            data.appearance = app.clone();
+            data.appearance.sanitize();
+        }
+        if let Some(extra) = &self.adblock_extra {
+            data.adblock_extra = extra.clone();
+        }
+        if let Some(x) = &self.x_control_panel {
+            data.x_control_panel = x.clone();
+        }
+        if let Some(yt) = &self.youtube_control_panel {
+            data.youtube_control_panel = yt.clone();
+        }
+        if let Some(r) = &self.reddit_control_panel {
+            data.reddit_control_panel = r.clone();
+        }
     }
 }
 
@@ -551,6 +663,47 @@ pub fn merge_workspace_payloads(
             base.easels.push(e.clone());
         }
     }
+
+    for (k, v) in &other.shortcut_overrides {
+        base.shortcut_overrides.entry(k.clone()).or_insert_with(|| v.clone());
+    }
+    for (host, zoom) in &other.site_zoom {
+        base.site_zoom.entry(host.clone()).or_insert(*zoom);
+    }
+    let mut hib_set: HashSet<String> = base.hibernation_excluded_hosts.iter().cloned().collect();
+    for h in &other.hibernation_excluded_hosts {
+        if hib_set.insert(h.clone()) {
+            base.hibernation_excluded_hosts.push(h.clone());
+        }
+    }
+    let mut med_set: HashSet<String> = base.media_controls_excluded_hosts.iter().cloned().collect();
+    for h in &other.media_controls_excluded_hosts {
+        if med_set.insert(h.clone()) {
+            base.media_controls_excluded_hosts.push(h.clone());
+        }
+    }
+    let mut sub_urls: HashSet<String> = base.filter_subscriptions.iter().map(|s| s.url.clone()).collect();
+    for sub in &other.filter_subscriptions {
+        if sub_urls.insert(sub.url.clone()) {
+            base.filter_subscriptions.push(sub.clone());
+        }
+    }
+    base.toolbar_layout = base.toolbar_layout.or(other.toolbar_layout);
+    base.favorite_icon_size = base.favorite_icon_size.or(other.favorite_icon_size);
+    base.tab_sleep_timeout_mins = base.tab_sleep_timeout_mins.or(other.tab_sleep_timeout_mins);
+    base.cpu_core_limit = base.cpu_core_limit.or(other.cpu_core_limit);
+    base.cpu_usage_cap_pct = base.cpu_usage_cap_pct.or(other.cpu_usage_cap_pct);
+    base.game_mode = base.game_mode.or(other.game_mode);
+    base.slim_cef_mode = base.slim_cef_mode.or(other.slim_cef_mode);
+    base.appearance = base.appearance.or_else(|| other.appearance.clone());
+    base.adblock_extra = base.adblock_extra.or_else(|| other.adblock_extra.clone());
+    base.x_control_panel = base.x_control_panel.or_else(|| other.x_control_panel.clone());
+    base.youtube_control_panel = base
+        .youtube_control_panel
+        .or_else(|| other.youtube_control_panel.clone());
+    base.reddit_control_panel = base
+        .reddit_control_panel
+        .or_else(|| other.reddit_control_panel.clone());
 
     base.updated_at = Utc::now();
     base

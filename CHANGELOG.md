@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.1
+
+### Features
+- **Multiple toolbars alignment & native titlebar:** full-width `38 px` Windows-native top bar across Multiple toolbars and Collapsed sidebar modes with far-left sidebar collapse/nav controls, true-centered `620 px` address bar aligned directly with the Command Bar axis, and flush top-aligned Favorites (preserving Single toolbar layout and height).
+- **Floating hover link pill:** moved link hover previews out of the address bar into a click-through, DWM-rounded bottom-left overlay pill above the page.
+- **Tab & keyboard power-user polish:** added inline sidebar tab filter (`Ctrl+Shift+A` + `Esc` to close), `Move Active Tab Up/Down` (`Ctrl+Shift+Up/Down`), `Jump to Playing Audio Tab` (`Alt+A`), toolbar layout toggle shortcuts (`Ctrl+Shift+B` Single/Multiple, `Alt+Shift+B` Single/Collapsed, `Ctrl+Alt+Shift+B` Multiple/Collapsed, `Ctrl+Alt+B` cycle), and tracking-stripped `Copy Link Address` in the page link context menu.
+- **Collapsed sidebar folders:** pinned folders now appear directly in the `52 px` collapsed rail and can be expanded/collapsed in place.
+- **Sync server 0.3.x parity:** synced workspace payloads now cover toolbar layout, shortcuts, appearance, filter subscriptions, site zoom, performance limits, and site control panels.
+
+### Performance & CEF Slimming
+- **Slim Chromium engine mode (on by default):** added `slim_cef_mode` in Settings > Performance (`--process-per-site`, `--renderer-process-limit=6`, `--js-flags=--optimize-for-size`, `--use-angle=d3d11`, `--disable-vulkan`), disabled unused Chromium ML/telemetry/stack-profiler overhead, capped disk/media caches (`128 MB` / `64 MB`), and pruned obsolete telemetry directories.
+- **Asset & startup diet (`-79 MB` installed):** pruned default locales to `en-US.pak` (`48.52 MB -> 576 KB`), moved the `31 MB` WebGPU/SwiftShader stack to an optional manifest, stopped sequentially reading `libcef.dll` + `resources.pak` (`307 MB`) at startup, removed redundant Efficiency mode, and split monolithic CEF handlers into focused modules.
+
 ## 0.3.0
 
 ### Features

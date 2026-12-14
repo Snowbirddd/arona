@@ -742,6 +742,9 @@ fn main() {
     application().run(move |cx: &mut App| {
         cx.set_app_identity("dev.arona.browser", "Arona");
 
+        let slim_cef_mode = data.slim_cef_mode;
+        arona_engine::cef_backend::set_slim_cef_mode(slim_cef_mode);
+
         let engine: Rc<dyn WebEngine> = Rc::new(CefEngine::new_deferred(
             cef_dir.clone(),
             Arc::clone(&*adblock.read()),

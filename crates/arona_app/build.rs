@@ -5,8 +5,11 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=../../installer/cef-runtime-files.txt");
+    println!("cargo:rerun-if-changed=../../installer/cef-webgpu-files.txt");
+    println!("cargo:rerun-if-changed=../../installer/cef-locales.txt");
     println!("cargo:rerun-if-changed=assets/arona.ico");
     println!("cargo:rerun-if-env-changed=CEF_PATH");
+    println!("cargo:rerun-if-env-changed=CEF_INCLUDE_WEBGPU");
     println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
@@ -110,29 +113,27 @@ fn embed_windows_resources(manifest_dir: &Path, out_dir: &Path) {
     }
 }
 
-fn load_cef_runtime_files(manifest_dir: &Path) -> Vec<String> {
-    let list_path = manifest_dir
-        .join("..")
-        .join("..")
-        .join("installer")
-        .join("cef-runtime-files.txt");
+fn load_manifest_list(manifest_dir: &Path, filename: &str) -> Option<Vec<String>> {
+    let list_path = manifest_dir.join("..").join("..").join("installer").join(filename);
     let contents = match fs::read_to_string(&list_path) {
         Ok(c) => c,
         Err(err) => {
             println!(
-                "cargo:warning=Failed to read CEF runtime manifest at {} ({err})",
+                "cargo:warning=Failed to read CEF manifest at {} ({err})",
                 list_path.display()
             );
-            return Vec::new();
+            return None;
         }
     };
 
-    contents
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(ToOwned::to_owned)
-        .collect()
+    Some(
+        contents
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(ToOwned::to_owned)
+            .collect(),
+    )
 }
 
 fn sync_cef_runtime(manifest_dir: &Path, out_dir: &Path) {
@@ -153,23 +154,59 @@ fn sync_cef_runtime(manifest_dir: &Path, out_dir: &Path) {
         return;
     };
 
-    for name in load_cef_runtime_files(manifest_dir) {
+    for name in load_manifest_list(manifest_dir, "cef-runtime-files.txt").unwrap_or_default() {
         let src = cef_dir.join(&name);
         if src.is_file() {
             copy_if_changed(&src, &profile_dir.join(&name));
         }
     }
 
+    let include_webgpu = env::var("CEF_INCLUDE_WEBGPU").as_deref() == Ok("1");
+    if let Some(webgpu_files) = load_manifest_list(manifest_dir, "cef-webgpu-files.txt") {
+        for name in webgpu_files {
+            let dst = profile_dir.join(&name);
+            if include_webgpu {
+                let src = cef_dir.join(&name);
+                if src.is_file() {
+                    copy_if_changed(&src, &dst);
+                }
+            } else if dst.is_file() {
+                let _ = fs::remove_file(&dst);
+            }
+        }
+    }
+
     let locales_src = cef_dir.join("locales");
     let locales_dst = profile_dir.join("locales");
-    if locales_src.is_dir() {
-        let _ = fs::create_dir_all(&locales_dst);
-        if let Ok(entries) = fs::read_dir(&locales_src) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_file() {
-                    if let Some(fname) = p.file_name() {
-                        copy_if_changed(&p, &locales_dst.join(fname));
+    if let Some(allowed_locales) = load_manifest_list(manifest_dir, "cef-locales.txt") {
+        if locales_src.is_dir() {
+            let _ = fs::create_dir_all(&locales_dst);
+            for name in &allowed_locales {
+                let src = locales_src.join(name);
+                if src.is_file() && fs::metadata(&src).map(|m| m.len() > 0).unwrap_or(false) {
+                    copy_if_changed(&src, &locales_dst.join(name));
+                }
+            }
+        }
+
+        if locales_dst.is_dir() {
+            if let Ok(entries) = fs::read_dir(&locales_dst) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if !p.is_file() {
+                        continue;
+                    }
+                    let is_allowed = p
+                        .file_name()
+                        .and_then(|f| f.to_str())
+                        .is_some_and(|fname| {
+                            allowed_locales
+                                .iter()
+                                .any(|allowed| allowed.eq_ignore_ascii_case(fname))
+                        });
+                    let is_empty = fs::metadata(&p).map(|m| m.len() == 0).unwrap_or(true);
+                    if !is_allowed || is_empty {
+                        let _ = fs::remove_file(&p);
                     }
                 }
             }

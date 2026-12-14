@@ -1,0 +1,1024 @@
+//! CEF UI, display, load, permission, keyboard, focus, context menu, dialog, and client handlers.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use arona_core::url_util::extract_host;
+use arona_core::{PermissionDecision, SitePermissionKind, TabId};
+use cef::sys::MSG;
+use cef::*;
+use parking_lot::{Mutex, RwLock};
+use serde::Deserialize;
+use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE};
+use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+use super::super::downloads::AronaDownloadHandler;
+use super::super::extensions::inject_matching_extension_scripts;
+use super::super::{
+    CefSharedState, PendingPageContextMenu, SendSync, SitePermissionRules, cef_str_to_string,
+    cef_userfree_to_string,
+};
+use super::app::{BRIDGE_MSG_NAME, build_document_start_bundle, strip_url_fragment};
+use super::lifecycle::{AronaLifeSpanHandler, send_navigation_entries_snapshot};
+use super::network::AronaRequestHandler;
+use crate::{PageContextMenuInfo, ShortcutKey, WebEvent};
+
+// CEF event flags (from cef_event_flags_t).
+const EVENTFLAG_SHIFT_DOWN: u32 = 1 << 1;
+const EVENTFLAG_CONTROL_DOWN: u32 = 1 << 2;
+const EVENTFLAG_ALT_DOWN: u32 = 1 << 3;
+
+static PENDING_COLLAPSE_URLS: OnceLock<Mutex<HashMap<i32, Vec<String>>>> = OnceLock::new();
+
+pub(super) fn pending_collapse_urls() -> &'static Mutex<HashMap<i32, Vec<String>>> {
+    PENDING_COLLAPSE_URLS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type")]
+pub(super) enum BridgeMessage {
+    #[serde(rename = "peek")]
+    Peek { url: String },
+    #[serde(rename = "zapped")]
+    Zapped {
+        selector: String,
+        #[serde(default)]
+        nonce: String,
+    },
+    #[serde(rename = "zap_exit")]
+    ZapExit,
+    #[serde(rename = "adblock_filter_picked")]
+    AdblockFilterPicked {
+        rule: String,
+        #[serde(default)]
+        nonce: String,
+    },
+    #[serde(rename = "media")]
+    Media { playing: bool, title: String },
+    #[serde(rename = "autofill_probe")]
+    AutofillProbe,
+    #[serde(rename = "autofill_request")]
+    AutofillRequest { entry_id: String },
+    #[serde(rename = "autofill_result")]
+    AutofillResult {
+        filled_username: bool,
+        filled_password: bool,
+    },
+    #[serde(rename = "login_submitted")]
+    LoginSubmitted { username: String, password: String },
+    #[serde(rename = "install_store_extension")]
+    InstallStoreExtension { url: String },
+    #[serde(rename = "pip_no_video")]
+    PipNoVideo,
+    #[serde(rename = "pip_video_size")]
+    PipVideoSize { width: u32, height: u32 },
+    #[serde(rename = "setup_done")]
+    SetupDone(crate::SetupChoices),
+    #[serde(rename = "cosmetic_query")]
+    CosmeticQuery {
+        #[serde(default)]
+        classes: Vec<String>,
+        #[serde(default)]
+        ids: Vec<String>,
+    },
+}
+
+wrap_download_image_callback! {
+    struct AronaFaviconCallback {
+        tab_id: TabId,
+        tx: flume::Sender<WebEvent>,
+    }
+
+    impl DownloadImageCallback {
+        fn on_download_image_finished(
+            &self,
+            image_url: Option<&CefString>,
+            _http_status_code: i32,
+            image: Option<&mut Image>,
+        ) {
+            let favicon_url = image_url.map(cef_str_to_string).unwrap_or_default();
+            let png_bytes = image.and_then(|img| {
+                let mut pw = 0_i32;
+                let mut ph = 0_i32;
+                let bin = img.as_png(1.0, 1, Some(&mut pw), Some(&mut ph))?;
+                let sz = bin.size();
+                if sz == 0 || sz > 512 * 1024 {
+                    return None;
+                }
+                let mut buf = vec![0_u8; sz];
+                let copied = bin.data(Some(&mut buf), 0);
+                buf.truncate(copied);
+                if buf.len() >= 8 && &buf[..8] == b"\x89PNG\r\n\x1a\n" {
+                    Some(buf)
+                } else {
+                    None
+                }
+            });
+
+            if png_bytes.is_some() || !favicon_url.is_empty() {
+                let _ = self.tx.send(WebEvent::FaviconChanged {
+                    tab_id: self.tab_id,
+                    favicon_url,
+                    png_bytes,
+                });
+            }
+        }
+    }
+}
+
+wrap_task! {
+    pub(super) struct FlushCollapseUrlsTask {
+        browser: Browser,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let bid = self.browser.identifier();
+            let Some(urls) = pending_collapse_urls().lock().remove(&bid) else {
+                return;
+            };
+            if urls.is_empty() {
+                return;
+            }
+            if let Some(frame) = self.browser.main_frame()
+                && let Ok(urls_json) = serde_json::to_string(&urls)
+            {
+                let frame_url = cef_userfree_to_string(&frame.url());
+                let js = format!(
+                    "if (window.__aronaCollapseUrls) {{ window.__aronaCollapseUrls({urls_json}); }} \
+                     else {{ (window.__aronaPendingCollapse = window.__aronaPendingCollapse || []).push(...{urls_json}); }}"
+                );
+                frame.execute_java_script(
+                    Some(&CefString::from(js.as_str())),
+                    Some(&CefString::from(frame_url.as_str())),
+                    0,
+                );
+            }
+        }
+    }
+}
+
+wrap_display_handler! {
+    struct AronaDisplayHandler {
+        tab_id: TabId,
+        current_host: Arc<RwLock<String>>,
+        tx: flume::Sender<WebEvent>,
+    }
+
+    impl DisplayHandler {
+        fn on_address_change(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            url: Option<&CefString>,
+        ) {
+            if frame.as_ref().is_some_and(|f| f.is_main() == 0) {
+                return;
+            }
+            let url_str = url.map(cef_str_to_string).unwrap_or_default();
+            if let Some(host) = extract_host(&url_str) {
+                *self.current_host.write() = host;
+            }
+            let _ = self.tx.send(WebEvent::UrlChanged {
+                tab_id: self.tab_id,
+                url: url_str,
+            });
+        }
+
+        fn on_fullscreen_mode_change(&self, _browser: Option<&mut Browser>, fullscreen: i32) {
+            let _ = self.tx.send(WebEvent::FullscreenModeChanged {
+                tab_id: self.tab_id,
+                fullscreen: fullscreen != 0,
+            });
+        }
+
+        fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
+            let title_str = title.map(cef_str_to_string).unwrap_or_default();
+            let _ = self.tx.send(WebEvent::TitleChanged {
+                tab_id: self.tab_id,
+                title: title_str,
+            });
+        }
+
+        fn on_status_message(&self, _browser: Option<&mut Browser>, value: Option<&CefString>) {
+            let text = value.map(cef_str_to_string).unwrap_or_default();
+            let _ = self.tx.send(WebEvent::StatusMessage {
+                tab_id: self.tab_id,
+                text,
+            });
+        }
+
+        fn on_favicon_urlchange(
+            &self,
+            browser: Option<&mut Browser>,
+            icon_urls: Option<&mut CefStringList>,
+        ) {
+            let Some(list) = icon_urls else {
+                return;
+            };
+            let urls: Vec<String> = list.clone().into_iter().collect();
+            let Some(first_url) = urls.into_iter().find(|u| !u.is_empty()) else {
+                return;
+            };
+
+            if let Some(host) = browser.and_then(|b| b.host()) {
+                let mut cb = AronaFaviconCallback::new(self.tab_id, self.tx.clone());
+                host.download_image(
+                    Some(&CefString::from(first_url.as_str())),
+                    1,
+                    64,
+                    0,
+                    Some(&mut cb),
+                );
+            } else {
+                let _ = self.tx.send(WebEvent::FaviconChanged {
+                    tab_id: self.tab_id,
+                    favicon_url: first_url,
+                    png_bytes: None,
+                });
+            }
+        }
+    }
+}
+
+wrap_load_handler! {
+    struct AronaLoadHandler {
+        tab_id: TabId,
+        profile_name: String,
+        init_script: Arc<RwLock<String>>,
+        current_host: Arc<RwLock<String>>,
+        doc_start_bundle_cache: Arc<Mutex<Option<(String, u64, String)>>>,
+        shared: Arc<CefSharedState>,
+    }
+
+    impl LoadHandler {
+        fn on_loading_state_change(
+            &self,
+            browser: Option<&mut Browser>,
+            is_loading: i32,
+            can_go_back: i32,
+            can_go_forward: i32,
+        ) {
+            let _ = self.shared.tx.send(WebEvent::HistoryChanged {
+                tab_id: self.tab_id,
+                can_go_back: can_go_back != 0,
+                can_go_forward: can_go_forward != 0,
+            });
+            if is_loading == 0 {
+                send_navigation_entries_snapshot(self.tab_id, browser, &self.shared.tx);
+                let _ = self.shared.tx.send(WebEvent::NavigationCompleted {
+                    tab_id: self.tab_id,
+                    success: true,
+                });
+            }
+        }
+
+        fn on_load_start(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _transition_type: TransitionType,
+        ) {
+            let Some(frame) = frame else {
+                return;
+            };
+            if frame.is_main() == 0 {
+                return;
+            }
+            let url = cef_userfree_to_string(&frame.url());
+            if let Some(host) = extract_host(&url) {
+                *self.current_host.write() = host;
+            }
+            let _ = self.shared.tx.send(WebEvent::NavigationStarting {
+                tab_id: self.tab_id,
+                url: url.clone(),
+            });
+
+            // Fallback document_start injection (guarded by `window.__aronaScriptletsRan` and
+            // per-module guards so it is a no-op when `on_context_created` already ran in
+            // same-process navigations, while guaranteeing injection on cross-origin first loads
+            // where `on_before_browse`'s renderer IPC predates the new renderer process).
+            let adblock = Arc::clone(&*self.shared.adblock.read());
+            let target_url = strip_url_fragment(&url);
+            let source_key = adblock.source_key();
+            let cached = {
+                let mut guard = self.doc_start_bundle_cache.lock();
+                if guard
+                    .as_ref()
+                    .is_some_and(|(u, key, _)| u == target_url && *key == source_key)
+                {
+                    guard.take().map(|(_, _, b)| b)
+                } else {
+                    *guard = None;
+                    None
+                }
+            };
+            let bundle = cached.unwrap_or_else(|| build_document_start_bundle(&adblock, &url));
+            if !bundle.is_empty() {
+                frame.execute_java_script(
+                    Some(&CefString::from(bundle.as_str())),
+                    Some(&CefString::from(url.as_str())),
+                    0,
+                );
+            }
+
+            // Inject Arona's page bridge / Boosts / Autofill init script.
+            let script = self.init_script.read().clone();
+            if !script.is_empty() {
+                frame.execute_java_script(
+                    Some(&CefString::from(script.as_str())),
+                    Some(&CefString::from(url.as_str())),
+                    0,
+                );
+            }
+        }
+
+        fn on_load_end(
+            &self,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _http_status_code: i32,
+        ) {
+            let Some(frame) = frame else {
+                return;
+            };
+            if frame.is_main() == 0 {
+                return;
+            }
+            let url = cef_userfree_to_string(&frame.url());
+
+            if let Some(b) = browser.as_ref()
+                && let Some(urls) = pending_collapse_urls().lock().remove(&b.identifier())
+                && !urls.is_empty()
+                && let Ok(urls_json) = serde_json::to_string(&urls)
+            {
+                let js = format!(
+                    "if (window.__aronaCollapseUrls) {{ window.__aronaCollapseUrls({urls_json}); }} \
+                     else {{ (window.__aronaPendingCollapse = window.__aronaPendingCollapse || []).push(...{urls_json}); }}"
+                );
+                frame.execute_java_script(
+                    Some(&CefString::from(js.as_str())),
+                    Some(&CefString::from(url.as_str())),
+                    0,
+                );
+            }
+
+            // Re-run init script after DOM ready so fast local pages & forms always receive listeners.
+            let script = self.init_script.read().clone();
+            if !script.is_empty() {
+                frame.execute_java_script(
+                    Some(&CefString::from(script.as_str())),
+                    Some(&CefString::from(url.as_str())),
+                    0,
+                );
+            }
+
+            // Inject matching unpacked extension content scripts.
+            if url.starts_with("http://") || url.starts_with("https://") {
+                let exts = self.shared.extensions_for_profile(&self.profile_name);
+                if !exts.is_empty() {
+                    inject_matching_extension_scripts(frame, &url, &exts);
+                }
+            }
+        }
+    }
+}
+
+fn lookup_site_permission(
+    perms: &SitePermissionRules,
+    host: &str,
+    kind: SitePermissionKind,
+) -> PermissionDecision {
+    let norm = host.trim().to_ascii_lowercase();
+    if norm.is_empty() {
+        return PermissionDecision::Ask;
+    }
+    if let Some(d) = perms.get(&norm).and_then(|m| m.get(&kind).copied()) {
+        return d;
+    }
+    let stripped = norm.strip_prefix("www.").unwrap_or(&norm);
+    if stripped != norm
+        && let Some(d) = perms.get(stripped).and_then(|m| m.get(&kind).copied())
+    {
+        return d;
+    }
+    if stripped == norm {
+        let with_www = format!("www.{norm}");
+        if let Some(d) = perms.get(&with_www).and_then(|m| m.get(&kind).copied()) {
+            return d;
+        }
+    }
+    PermissionDecision::Ask
+}
+
+wrap_permission_handler! {
+    struct AronaPermissionHandler {
+        site_permissions: Arc<RwLock<SitePermissionRules>>,
+    }
+
+    impl PermissionHandler {
+        fn on_request_media_access_permission(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            requesting_origin: Option<&CefString>,
+            requested_permissions: u32,
+            callback: Option<&mut MediaAccessCallback>,
+        ) -> i32 {
+            let desktop_mask = (MediaAccessPermissionTypes::DESKTOP_AUDIO_CAPTURE.get_raw() as u32)
+                | (MediaAccessPermissionTypes::DESKTOP_VIDEO_CAPTURE.get_raw() as u32);
+            if (requested_permissions & desktop_mask) != 0 {
+                return 0;
+            }
+            let audio_bit = MediaAccessPermissionTypes::DEVICE_AUDIO_CAPTURE.get_raw() as u32;
+            let video_bit = MediaAccessPermissionTypes::DEVICE_VIDEO_CAPTURE.get_raw() as u32;
+            let wants_mic = (requested_permissions & audio_bit) != 0;
+            let wants_cam = (requested_permissions & video_bit) != 0;
+            if !wants_mic && !wants_cam {
+                return 0;
+            }
+            let origin = requesting_origin.map(cef_str_to_string).unwrap_or_default();
+            let Some(host) = extract_host(&origin) else {
+                return 0;
+            };
+
+            let perms = self.site_permissions.read();
+            let mut has_block = false;
+            let mut all_allow = true;
+            if wants_mic {
+                match lookup_site_permission(&perms, &host, SitePermissionKind::Microphone) {
+                    PermissionDecision::Block => {
+                        has_block = true;
+                        all_allow = false;
+                    }
+                    PermissionDecision::Allow => {}
+                    PermissionDecision::Ask => {
+                        all_allow = false;
+                    }
+                }
+            }
+            if wants_cam {
+                match lookup_site_permission(&perms, &host, SitePermissionKind::Camera) {
+                    PermissionDecision::Block => {
+                        has_block = true;
+                        all_allow = false;
+                    }
+                    PermissionDecision::Allow => {}
+                    PermissionDecision::Ask => {
+                        all_allow = false;
+                    }
+                }
+            }
+            drop(perms);
+
+            if has_block {
+                if let Some(cb) = callback {
+                    cb.cancel();
+                }
+                return 1;
+            }
+            if all_allow {
+                if let Some(cb) = callback {
+                    // Grant only what was checked (never pass through other requested bits).
+                    cb.cont(requested_permissions & (audio_bit | video_bit));
+                }
+                return 1;
+            }
+            0
+        }
+
+        fn on_show_permission_prompt(
+            &self,
+            _browser: Option<&mut Browser>,
+            _prompt_id: u64,
+            requesting_origin: Option<&CefString>,
+            requested_permissions: u32,
+            callback: Option<&mut PermissionPromptCallback>,
+        ) -> i32 {
+            let origin = requesting_origin.map(cef_str_to_string).unwrap_or_default();
+            let Some(host) = extract_host(&origin) else {
+                return 0;
+            };
+
+            let notif_bit = PermissionRequestTypes::NOTIFICATIONS.get_raw() as u32;
+            let geo_bit = PermissionRequestTypes::GEOLOCATION.get_raw() as u32;
+            let clip_bit = PermissionRequestTypes::CLIPBOARD.get_raw() as u32;
+            let cam_mask = (PermissionRequestTypes::CAMERA_STREAM.get_raw() as u32)
+                | (PermissionRequestTypes::CAMERA_PAN_TILT_ZOOM.get_raw() as u32);
+            let mic_bit = PermissionRequestTypes::MIC_STREAM.get_raw() as u32;
+
+            let mut mapped_mask = 0_u32;
+            let mut kinds = Vec::with_capacity(4);
+            if (requested_permissions & notif_bit) != 0 {
+                mapped_mask |= notif_bit;
+                kinds.push(SitePermissionKind::Notifications);
+            }
+            if (requested_permissions & geo_bit) != 0 {
+                mapped_mask |= geo_bit;
+                kinds.push(SitePermissionKind::Geolocation);
+            }
+            if (requested_permissions & clip_bit) != 0 {
+                mapped_mask |= clip_bit;
+                kinds.push(SitePermissionKind::Clipboard);
+            }
+            if (requested_permissions & cam_mask) != 0 {
+                mapped_mask |= cam_mask;
+                kinds.push(SitePermissionKind::Camera);
+            }
+            if (requested_permissions & mic_bit) != 0 {
+                mapped_mask |= mic_bit;
+                kinds.push(SitePermissionKind::Microphone);
+            }
+            if kinds.is_empty() {
+                return 0;
+            }
+
+            let perms = self.site_permissions.read();
+            let mut has_block = false;
+            let mut all_allow = (requested_permissions & !mapped_mask) == 0;
+            for kind in kinds {
+                match lookup_site_permission(&perms, &host, kind) {
+                    PermissionDecision::Block => {
+                        has_block = true;
+                        all_allow = false;
+                    }
+                    PermissionDecision::Allow => {}
+                    PermissionDecision::Ask => {
+                        all_allow = false;
+                    }
+                }
+            }
+            drop(perms);
+
+            if has_block {
+                if let Some(cb) = callback {
+                    cb.cont(PermissionRequestResult::DENY);
+                }
+                return 1;
+            }
+            if all_allow {
+                if let Some(cb) = callback {
+                    cb.cont(PermissionRequestResult::ACCEPT);
+                }
+                return 1;
+            }
+            0
+        }
+    }
+}
+
+wrap_keyboard_handler! {
+    struct AronaKeyboardHandler {
+        tab_id: TabId,
+        parent_hwnd: Arc<AtomicIsize>,
+        tx: flume::Sender<WebEvent>,
+    }
+
+    impl KeyboardHandler {
+        fn on_pre_key_event(
+            &self,
+            _browser: Option<&mut Browser>,
+            event: Option<&KeyEvent>,
+            _os_event: Option<&mut MSG>,
+            is_keyboard_shortcut: Option<&mut i32>,
+        ) -> i32 {
+            let Some(ev) = event else {
+                return 0;
+            };
+            if ev.type_ != KeyEventType::RAWKEYDOWN && ev.type_ != KeyEventType::KEYDOWN {
+                return 0;
+            }
+
+            let ctrl = (ev.modifiers & EVENTFLAG_CONTROL_DOWN) != 0;
+            let shift = (ev.modifiers & EVENTFLAG_SHIFT_DOWN) != 0;
+            let alt = (ev.modifiers & EVENTFLAG_ALT_DOWN) != 0;
+            let vk = ev.windows_key_code as u16;
+
+            if let Some((shortcut, needs_parent_focus)) = map_shortcut(vk, ctrl, shift, alt) {
+                if let Some(flag) = is_keyboard_shortcut {
+                    *flag = 1;
+                }
+                let parent_raw = self.parent_hwnd.load(Ordering::Acquire);
+                if needs_parent_focus && parent_raw != 0 {
+                    unsafe {
+                        let _ = SetFocus(Some(HWND(parent_raw as *mut core::ffi::c_void)));
+                    }
+                }
+                let _ = self.tx.send(WebEvent::AcceleratorKey {
+                    tab_id: self.tab_id,
+                    key: shortcut,
+                });
+                return 1;
+            }
+            0
+        }
+    }
+}
+
+wrap_focus_handler! {
+    struct AronaFocusHandler {
+        tab_id: TabId,
+        tx: flume::Sender<WebEvent>,
+    }
+
+    impl FocusHandler {
+        fn on_got_focus(&self, _browser: Option<&mut Browser>) {
+            let _ = self.tx.send(WebEvent::ViewFocused {
+                tab_id: self.tab_id,
+            });
+        }
+    }
+}
+
+wrap_context_menu_handler! {
+    struct AronaContextMenuHandler {
+        tab_id: TabId,
+        parent_hwnd: Arc<AtomicIsize>,
+        shared: Arc<CefSharedState>,
+    }
+
+    impl ContextMenuHandler {
+        fn run_context_menu(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            params: Option<&mut ContextMenuParams>,
+            model: Option<&mut MenuModel>,
+            callback: Option<&mut RunContextMenuCallback>,
+        ) -> i32 {
+            let (Some(params), Some(cb)) = (params, callback) else {
+                return 0;
+            };
+
+            let link_url = cef_userfree_to_string(&params.link_url());
+            let image_url = if params.has_image_contents() != 0 {
+                cef_userfree_to_string(&params.source_url())
+            } else {
+                String::new()
+            };
+            let page_url = cef_userfree_to_string(&params.page_url());
+            let selection_text = cef_userfree_to_string(&params.selection_text());
+            let is_editable = params.is_editable() != 0;
+            let misspelled_word = cef_userfree_to_string(&params.misspelled_word());
+            let spelling_suggestions: Vec<String> = if misspelled_word.is_empty() {
+                Vec::new()
+            } else {
+                let mut list = CefStringList::new();
+                params.dictionary_suggestions(Some(&mut list));
+                list.into_iter().take(5).collect()
+            };
+            let browser_x = params.xcoord();
+            let browser_y = params.ycoord();
+
+            let (can_go_back, can_go_forward) = match browser.as_ref() {
+                Some(b) => (b.can_go_back() != 0, b.can_go_forward() != 0),
+                None => (false, false),
+            };
+            let browser_handle = browser.map(|b| SendSync(b.clone()));
+
+            let is_cmd_enabled = |id: MenuId| -> bool {
+                model.as_ref().is_some_and(|m| {
+                    let idx = m.index_of(id.get_raw());
+                    idx >= 0 && m.is_enabled_at(idx as usize) != 0
+                })
+            };
+
+            let can_undo = is_cmd_enabled(MenuId::UNDO);
+            let can_redo = is_cmd_enabled(MenuId::REDO);
+            let can_cut = is_cmd_enabled(MenuId::CUT);
+            let can_copy = is_cmd_enabled(MenuId::COPY);
+            let can_paste = is_cmd_enabled(MenuId::PASTE);
+            let can_delete = is_cmd_enabled(MenuId::DELETE);
+            let can_select_all = is_cmd_enabled(MenuId::SELECT_ALL);
+
+            let mut pt = POINT::default();
+            let parent_raw = self.parent_hwnd.load(Ordering::Acquire);
+            let (client_x_px, client_y_px) = if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                if parent_raw != 0
+                    && unsafe { ScreenToClient(HWND(parent_raw as _), &mut pt) }.as_bool()
+                {
+                    (pt.x, pt.y)
+                } else {
+                    (browser_x, browser_y)
+                }
+            } else {
+                (browser_x, browser_y)
+            };
+
+            // Cancel any leftover menu entry for this tab outside the mutex before registering the new one.
+            let stale: Vec<PendingPageContextMenu> = {
+                let mut guard = self.shared.pending_context_menus.lock();
+                let stale_ids: Vec<u64> = guard
+                    .iter()
+                    .filter(|(_, entry)| entry.tab_id == self.tab_id)
+                    .map(|(&id, _)| id)
+                    .collect();
+                stale_ids
+                    .into_iter()
+                    .filter_map(|id| guard.remove(&id))
+                    .collect()
+            };
+            for entry in stale {
+                entry.callback.0.cancel();
+            }
+
+            let request_id = self.shared.next_ctx_menu_id.fetch_add(1, Ordering::Relaxed);
+            self.shared.pending_context_menus.lock().insert(
+                request_id,
+                PendingPageContextMenu {
+                    tab_id: self.tab_id,
+                    callback: SendSync(cb.clone()),
+                    browser: browser_handle,
+                    misspelled_word: misspelled_word.clone(),
+                    spelling_suggestions: spelling_suggestions.clone(),
+                },
+            );
+
+            let _ = self
+                .shared
+                .tx
+                .send(WebEvent::PageContextMenuRequested(PageContextMenuInfo {
+                    request_id,
+                    tab_id: self.tab_id,
+                    client_x_px,
+                    client_y_px,
+                    browser_x,
+                    browser_y,
+                    can_go_back,
+                    can_go_forward,
+                    link_url,
+                    image_url,
+                    page_url,
+                    selection_text,
+                    is_editable,
+                    can_undo,
+                    can_redo,
+                    can_cut,
+                    can_copy,
+                    can_paste,
+                    can_delete,
+                    can_select_all,
+                    misspelled_word,
+                    spelling_suggestions,
+                }));
+            1
+        }
+
+        fn on_context_menu_dismissed(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>) {
+            self.shared
+                .pending_context_menus
+                .lock()
+                .retain(|_, entry| entry.tab_id != self.tab_id);
+        }
+    }
+}
+
+wrap_jsdialog_handler! {
+    struct AronaJsDialogHandler {
+        tab_id: TabId,
+        shared: Arc<CefSharedState>,
+    }
+
+    impl JsdialogHandler {
+        fn on_jsdialog(
+            &self,
+            _browser: Option<&mut Browser>,
+            _origin_url: Option<&CefString>,
+            _dialog_type: JsdialogType,
+            _message_text: Option<&CefString>,
+            _default_prompt_text: Option<&CefString>,
+            _callback: Option<&mut JsdialogCallback>,
+            suppress_message: Option<&mut ::std::os::raw::c_int>,
+        ) -> ::std::os::raw::c_int {
+            // A hidden tab must not pop a modal alert/confirm/prompt over the tab in front.
+            if !self.shared.is_tab_visible(self.tab_id)
+                && let Some(s) = suppress_message
+            {
+                *s = 1;
+            }
+            0
+        }
+    }
+}
+
+wrap_client! {
+    pub(in super::super) struct AronaCefClient {
+        tab_id: TabId,
+        initial_parent_hwnd: isize,
+        parent_hwnd: Arc<AtomicIsize>,
+        profile_name: String,
+        init_script: Arc<RwLock<String>>,
+        current_host: Arc<RwLock<String>>,
+        doc_start_bundle_cache: Arc<Mutex<Option<(String, u64, String)>>>,
+        shared: Arc<CefSharedState>,
+    }
+
+    impl Client {
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
+            Some(AronaContextMenuHandler::new(
+                self.tab_id,
+                Arc::clone(&self.parent_hwnd),
+                Arc::clone(&self.shared),
+            ))
+        }
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+            Some(AronaLifeSpanHandler::new(
+                self.tab_id,
+                self.initial_parent_hwnd,
+                Arc::clone(&self.parent_hwnd),
+                self.profile_name.clone(),
+                Arc::clone(&self.init_script),
+                Arc::clone(&self.current_host),
+                Arc::clone(&self.shared),
+            ))
+        }
+
+        fn display_handler(&self) -> Option<DisplayHandler> {
+            Some(AronaDisplayHandler::new(
+                self.tab_id,
+                Arc::clone(&self.current_host),
+                self.shared.tx.clone(),
+            ))
+        }
+
+        fn load_handler(&self) -> Option<LoadHandler> {
+            Some(AronaLoadHandler::new(
+                self.tab_id,
+                self.profile_name.clone(),
+                Arc::clone(&self.init_script),
+                Arc::clone(&self.current_host),
+                Arc::clone(&self.doc_start_bundle_cache),
+                Arc::clone(&self.shared),
+            ))
+        }
+
+        fn request_handler(&self) -> Option<RequestHandler> {
+            Some(AronaRequestHandler::new(
+                self.tab_id,
+                Arc::clone(&self.current_host),
+                Arc::clone(&self.shared.adblock),
+                Arc::clone(&self.doc_start_bundle_cache),
+                self.shared.tx.clone(),
+            ))
+        }
+
+        fn permission_handler(&self) -> Option<PermissionHandler> {
+            Some(AronaPermissionHandler::new(Arc::clone(
+                &self.shared.site_permissions,
+            )))
+        }
+
+        fn keyboard_handler(&self) -> Option<KeyboardHandler> {
+            Some(AronaKeyboardHandler::new(
+                self.tab_id,
+                Arc::clone(&self.parent_hwnd),
+                self.shared.tx.clone(),
+            ))
+        }
+
+        fn focus_handler(&self) -> Option<FocusHandler> {
+            Some(AronaFocusHandler::new(
+                self.tab_id,
+                self.shared.tx.clone(),
+            ))
+        }
+
+        fn download_handler(&self) -> Option<DownloadHandler> {
+            Some(AronaDownloadHandler::new(
+                self.tab_id,
+                Arc::clone(&self.shared),
+            ))
+        }
+
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
+            Some(AronaJsDialogHandler::new(
+                self.tab_id,
+                Arc::clone(&self.shared),
+            ))
+        }
+
+        fn on_process_message_received(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _source_process: ProcessId,
+            message: Option<&mut ProcessMessage>,
+        ) -> i32 {
+            let Some(frame) = frame else {
+                return 0;
+            };
+            if frame.is_main() == 0 {
+                return 0;
+            }
+            let Some(msg) = message else {
+                return 0;
+            };
+            let name = cef_userfree_to_string(&msg.name());
+            if name != BRIDGE_MSG_NAME {
+                return 0;
+            }
+            let Some(list) = msg.argument_list() else {
+                return 1;
+            };
+            let raw_json = cef_userfree_to_string(&list.string(0));
+            if let Ok(parsed) = serde_json::from_str::<BridgeMessage>(&raw_json) {
+                match parsed {
+                    BridgeMessage::CosmeticQuery {
+                        mut classes,
+                        mut ids,
+                    } => {
+                        classes.truncate(2048);
+                        ids.truncate(2048);
+                        if !classes.is_empty() || !ids.is_empty() {
+                            let frame_url = cef_userfree_to_string(&frame.url());
+                            let css = self
+                                .shared
+                                .adblock
+                                .read()
+                                .generic_cosmetic_css_for_classes_ids(&frame_url, &classes, &ids);
+                            if !css.is_empty()
+                                && let Ok(css_json) = serde_json::to_string(&css)
+                            {
+                                let js = format!(
+                                    "window.__aronaAppendCosmeticCss && window.__aronaAppendCosmeticCss({css_json});"
+                                );
+                                frame.execute_java_script(
+                                    Some(&CefString::from(js.as_str())),
+                                    Some(&CefString::from(frame_url.as_str())),
+                                    0,
+                                );
+                            }
+                        }
+                    }
+                    other => dispatch_bridge_message(self.tab_id, other, &self.shared.tx),
+                }
+            }
+            1
+        }
+    }
+}
+
+fn dispatch_bridge_message(tab_id: TabId, msg: BridgeMessage, tx: &flume::Sender<WebEvent>) {
+    let ev = match msg {
+        BridgeMessage::CosmeticQuery { .. } => return,
+        BridgeMessage::Peek { url } => WebEvent::PeekRequested { tab_id, url },
+        BridgeMessage::SetupDone(choices) => WebEvent::SetupFinished { tab_id, choices },
+        BridgeMessage::Zapped { selector, nonce } => WebEvent::ElementZapped {
+            tab_id,
+            selector,
+            nonce,
+        },
+        BridgeMessage::ZapExit => WebEvent::ZapModeExited { tab_id },
+        BridgeMessage::AdblockFilterPicked { rule, nonce } => {
+            WebEvent::AdblockFilterPicked {
+                tab_id,
+                rule,
+                nonce,
+            }
+        }
+        BridgeMessage::Media { playing, title } => WebEvent::MediaState {
+            tab_id,
+            title,
+            playing,
+        },
+        BridgeMessage::AutofillProbe => WebEvent::AutofillProbe { tab_id },
+        BridgeMessage::AutofillRequest { entry_id } => {
+            WebEvent::AutofillRequested { tab_id, entry_id }
+        }
+        BridgeMessage::AutofillResult {
+            filled_username,
+            filled_password,
+        } => WebEvent::AutofillResult {
+            tab_id,
+            filled_username,
+            filled_password,
+        },
+        BridgeMessage::LoginSubmitted { username, password } => WebEvent::LoginSubmitted {
+            tab_id,
+            username,
+            password,
+        },
+        BridgeMessage::InstallStoreExtension { url } => {
+            WebEvent::InstallStoreExtensionRequested { tab_id, url }
+        }
+        BridgeMessage::PipNoVideo => WebEvent::PipNoVideo { tab_id },
+        BridgeMessage::PipVideoSize { width, height } => WebEvent::PipVideoSize {
+            tab_id,
+            width,
+            height,
+        },
+    };
+    let _ = tx.send(ev);
+}
+
+fn map_shortcut(vk: u16, ctrl: bool, shift: bool, alt: bool) -> Option<(ShortcutKey, bool)> {
+    if vk == VK_ESCAPE.0 && !ctrl && !shift && !alt {
+        return Some((ShortcutKey::Escape, false));
+    }
+    let key = arona_core::shortcuts::key_name_from_vk(vk)?;
+    let shortcut = ShortcutKey::from_chord(&arona_core::shortcuts::chord(ctrl, alt, shift, &key))?;
+    Some((shortcut, shortcut.needs_parent_focus()))
+}

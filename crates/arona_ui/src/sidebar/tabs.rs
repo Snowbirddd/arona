@@ -340,14 +340,156 @@ fn render_rail_tab_tile(
     )
 }
 
+fn render_rail_pinned_nodes(
+    nodes: &[SidebarNode],
+    s: &Sb,
+    cx: &Context<BrowserWindow>,
+    out: &mut Vec<AnyElement>,
+) {
+    let (pal, data) = (s.pal, &s.ctrl.data);
+    let sid = data.active_space_id;
+    let is_open = |tid| is_pinned_tab_open(s.ctrl, &s.visible_ids, tid);
+    let folder_drop_bg = hex_rgba(s.theme.accent, 0.18);
+
+    for node in nodes {
+        match node {
+            SidebarNode::Tab { tab_id } => {
+                if let Some(el) = render_rail_tab_tile(s, *tab_id, true, cx) {
+                    out.push(el);
+                }
+            }
+            SidebarNode::Folder {
+                id,
+                name,
+                collapsed,
+                children,
+                ..
+            } => {
+                let folder_id = *id;
+                let collapsed = *collapsed;
+                let is_live_folder = data.live_folders.iter().any(|lf| lf.folder_id == folder_id);
+                let mut open_ids = Vec::new();
+                collect_open_tabs(children, &is_open, &mut open_ids);
+                let has_visible_child = open_ids.iter().any(|tid| s.visible_ids.contains(tid));
+
+                let folder_tile = div()
+                    .id(SharedString::from(format!("rail-folder-{}", folder_id.0)))
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(34.))
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(if has_visible_child && collapsed {
+                        pal.accent
+                    } else {
+                        transparent_black().into()
+                    })
+                    .when(!collapsed, |d| d.bg(pal.surface))
+                    .hover(move |d| {
+                        d.bg(if !collapsed {
+                            pal.surface_hover
+                        } else {
+                            pal.row_hover
+                        })
+                    })
+                    .cursor_pointer()
+                    .tooltip(pal.tip(name.clone()))
+                    .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(folder_drop_bg))
+                    .on_drop(on_tab_drop(cx, move |c, tid, cx| {
+                        c.move_tab_to_pinned(tid, Some(folder_id), None, cx)
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            let pos = ev.position;
+                            let items = vec![
+                                ContextMenuItem::new(
+                                    Icon::Pin,
+                                    "Pin Active Tab Here",
+                                    ContextMenuAction::PinActiveTabToFolder(folder_id),
+                                ),
+                                ContextMenuItem::new(
+                                    if collapsed {
+                                        Icon::ChevronRight
+                                    } else {
+                                        Icon::ChevronDown
+                                    },
+                                    if collapsed {
+                                        "Expand Folder"
+                                    } else {
+                                        "Collapse Folder"
+                                    },
+                                    ContextMenuAction::ToggleFolder(sid, folder_id),
+                                ),
+                                ContextMenuItem::new(
+                                    Icon::Close,
+                                    "Delete Folder (Keep Tabs)",
+                                    ContextMenuAction::DeleteFolder(sid, folder_id),
+                                )
+                                .with_separator()
+                                .destructive(),
+                            ];
+                            this.controller
+                                .update(cx, |c, cx| c.open_context_menu(pos, items, cx));
+                        }),
+                    )
+                    .on_click(on_ctrl(cx, move |c, cx| {
+                        c.data.toggle_folder(sid, folder_id);
+                        c.mark_dirty(cx);
+                        cx.notify();
+                    }))
+                    .child(icon(
+                        if is_live_folder {
+                            Icon::Rss
+                        } else {
+                            Icon::Folder
+                        },
+                        16.0,
+                        if !collapsed || has_visible_child {
+                            pal.accent
+                        } else {
+                            pal.icon
+                        },
+                    ))
+                    .when(!collapsed, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom(px(3.))
+                                .w(px(10.))
+                                .h(px(2.))
+                                .rounded_full()
+                                .bg(pal.accent),
+                        )
+                    })
+                    .into_any_element();
+
+                out.push(folder_tile);
+
+                if collapsed {
+                    for tid in open_ids {
+                        if let Some(el) = render_rail_tab_tile(s, tid, true, cx) {
+                            out.push(el);
+                        }
+                    }
+                } else {
+                    render_rail_pinned_nodes(children, s, cx, out);
+                }
+            }
+        }
+    }
+}
+
 fn render_rail_tabs(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow>) -> AnyElement {
     let (pal, data) = (s.pal, &s.ctrl.data);
     let active_tab_id = data.active_tab_id();
     let pinned: &[SidebarNode] = s.space.map_or(&[], |sp| &sp.pinned);
-    let is_open = |tid| is_pinned_tab_open(s.ctrl, &s.visible_ids, tid);
-    let mut pinned_ids = Vec::new();
-    collect_visible_pinned_ids(pinned, &is_open, &mut pinned_ids);
-    pinned_ids.retain(|id| data.tabs.contains_key(id));
+    let mut pinned_tiles = Vec::new();
+    render_rail_pinned_nodes(pinned, s, cx, &mut pinned_tiles);
 
     let today: Vec<TabId> = s
         .space
@@ -360,21 +502,13 @@ fn render_rail_tabs(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow>
     if win.last_scrolled_tab != active_tab_id {
         win.last_scrolled_tab = active_tab_id;
         if let Some(active) = active_tab_id {
-            let sep = usize::from(!pinned_ids.is_empty() && !today.is_empty());
-            let target = pinned_ids
-                .iter()
-                .position(|&t| t == active)
-                .or_else(|| today.iter().position(|&t| t == active).map(|i| pinned_ids.len() + sep + i));
-            if let Some(ix) = target {
-                win.tabs_scroll.scroll_to_item(ix);
+            let sep = usize::from(!pinned_tiles.is_empty() && !today.is_empty());
+            if let Some(i) = today.iter().position(|&t| t == active) {
+                win.tabs_scroll.scroll_to_item(pinned_tiles.len() + sep + i);
             }
         }
     }
 
-    let pinned_tiles: Vec<AnyElement> = pinned_ids
-        .iter()
-        .filter_map(|&tid| render_rail_tab_tile(s, tid, true, cx))
-        .collect();
     let today_tiles: Vec<AnyElement> = today
         .iter()
         .filter_map(|&tid| render_rail_tab_tile(s, tid, false, cx))
@@ -427,6 +561,41 @@ fn render_rail_tabs(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow>
         .into_any_element()
 }
 
+/// Case-insensitive match against a tab's title or URL for the inline sidebar filter.
+pub(crate) fn tab_matches_filter(tab: &Tab, query_lower: &str) -> bool {
+    if query_lower.is_empty() {
+        return true;
+    }
+    tab.display_title()
+        .to_ascii_lowercase()
+        .contains(query_lower)
+        || tab.url.to_ascii_lowercase().contains(query_lower)
+}
+
+/// First tab in the active space (Pinned, then Today, then Favorites) matching `query_lower`.
+pub(crate) fn first_matching_tab(data: &arona_core::BrowserData, query_lower: &str) -> Option<TabId> {
+    if let Some(space) = data.active_space() {
+        let mut pinned_ids = Vec::new();
+        collect_pinned_ids(&space.pinned, false, &mut pinned_ids);
+        for tid in pinned_ids.into_iter().chain(space.today.iter().copied()) {
+            if let Some(tab) = data.tabs.get(&tid)
+                && tab_matches_filter(tab, query_lower)
+            {
+                return Some(tid);
+            }
+        }
+    }
+    let profile_id = data.active_profile().id;
+    for fav in data.favorites.iter().filter(|f| f.profile_id == profile_id) {
+        if let Some(tab) = data.tabs.get(&fav.tab_id)
+            && tab_matches_filter(tab, query_lower)
+        {
+            return Some(fav.tab_id);
+        }
+    }
+    None
+}
+
 /// Space header, pinned rows, `Clear` divider, New Tab row and Today rows in one scroller.
 pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow>) -> AnyElement {
     if s.rail_mode {
@@ -436,12 +605,27 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
     let active_space_id = data.active_space_id;
     let active_tab_id = data.active_tab_id();
     let pinned: &[SidebarNode] = s.space.map_or(&[], |sp| &sp.pinned);
+    let filter_open = s.ctrl.sidebar_filter_open;
+    let filter_query = if filter_open {
+        win.sidebar_filter_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_ascii_lowercase()
+    } else {
+        String::new()
+    };
+    let filtering = filter_open && !filter_query.is_empty();
     let today: Vec<TabId> = s
         .space
         .map_or(&[][..], |sp| &sp.today)
         .iter()
         .copied()
-        .filter(|id| data.tabs.contains_key(id))
+        .filter(|id| {
+            data.tabs
+                .get(id)
+                .is_some_and(|t| !filtering || tab_matches_filter(t, &filter_query))
+        })
         .collect();
 
     // Bring the active row into view when the active tab changes (never on plain re-renders,
@@ -620,39 +804,122 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
             )
         });
 
-    let tabs_scroll = div()
-        .id("sb-scroll-tabs")
+    let filter_bar = filter_open.then(|| {
+        div()
+            .id("sb-tab-filter")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .h(spx(30.))
+            .px(px(8.))
+            .mb(px(6.))
+            .rounded(px(8.))
+            .bg(pal.surface)
+            .border_1()
+            .border_color(pal.accent)
+            .child(icon(Icon::Search, 14.0, pal.accent))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(win.sidebar_filter_input.clone()),
+            )
+            .child(
+                square_btn("sb-tab-filter-close", 22.0, pal)
+                    .rounded(px(6.))
+                    .tooltip(pal.tip("Close Filter (Esc)"))
+                    .child(icon(Icon::Close, 13.0, pal.icon))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.sidebar_filter_input
+                            .update(cx, |tf, cx| tf.set_text(String::new(), window, cx));
+                        this.controller
+                            .update(cx, |c, cx| c.close_sidebar_filter(cx));
+                    })),
+            )
+    });
+
+    let tabs_scroll = if filtering {
+        let mut all_pinned_ids = Vec::new();
+        collect_pinned_ids(pinned, false, &mut all_pinned_ids);
+        let matching_pinned: Vec<AnyElement> = all_pinned_ids
+            .into_iter()
+            .filter(|id| {
+                data.tabs
+                    .get(id)
+                    .is_some_and(|t| tab_matches_filter(t, &filter_query))
+            })
+            .filter_map(|tid| tab_row(s, win, tid, true, cx))
+            .collect();
+        let matching_today: Vec<AnyElement> = today
+            .iter()
+            .filter_map(|&tid| tab_row(s, win, tid, false, cx))
+            .collect();
+        let no_matches = matching_pinned.is_empty() && matching_today.is_empty();
+        div()
+            .id("sb-scroll-tabs")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .overflow_y_scroll()
+            .track_scroll(&win.tabs_scroll)
+            .gap(px(ROW_GAP))
+            .children(matching_pinned)
+            .children(matching_today)
+            .when(no_matches, |d| {
+                d.child(
+                    div()
+                        .px(px(8.))
+                        .py(px(12.))
+                        .text_size(spx(12.))
+                        .text_color(pal.label)
+                        .child("No matching tabs"),
+                )
+            })
+    } else {
+        div()
+            .id("sb-scroll-tabs")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .overflow_y_scroll()
+            .track_scroll(&win.tabs_scroll)
+            .gap(px(ROW_GAP))
+            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                if ev.click_count() == 2 {
+                    this.controller.update(cx, |c, cx| {
+                        c.open_command_bar(String::new(), CommandBarMode::NewTab, cx);
+                    });
+                }
+            }))
+            .when(show_space_header, |d| d.child(pinned_header))
+            .children(pinned_nodes(pinned, s, win, cx))
+            .child(divider_clear_row)
+            .child(new_tab_row)
+            .children(
+                today
+                    .iter()
+                    .filter_map(|&tid| tab_row(s, win, tid, false, cx)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(12.))
+                    .window_control_area(WindowControlArea::Drag),
+            )
+    };
+
+    let tabs_body = div()
         .flex()
         .flex_col()
         .flex_1()
-        .overflow_y_scroll()
-        .track_scroll(&win.tabs_scroll)
-        .gap(px(ROW_GAP))
-        .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-            if ev.click_count() == 2 {
-                this.controller.update(cx, |c, cx| {
-                    c.open_command_bar(String::new(), CommandBarMode::NewTab, cx);
-                });
-            }
-        }))
-        .when(show_space_header, |d| d.child(pinned_header))
-        .children(pinned_nodes(pinned, s, win, cx))
-        .child(divider_clear_row)
-        .child(new_tab_row)
-        .children(
-            today
-                .iter()
-                .filter_map(|&tid| tab_row(s, win, tid, false, cx)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_h(px(12.))
-                .window_control_area(WindowControlArea::Drag),
-        );
+        .min_h_0()
+        .overflow_hidden()
+        .children(filter_bar)
+        .child(tabs_scroll);
 
     if win.space_switch_seq == 0 {
-        return tabs_scroll.into_any_element();
+        return tabs_body.into_any_element();
     }
     let dir = f32::from(win.space_switch_dir);
     div()
@@ -661,7 +928,7 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
         .flex_1()
         .min_h_0()
         .overflow_hidden()
-        .child(tabs_scroll.relative().with_animation(
+        .child(tabs_body.relative().with_animation(
             SharedString::from(format!("sb-space-fade-{}", win.space_switch_seq)),
             tween(arona_motion::Tween::Slide),
             move |el, delta| {
@@ -1442,5 +1709,18 @@ mod tests {
         collect_open_tabs(&tree, &none_open, &mut empty);
         assert!(empty.is_empty());
         assert_eq!(collapsed_open_extra_height(&tree, &none_open, 32.0), 0.0);
+    }
+
+    #[test]
+    fn sidebar_filter_matches_title_and_url_case_insensitively() {
+        let mut data = arona_core::BrowserData::default_workspace();
+        let t1 = data.open_tab_in_active_space("https://github.com/Snowbirddd/arona".into(), "Arona Repo".into(), false);
+        let t2 = data.open_tab_in_active_space("https://docs.rs/gpui".into(), "GPUI Docs".into(), false);
+
+        assert!(tab_matches_filter(&data.tabs[&t1], "arona"));
+        assert!(tab_matches_filter(&data.tabs[&t1], "github.com"));
+        assert!(!tab_matches_filter(&data.tabs[&t1], "gpui"));
+        assert_eq!(first_matching_tab(&data, "docs.rs"), Some(t2));
+        assert_eq!(first_matching_tab(&data, "nonexistent-xyz"), None);
     }
 }

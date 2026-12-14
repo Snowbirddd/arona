@@ -6,13 +6,14 @@
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\Arona'),
     # Side-by-side test install: own data folder, no Start Menu/Desktop shortcuts or registry
     # entries, so it never touches a normal install.
-    [switch]$TestInstall
+    [switch]$TestInstall,
+    [switch]$IncludeWebGpu
 )
 
 $ErrorActionPreference = 'Stop'
 
 $AppName = 'Arona'
-$AppVersion = '0.3.0'
+$AppVersion = '0.3.1'
 $Publisher = 'Arona'
 $ExeSource = Join-Path $SourceDir 'arona.exe'
 $IcoSource = Join-Path $SourceDir 'arona.ico'
@@ -46,37 +47,77 @@ if (Test-Path $UninstSource) {
     Copy-Item -Path $UninstSource -Destination $UninstDest -Force
 }
 
-# Copy bundled CEF Chromium runtime files and locales beside arona.exe
-$CefRuntimeFiles = @(
+function Read-ManifestList([string]$Path, [string[]]$Fallback) {
+    if (Test-Path -LiteralPath $Path) {
+        return @(Get-Content -LiteralPath $Path | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
+    }
+    return $Fallback
+}
+
+$DefaultCefRuntimeFiles = @(
     'chrome_100_percent.pak',
     'chrome_200_percent.pak',
     'chrome_elf.dll',
     'd3dcompiler_47.dll',
-    'dxcompiler.dll',
-    'dxil.dll',
     'icudtl.dat',
     'libcef.dll',
     'libEGL.dll',
     'libGLESv2.dll',
     'resources.pak',
-    'v8_context_snapshot.bin',
+    'v8_context_snapshot.bin'
+)
+$DefaultCefWebGpuFiles = @(
+    'dxcompiler.dll',
+    'dxil.dll',
     'vk_swiftshader.dll',
     'vk_swiftshader_icd.json',
     'vulkan-1.dll'
 )
+$DefaultCefLocales = @('en-US.pak')
+
+# Copy bundled CEF Chromium runtime files and locales beside arona.exe
+$CefRuntimeFiles = Read-ManifestList (Join-Path $SourceDir 'cef-runtime-files.txt') $DefaultCefRuntimeFiles
+$CefWebGpuFiles = Read-ManifestList (Join-Path $SourceDir 'cef-webgpu-files.txt') $DefaultCefWebGpuFiles
+$CefLocales = Read-ManifestList (Join-Path $SourceDir 'cef-locales.txt') $DefaultCefLocales
+
 foreach ($cefFile in $CefRuntimeFiles) {
     $srcPath = Join-Path $SourceDir $cefFile
-    if (Test-Path $srcPath) {
-        Copy-Item -Path $srcPath -Destination (Join-Path $InstallDir $cefFile) -Force
+    if (Test-Path -LiteralPath $srcPath) {
+        Copy-Item -LiteralPath $srcPath -Destination (Join-Path $InstallDir $cefFile) -Force
     }
 }
-$LocalesSource = Join-Path $SourceDir 'locales'
-if (Test-Path $LocalesSource) {
-    $LocalesDest = Join-Path $InstallDir 'locales'
-    if (Test-Path $LocalesDest) {
-        Remove-Item -Path $LocalesDest -Recurse -Force -ErrorAction SilentlyContinue
+
+foreach ($webGpuFile in $CefWebGpuFiles) {
+    $destPath = Join-Path $InstallDir $webGpuFile
+    if ($IncludeWebGpu) {
+        $srcPath = Join-Path $SourceDir $webGpuFile
+        if (Test-Path -LiteralPath $srcPath) {
+            Copy-Item -LiteralPath $srcPath -Destination $destPath -Force
+        }
+    } elseif (Test-Path -LiteralPath $destPath) {
+        Remove-Item -LiteralPath $destPath -Force -ErrorAction SilentlyContinue
     }
-    Copy-Item -Path $LocalesSource -Destination $LocalesDest -Recurse -Force
+}
+
+$LocalesSource = Join-Path $SourceDir 'locales'
+$LocalesDest = Join-Path $InstallDir 'locales'
+if (Test-Path -LiteralPath $LocalesSource) {
+    if (Test-Path -LiteralPath $LocalesDest) {
+        Remove-Item -LiteralPath $LocalesDest -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    New-Item -ItemType Directory -Path $LocalesDest -Force | Out-Null
+    foreach ($locale in $CefLocales) {
+        $srcLocale = Join-Path $LocalesSource $locale
+        if ((Test-Path -LiteralPath $srcLocale) -and ((Get-Item -LiteralPath $srcLocale).Length -gt 0)) {
+            Copy-Item -LiteralPath $srcLocale -Destination (Join-Path $LocalesDest $locale) -Force
+        }
+    }
+} elseif (Test-Path -LiteralPath $LocalesDest) {
+    Get-ChildItem -LiteralPath $LocalesDest -File -ErrorAction SilentlyContinue | ForEach-Object {
+        if (($CefLocales -notcontains $_.Name) -or ($_.Length -eq 0)) {
+            Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 $SetupSource = Join-Path $SourceDir 'setup'
