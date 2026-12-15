@@ -328,10 +328,12 @@ pub(crate) fn preprocess_filter_lines<'a>(
             && matches!(opts.trim().to_ascii_lowercase().as_str(), "document" | "doc")
         {
             let raw_host = host_pat.trim_end_matches('^');
-            // ponytail: no public-suffix check, so `@@||co.uk^$document` is still accepted.
             if !raw_host.contains(['/', '*']) && raw_host.contains('.') {
                 let h = normalize_host(raw_host);
-                if !h.is_empty() {
+                let is_bare_public_suffix = psl::List
+                    .suffix(h.as_bytes())
+                    .is_some_and(|s| s.as_bytes() == h.as_bytes());
+                if !h.is_empty() && !is_bare_public_suffix {
                     allowlisted_hosts.insert(h);
                 }
             }
@@ -630,4 +632,36 @@ pub(crate) fn host_matches_set(host: &str, set: &HashSet<String>) -> bool {
 /// Zero-allocation registrable-domain comparison (handles common two-label public suffixes).
 pub(crate) fn same_site(a: &str, b: &str) -> bool {
     crate::url_util::registrable_domain(a) == crate::url_util::registrable_domain(b)
+}
+
+use psl::Psl as _;
+
+#[cfg(test)]
+mod psl_allowlist_tests {
+    use std::collections::HashSet;
+
+    use super::preprocess_filter_lines;
+
+    #[test]
+    fn document_allowlist_rejects_bare_public_suffixes() {
+        let mut popups = Vec::new();
+        let mut allowlisted_hosts = HashSet::new();
+        let mut resp_headers = Vec::new();
+        let _ = preprocess_filter_lines(
+            [
+                "@@||co.uk^$document",
+                "@@||github.io^$document",
+                "@@||example.co.uk^$document",
+                "@@||site.example^$document",
+            ],
+            128,
+            &mut popups,
+            &mut allowlisted_hosts,
+            &mut resp_headers,
+        );
+        assert!(!allowlisted_hosts.contains("co.uk"));
+        assert!(!allowlisted_hosts.contains("github.io"));
+        assert!(allowlisted_hosts.contains("example.co.uk"));
+        assert!(allowlisted_hosts.contains("site.example"));
+    }
 }

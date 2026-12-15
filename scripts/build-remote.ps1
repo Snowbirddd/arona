@@ -3,11 +3,13 @@ Offload fast local builds to the Linux cross-compile server (cargo-xwin, --profi
 
   .\scripts\build-remote.ps1              # sync, build on server, copy arona.exe to target\fast\
   .\scripts\build-remote.ps1 -Install     # also stop Arona, install locally, and restart
+  .\scripts\build-remote.ps1 -Clean       # wipe remote target/ first for a full scratch build
 #>
 param(
     [string]$RemoteHost = 'root@10.0.0.20',
     [string]$RemoteDir = '/root/arona-build',
     [int]$Jobs = 6,
+    [switch]$Clean,
     [switch]$Install,
     [switch]$IncludeWebGpu
 )
@@ -30,10 +32,12 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "scp upload failed ($LASTEXITCODE)" }
     Remove-Item $tmpTar, $tmpList -Force -ErrorAction SilentlyContinue
 
+    $cleanCmd = if ($Clean) { "rm -rf `"$RemoteDir/target`"" } else { ':' }
     $remoteScript = @"
 set -e
 mkdir -p "$RemoteDir"
 rm -rf "$RemoteDir/crates"
+$cleanCmd
 tar -xzf /tmp/arona-remote-sync.tar.gz -C "$RemoteDir"
 rm -f /tmp/arona-remote-sync.tar.gz
 export PATH="/usr/local/bin:/root/.cargo/bin:`$PATH"

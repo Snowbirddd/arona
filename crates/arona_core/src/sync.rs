@@ -18,7 +18,8 @@ use crate::extensions::InstalledExtension;
 use crate::filter_lists::FilterSubscription;
 use crate::model::{
     AirTrafficRule, ArchivedTab, Boost, BrowserData, EaselBoard, Favorite, HistoryEntry,
-    LiveFolderFeed, Profile, SidebarNode, Space, Tab, TabId, ToolbarLayout, TopBarItem, Userscript,
+    LiveFolderFeed, Profile, SessionSnapshot, SidebarNode, Space, Tab, TabId, ToolbarLayout,
+    TopBarItem, Userscript,
 };
 use crate::password_vault::{PasswordEntry, PasswordVault};
 use crate::site_controls::{
@@ -403,6 +404,8 @@ pub struct WorkspaceSyncPayload {
     #[serde(default)]
     pub toolbar_layout: Option<ToolbarLayout>,
     #[serde(default)]
+    pub collapsed_sidebar_hover_expand: Option<bool>,
+    #[serde(default)]
     pub hide_frame: bool,
     #[serde(default)]
     pub hide_folder_counts: bool,
@@ -442,6 +445,8 @@ pub struct WorkspaceSyncPayload {
     pub youtube_control_panel: Option<YouTubeControlPanelSettings>,
     #[serde(default)]
     pub reddit_control_panel: Option<RedditControlPanelSettings>,
+    #[serde(default)]
+    pub session_snapshots: Vec<SessionSnapshot>,
 }
 
 impl WorkspaceSyncPayload {
@@ -462,6 +467,7 @@ impl WorkspaceSyncPayload {
             extensions: data.extensions.clone(),
             hide_top_bar: data.hide_top_bar,
             toolbar_layout: Some(data.effective_toolbar_layout()),
+            collapsed_sidebar_hover_expand: Some(data.collapsed_sidebar_hover_expand),
             hide_frame: data.hide_frame,
             hide_folder_counts: data.hide_folder_counts,
             favorites_per_row: data.favorites_per_row,
@@ -482,6 +488,7 @@ impl WorkspaceSyncPayload {
             x_control_panel: Some(data.x_control_panel.clone()),
             youtube_control_panel: Some(data.youtube_control_panel.clone()),
             reddit_control_panel: Some(data.reddit_control_panel.clone()),
+            session_snapshots: data.session_snapshots.clone(),
         }
     }
 
@@ -509,6 +516,9 @@ impl WorkspaceSyncPayload {
         if let Some(layout) = self.toolbar_layout {
             data.toolbar_layout = Some(layout);
             data.hide_top_bar = matches!(layout, ToolbarLayout::SingleToolbar);
+        }
+        if let Some(expand) = self.collapsed_sidebar_hover_expand {
+            data.collapsed_sidebar_hover_expand = expand;
         }
         data.hide_frame = self.hide_frame;
         data.hide_folder_counts = self.hide_folder_counts;
@@ -560,6 +570,9 @@ impl WorkspaceSyncPayload {
         }
         if let Some(r) = &self.reddit_control_panel {
             data.reddit_control_panel = r.clone();
+        }
+        if !self.session_snapshots.is_empty() {
+            data.session_snapshots = self.session_snapshots.clone();
         }
     }
 }

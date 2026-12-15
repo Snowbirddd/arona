@@ -557,7 +557,9 @@ wrap_app! {
 
             let slim_mode = super::super::is_slim_cef_mode();
             let enabled_features: Cow<'static, str> = if slim_mode {
-                Cow::Borrowed(BASE_ENABLED_FEATURES)
+                Cow::Owned(format!(
+                    "{BASE_ENABLED_FEATURES},RunVideoCaptureServiceInBrowserProcess"
+                ))
             } else {
                 Cow::Owned(format!(
                     "{BASE_ENABLED_FEATURES},PictureInPicture,AutoPictureInPictureForVideoPlayback"

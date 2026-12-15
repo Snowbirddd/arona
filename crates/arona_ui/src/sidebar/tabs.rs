@@ -1363,11 +1363,14 @@ fn tab_row(
     let is_visible = s.visible_ids.contains(&tid);
     let is_focused = s.ctrl.data.active_tab_id() == Some(tid);
     let is_selected = win.selected_tabs.contains(&tid);
+    // Sleeping = no live view; internal arona:// pages never have one, so they don't count.
+    let is_sleeping =
+        !is_loaded && (is_pinned || !arona_core::url_util::is_internal_page_url(&tab.url));
     let row_tip = {
         let weak = cx.weak_entity();
         let (bg, border, fg) = pal.tip_rgb;
         text_tooltip_gated(
-            tab_tooltip_text(title, &tab.url),
+            super::tab_tooltip_for(s, tab, is_sleeping),
             move |cx| {
                 weak.upgrade()
                     .is_none_or(|w| w.read(cx).row_actions_hovered != Some(tid))
@@ -1389,9 +1392,6 @@ fn tab_row(
         }
     };
 
-    // Sleeping = no live view; internal arona:// pages never have one, so they don't count.
-    let is_sleeping =
-        !is_loaded && (is_pinned || !arona_core::url_util::is_internal_page_url(&tab.url));
     let text_alpha = if is_visible {
         1.0
     } else if is_sleeping {

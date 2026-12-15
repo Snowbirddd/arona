@@ -24,6 +24,7 @@ pub enum BrowserAction {
     OpenBoostStudio,
     OpenAdblockPanel,
     OpenSpaceTheme,
+    ResetAppearance,
     OpenLibrary,
     OpenDownloads,
     OpenEasels,
@@ -40,6 +41,8 @@ pub enum BrowserAction {
     SleepInactiveTabs,
     CopyAllTabUrls,
     ReopenClosedTab,
+    SaveSessionSnapshot,
+    RestoreLastSessionSnapshot,
     CopyCurrentUrl,
     CaptureScreenshot,
     ToggleReaderMode,
@@ -79,6 +82,7 @@ impl BrowserAction {
         Self::OpenBoostStudio,
         Self::OpenAdblockPanel,
         Self::OpenSpaceTheme,
+        Self::ResetAppearance,
         Self::OpenLibrary,
         Self::OpenDownloads,
         Self::OpenEasels,
@@ -97,6 +101,8 @@ impl BrowserAction {
         Self::SleepInactiveTabs,
         Self::CopyAllTabUrls,
         Self::ReopenClosedTab,
+        Self::SaveSessionSnapshot,
+        Self::RestoreLastSessionSnapshot,
         Self::CopyCurrentUrl,
         Self::CaptureScreenshot,
         Self::ToggleReaderMode,
@@ -138,6 +144,7 @@ impl BrowserAction {
             Self::OpenBoostStudio => "Open Boost Studio (CSS / JS / Zapper)",
             Self::OpenAdblockPanel => "Open Adblock Shield",
             Self::OpenSpaceTheme => "Customize Space Theme & Profile",
+            Self::ResetAppearance => "Reset Appearance to Defaults",
             Self::OpenLibrary => "Open Library (Archive & History)",
             Self::OpenDownloads => "Open Downloads",
             Self::OpenEasels => "Open Easels",
@@ -154,6 +161,8 @@ impl BrowserAction {
             Self::SleepInactiveTabs => "Sleep Inactive Tabs",
             Self::CopyAllTabUrls => "Copy All Tab URLs",
             Self::ReopenClosedTab => "Reopen Last Archived Tab",
+            Self::SaveSessionSnapshot => "Save Session Snapshot",
+            Self::RestoreLastSessionSnapshot => "Restore Last Session Snapshot",
             Self::CopyCurrentUrl => "Copy Current URL",
             Self::CaptureScreenshot => "Capture Screenshot",
             Self::ToggleReaderMode => "Toggle Reader Mode",
@@ -196,6 +205,7 @@ impl BrowserAction {
             Self::OpenBoostStudio => "Style site, run JS, or zap DOM elements",
             Self::OpenAdblockPanel => "Inspect blocked trackers and filter rules",
             Self::OpenSpaceTheme => "Edit active Space colors, icon, or profile",
+            Self::ResetAppearance => "Clear all custom appearance overrides and pins",
             Self::OpenLibrary => "Browse archived tabs, history, and downloads",
             Self::OpenDownloads => "View active and completed file downloads (arona://downloads)",
             Self::OpenEasels => "Open visual moodboards and pinboards (arona://easels)",
@@ -212,6 +222,8 @@ impl BrowserAction {
             Self::SleepInactiveTabs => "Immediately hibernate idle background tabs to free RAM",
             Self::CopyAllTabUrls => "Copy URLs of all open tabs in the active Space",
             Self::ReopenClosedTab => "Restore the most recently archived tab",
+            Self::SaveSessionSnapshot => "Save current Space tabs as a named session snapshot",
+            Self::RestoreLastSessionSnapshot => "Reopen tabs from the latest saved session snapshot",
             Self::CopyCurrentUrl => "Copy active tab URL to clipboard",
             Self::CaptureScreenshot => "Capture a screenshot of the active webpage",
             Self::ToggleReaderMode => "Clean distraction-free article view on the active page",
@@ -268,6 +280,7 @@ impl BrowserAction {
             Self::PrintPage => "Ctrl+P",
             Self::ToggleFullscreen => "F11",
             Self::OpenHistory => "Ctrl+H",
+            Self::ResetAppearance => "Ctrl+Alt+Shift+0",
             _ => "",
         }
     }
@@ -281,7 +294,61 @@ pub enum CommandKind {
     NavigateUrl(String),
     SearchWeb(String),
     OpenHistory(String),
+    RestoreArchived(uuid::Uuid),
     Action(BrowserAction),
+}
+
+/// Optional Command Bar filter prefix (`@tabs`, `@pins`, `@history`, `@closed`, `>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandScope {
+    All,
+    Tabs,
+    Pins,
+    History,
+    Closed,
+    Actions,
+}
+
+impl CommandScope {
+    pub const fn chip_label(self) -> Option<&'static str> {
+        match self {
+            Self::All => None,
+            Self::Tabs => Some("@tabs"),
+            Self::Pins => Some("@pins"),
+            Self::History => Some("@history"),
+            Self::Closed => Some("@closed"),
+            Self::Actions => Some("> Actions"),
+        }
+    }
+}
+
+/// Extracts an optional scope prefix (`@tabs`, `@pins`, `@history`, `@closed`, `>`) from raw input.
+pub fn parse_command_scope(raw_query: &str) -> (CommandScope, &str) {
+    let trimmed = raw_query.trim();
+    if let Some(rest) = trimmed.strip_prefix('>') {
+        return (CommandScope::Actions, rest.trim_start());
+    }
+    if let Some(after_at) = trimmed.strip_prefix('@') {
+        let end = after_at.find(char::is_whitespace).unwrap_or(after_at.len());
+        let token = &after_at[..end];
+        let rest = after_at[end..].trim_start();
+        if token.eq_ignore_ascii_case("tabs") || token.eq_ignore_ascii_case("tab") {
+            return (CommandScope::Tabs, rest);
+        }
+        if token.eq_ignore_ascii_case("pins")
+            || token.eq_ignore_ascii_case("pin")
+            || token.eq_ignore_ascii_case("pinned")
+        {
+            return (CommandScope::Pins, rest);
+        }
+        if token.eq_ignore_ascii_case("history") || token.eq_ignore_ascii_case("hist") {
+            return (CommandScope::History, rest);
+        }
+        if token.eq_ignore_ascii_case("closed") || token.eq_ignore_ascii_case("archive") {
+            return (CommandScope::Closed, rest);
+        }
+    }
+    (CommandScope::All, trimmed)
 }
 
 /// One ranked entry shown in the Command Bar dropdown.
@@ -306,14 +373,32 @@ pub fn query_command_bar(data: &BrowserData, raw_query: &str) -> Vec<CommandItem
 /// Command Bar query against a cached `index`: returns the direct URL/search row (Enter-fast,
 /// always first) and fills `hits` with the ranked index rows below it.
 pub fn query_palette(data: &BrowserData, index: &PaletteIndex, raw_query: &str, hits: &mut Vec<(i32, u32)>) -> Option<CommandItem> {
-    let trimmed = raw_query.trim();
-    let actions_only = trimmed.starts_with('>');
-    let query = trimmed.strip_prefix('>').unwrap_or(trimmed).trim();
+    let (scope, query) = parse_command_scope(raw_query);
 
-    if actions_only {
-        index.query_actions(query, 14, hits);
-        return None;
+    match scope {
+        CommandScope::Actions => {
+            index.query_actions(query, 14, hits);
+            return None;
+        }
+        CommandScope::Tabs => {
+            index.query_tabs(query, 16, hits);
+            return None;
+        }
+        CommandScope::Pins => {
+            index.query_pins(query, 16, hits);
+            return None;
+        }
+        CommandScope::History => {
+            index.query_history(query, 16, hits);
+            return None;
+        }
+        CommandScope::Closed => {
+            index.query_closed(query, 16, hits);
+            return None;
+        }
+        CommandScope::All => {}
     }
+
     if query.is_empty() {
         // Empty: active-space favorites/pinned/today first, then by base rank.
         index.query("", 12, hits);
@@ -384,6 +469,7 @@ pub enum PaletteTarget {
     Space(SpaceId),
     Profile(ProfileId),
     History(String),
+    Archived(uuid::Uuid),
     Download(uuid::Uuid),
     /// Extension `runtime_id`.
     Extension(String),
@@ -411,7 +497,11 @@ pub struct PaletteEntry {
 #[derive(Debug, Clone, Default)]
 pub struct PaletteIndex {
     pub entries: Vec<PaletteEntry>,
+    tab_range: std::ops::Range<usize>,
+    pin_range: std::ops::Range<usize>,
     action_range: std::ops::Range<usize>,
+    history_range: std::ops::Range<usize>,
+    closed_range: std::ops::Range<usize>,
 }
 
 const ACTIVE_BONUS: i32 = 150;
@@ -422,32 +512,54 @@ impl PaletteIndex {
     /// `settings_sections`: labels of the Settings pages (UI-owned), surfaced as `PaletteTarget::Settings(i)`.
     pub fn build(data: &BrowserData, settings_sections: &[&str]) -> Self {
         let mut ix = Self {
-            entries: Vec::with_capacity(data.history.len().min(HISTORY_CAP) + data.tabs.len() + 128),
+            entries: Vec::with_capacity(
+                data.history.len().min(HISTORY_CAP) + data.tabs.len() + data.archived.len().min(250) + 128,
+            ),
+            tab_range: 0..0,
+            pin_range: 0..0,
             action_range: 0..0,
+            history_range: 0..0,
+            closed_range: 0..0,
         };
         let active_profile = data.active_profile().id;
-        let mut pinned = Vec::new();
+        let tabs_start = ix.entries.len();
         for space in &data.spaces {
             let bonus = if space.id == data.active_space_id { ACTIVE_BONUS } else { 0 };
-            pinned.clear();
-            space.collect_pinned_tab_ids(&mut pinned);
-            for (ids, badge, base) in [(&space.today, "Switch Tab", 200), (&pinned, "Pinned", 220)] {
-                for id in ids {
-                    if let Some(t) = data.tabs.get(id) {
-                        let sub = format!("{} · {}", space.name, display_host(&t.url));
-                        ix.push(PaletteTarget::Tab(*id), badge, base + bonus, t.display_title(), sub, &t.url);
-                    }
+            for id in &space.today {
+                if let Some(t) = data.tabs.get(id) {
+                    let sub = format!("{} · {}", space.name, display_host(&t.url));
+                    ix.push(PaletteTarget::Tab(*id), "Switch Tab", 200 + bonus, t.display_title(), sub, &t.url);
                 }
             }
-            ix.push_folders(&space.pinned, space, bonus);
-            let title = format!("{}  {}", space.icon, space.name);
-            ix.push_titled(PaletteTarget::Space(space.id), "Space", 170 + bonus, title, "Switch Space".into(), &space.name, "");
         }
+        ix.tab_range = tabs_start..ix.entries.len();
+
+        let pins_start = ix.entries.len();
         for fav in &data.favorites {
             if let Some(t) = data.tabs.get(&fav.tab_id) {
                 let bonus = if fav.profile_id == active_profile { ACTIVE_BONUS } else { 0 };
                 ix.push(PaletteTarget::Tab(t.id), "Favorite", 240 + bonus, t.display_title(), display_host(&t.url), &t.url);
             }
+        }
+        let mut pinned = Vec::new();
+        for space in &data.spaces {
+            let bonus = if space.id == data.active_space_id { ACTIVE_BONUS } else { 0 };
+            pinned.clear();
+            space.collect_pinned_tab_ids(&mut pinned);
+            for id in &pinned {
+                if let Some(t) = data.tabs.get(id) {
+                    let sub = format!("{} · {}", space.name, display_host(&t.url));
+                    ix.push(PaletteTarget::Tab(*id), "Pinned", 220 + bonus, t.display_title(), sub, &t.url);
+                }
+            }
+        }
+        ix.pin_range = pins_start..ix.entries.len();
+
+        for space in &data.spaces {
+            let bonus = if space.id == data.active_space_id { ACTIVE_BONUS } else { 0 };
+            ix.push_folders(&space.pinned, space, bonus);
+            let title = format!("{}  {}", space.icon, space.name);
+            ix.push_titled(PaletteTarget::Space(space.id), "Space", 170 + bonus, title, "Switch Space".into(), &space.name, "");
         }
         for p in &data.profiles {
             ix.push(PaletteTarget::Profile(p.id), "Profile", 160, &p.name, "Switch Profile".into(), "");
@@ -468,11 +580,34 @@ impl PaletteIndex {
         for d in &data.downloads {
             ix.push(PaletteTarget::Download(d.id), "Download", 110, &d.filename, d.url.clone(), &d.url);
         }
+        let history_start = ix.entries.len();
         for h in data.history.iter().rev().take(HISTORY_CAP) {
             let title = if h.title.is_empty() { display_host(&h.url) } else { h.title.clone() };
             let base = h.visit_count.min(20) as i32 * 5;
             ix.push_titled(PaletteTarget::History(h.url.clone()), "History", base, title, h.url.clone(), &h.title, &h.url);
         }
+        ix.history_range = history_start..ix.entries.len();
+
+        let closed_start = ix.entries.len();
+        for (recency, archived) in data.archived.iter().rev().take(250).enumerate() {
+            let title = if archived.title.trim().is_empty() {
+                display_host(&archived.url)
+            } else {
+                archived.title.clone()
+            };
+            let sub = format!("Restore · {}", display_host(&archived.url));
+            let base = 300 - (recency as i32).min(250);
+            ix.push_titled(
+                PaletteTarget::Archived(archived.id),
+                "Closed",
+                base,
+                title,
+                sub,
+                &archived.title,
+                &archived.url,
+            );
+        }
+        ix.closed_range = closed_start..ix.entries.len();
         ix
     }
 
@@ -503,12 +638,32 @@ impl PaletteIndex {
     /// Fills `out` with up to `limit` `(score, entry index)` hits, best first; ties break on index,
     /// so results are deterministic. No allocation once `out` has capacity for every match.
     pub fn query(&self, query: &str, limit: usize, out: &mut Vec<(i32, u32)>) {
-        self.query_range(query, limit, 0..self.entries.len(), out);
+        self.query_range(query, limit, 0..self.closed_range.start, out);
     }
 
     /// Queries only `PaletteTarget::Action` entries without scanning tabs or history.
     pub fn query_actions(&self, query: &str, limit: usize, out: &mut Vec<(i32, u32)>) {
         self.query_range(query, limit, self.action_range.clone(), out);
+    }
+
+    /// Queries only open Today tabs (`@tabs`).
+    pub fn query_tabs(&self, query: &str, limit: usize, out: &mut Vec<(i32, u32)>) {
+        self.query_range(query, limit, self.tab_range.clone(), out);
+    }
+
+    /// Queries only Favorites & Pinned tabs (`@pins`).
+    pub fn query_pins(&self, query: &str, limit: usize, out: &mut Vec<(i32, u32)>) {
+        self.query_range(query, limit, self.pin_range.clone(), out);
+    }
+
+    /// Queries only History entries (`@history`).
+    pub fn query_history(&self, query: &str, limit: usize, out: &mut Vec<(i32, u32)>) {
+        self.query_range(query, limit, self.history_range.clone(), out);
+    }
+
+    /// Queries only recently closed / archived tabs (`@closed`).
+    pub fn query_closed(&self, query: &str, limit: usize, out: &mut Vec<(i32, u32)>) {
+        self.query_range(query, limit, self.closed_range.clone(), out);
     }
 
     fn query_range(
@@ -563,6 +718,7 @@ impl PaletteIndex {
                 None => CommandKind::Action(BrowserAction::OpenSettings),
             },
             PaletteTarget::History(url) => CommandKind::OpenHistory(url.clone()),
+            PaletteTarget::Archived(id) => CommandKind::RestoreArchived(*id),
             PaletteTarget::Download(_) => CommandKind::Action(BrowserAction::OpenDownloads),
             PaletteTarget::Extension(_) => CommandKind::Action(BrowserAction::OpenExtensions),
             PaletteTarget::Settings(_) => CommandKind::Action(BrowserAction::OpenSettings),
@@ -671,5 +827,45 @@ mod tests {
         let again = hits.clone();
         index.query("zebra docs", 5, &mut hits);
         assert_eq!(hits, again);
+    }
+
+    #[test]
+    fn scope_prefixes_filter_tabs_pins_history_and_closed() {
+        use crate::model::{ArchivedTab, HistoryEntry};
+        let mut data = BrowserData::default_workspace();
+        let active_space = data.active_space_id;
+        let active_profile = data.active_profile().id;
+        data.history.push(HistoryEntry {
+            url: "https://history-only.example/docs".into(),
+            title: "History Only".into(),
+            visited_at: chrono::Utc::now(),
+            visit_count: 3,
+        });
+        let archived_id = uuid::Uuid::new_v4();
+        data.archived.push(ArchivedTab {
+            id: archived_id,
+            space_id: active_space,
+            profile_id: active_profile,
+            url: "https://closed-tab.example/guide".into(),
+            title: "Closed Guide".into(),
+            archived_at: chrono::Utc::now(),
+        });
+
+        let tabs = query_command_bar(&data, "@tabs");
+        assert!(!tabs.is_empty());
+        assert!(tabs.iter().all(|i| i.badge == "Switch Tab"));
+
+        let pins = query_command_bar(&data, "@pins");
+        assert!(!pins.is_empty());
+        assert!(pins.iter().all(|i| i.badge == "Favorite" || i.badge == "Pinned"));
+
+        let hist = query_command_bar(&data, "@history only");
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0].badge, "History");
+
+        let closed = query_command_bar(&data, "@closed guide");
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].badge, "Closed");
+        assert_eq!(closed[0].kind, CommandKind::RestoreArchived(archived_id));
     }
 }

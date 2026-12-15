@@ -50,6 +50,9 @@ pub struct SettingsInputs {
     pub new_pw_pass: Entity<TextField>,
     pub history_search: Entity<TextField>,
     pub adblock_rule: Entity<TextField>,
+    pub adblock_test_url: Entity<TextField>,
+    pub adblock_test_host: Entity<TextField>,
+    pub adblock_locale_dismissed: bool,
     pub filter_list_url: Entity<TextField>,
     pub import_csv_path: Entity<TextField>,
     pub import_folder_path: Entity<TextField>,
@@ -182,6 +185,23 @@ impl SettingsInputs {
             }
         });
 
+        let adblock_test_url = cx.new(|cx| {
+            TextField::new("https://doubleclick.net/ad.js", false, window, cx)
+        });
+        let adblock_test_host = cx.new(|cx| {
+            TextField::new("Optional page host (e.g. example.com)", false, window, cx)
+        });
+        let sub_ab_test_url = cx.subscribe_in(&adblock_test_url, window, |_, _, ev, _, cx| {
+            if matches!(ev, TextFieldEvent::Changed(_) | TextFieldEvent::Submit(_)) {
+                cx.notify();
+            }
+        });
+        let sub_ab_test_host = cx.subscribe_in(&adblock_test_host, window, |_, _, ev, _, cx| {
+            if matches!(ev, TextFieldEvent::Changed(_) | TextFieldEvent::Submit(_)) {
+                cx.notify();
+            }
+        });
+
         let media_exclude_host = cx.new(|cx| {
             TextField::new("e.g. twitch.tv or discord.com", false, window, cx)
         });
@@ -213,6 +233,9 @@ impl SettingsInputs {
             adblock_rule: cx.new(|cx| {
                 TextField::new("||ads.example.com^ or ##.banner", false, window, cx)
             }),
+            adblock_test_url,
+            adblock_test_host,
+            adblock_locale_dismissed: false,
             filter_list_url: cx.new(|cx| {
                 TextField::new("https://example.com/list.txt or C:\\path\\list.txt", false, window, cx)
             }),
@@ -285,6 +308,8 @@ impl SettingsInputs {
                 sub_ext_store,
                 sub_atc,
                 sub_live_folder,
+                sub_ab_test_url,
+                sub_ab_test_host,
                 sub_media_exclude,
             ],
         )
@@ -350,6 +375,8 @@ impl SettingsInputs {
                 &self.new_pw_pass,
                 &self.history_search,
                 &self.adblock_rule,
+                &self.adblock_test_url,
+                &self.adblock_test_host,
                 &self.filter_list_url,
                 &self.import_csv_path,
                 &self.import_folder_path,

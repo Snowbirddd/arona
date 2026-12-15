@@ -131,6 +131,48 @@ pub const PRESET_FILTER_LISTS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Returns the matching preset filter list `(name, url, description)` for a BCP-47 locale tag, if any.
+pub fn recommended_regional_list_for_tag(tag: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    let lang = tag.trim().split(['-', '_']).next()?.to_ascii_lowercase();
+    let preset_name = match lang.as_str() {
+        "de" => "EasyList Germany",
+        _ => return None,
+    };
+    PRESET_FILTER_LISTS
+        .iter()
+        .copied()
+        .find(|(name, _, _)| *name == preset_name)
+}
+
+/// Detects the current user's UI BCP-47 locale tag (e.g. `de-DE`, `en-US`).
+pub fn detect_ui_locale_tag() -> Option<String> {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetUserDefaultLocaleName(lpLocaleName: *mut u16, cchLocaleName: i32) -> i32;
+        }
+        let mut buf = [0u16; 85];
+        let len = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
+        if len > 1 {
+            let tag = String::from_utf16_lossy(&buf[..(len as usize - 1)]);
+            let trimmed = tag.trim().to_owned();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.split('.').next().unwrap_or("").trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.replace('_', "-"));
+            }
+        }
+    }
+    None
+}
+
 /// Defaults: EasyList + EasyPrivacy, present but disabled.
 pub fn default_subscriptions() -> Vec<FilterSubscription> {
     vec![
@@ -538,5 +580,14 @@ mod tests {
         assert!(third.contains("exceeds"));
 
         server.join().unwrap();
+    }
+
+    #[test]
+    fn recommended_regional_list_matches_locale_language() {
+        let de = recommended_regional_list_for_tag("de-DE").expect("de-DE should match");
+        assert_eq!(de.0, "EasyList Germany");
+        assert!(recommended_regional_list_for_tag("de_AT").is_some());
+        assert!(recommended_regional_list_for_tag("en-US").is_none());
+        assert!(recommended_regional_list_for_tag("").is_none());
     }
 }

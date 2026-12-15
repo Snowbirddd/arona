@@ -1,6 +1,8 @@
 param(
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
-    [switch]$IncludeWebGpu
+    [switch]$IncludeWebGpu,
+    [string]$CertThumbprint = $env:ARONA_SIGN_THUMBPRINT,
+    [string]$TimestampServer = 'http://timestamp.digicert.com'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -55,7 +57,23 @@ $ResPath = Join-Path $StageDir 'arona.res'
 New-Item -ItemType Directory -Path $PayloadDir -Force | Out-Null
 
 try {
-    Copy-Item $ReleaseExe (Join-Path $PayloadDir 'arona.exe') -Force
+    $StagedExe = Join-Path $PayloadDir 'arona.exe'
+    Copy-Item $ReleaseExe $StagedExe -Force
+    if ($CertThumbprint) {
+        $signtool = Get-Command signtool.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+        if (-not $signtool) {
+            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+                Sort-Object FullName -Descending |
+                Select-Object -First 1 -ExpandProperty Source
+        }
+        if (-not $signtool) {
+            throw "signtool.exe not found, cannot sign with CertThumbprint=$CertThumbprint"
+        }
+        & $signtool sign /sha1 $CertThumbprint /fd SHA256 /tr $TimestampServer /td SHA256 $StagedExe
+        if ($LASTEXITCODE -ne 0) {
+            throw "signtool.exe failed on $StagedExe (exit $LASTEXITCODE)"
+        }
+    }
     Copy-Item $IcoFile (Join-Path $PayloadDir 'arona.ico') -Force
     Copy-Item $InstallPs1 (Join-Path $PayloadDir 'install.ps1') -Force
     Copy-Item $UninstallPs1 (Join-Path $PayloadDir 'uninstall.ps1') -Force

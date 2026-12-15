@@ -4,6 +4,8 @@
 //! Every field is optional and parses leniently: a wrong type or unknown value becomes the default
 //! and numbers are clamped, so this data can never make `store::load_checked` reject a workspace.
 
+use std::sync::OnceLock;
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -327,7 +329,49 @@ pub fn ensure_contrast(fg: u32, bg: u32, min: f32) -> u32 {
 
 /// Built-in defaults, then legacy fields, then the Space theme, then global colour pins, then the
 /// Space's own pins, then clamps. A Space that does not exist resolves the active one.
+static OS_REDUCED_MOTION: OnceLock<bool> = OnceLock::new();
+
+#[cfg(windows)]
+fn query_os_reduced_motion() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    };
+    let mut anim_enabled: i32 = 1;
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&mut anim_enabled as *mut i32).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .is_ok();
+    ok && anim_enabled == 0
+}
+
+#[cfg(not(windows))]
+fn query_os_reduced_motion() -> bool {
+    false
+}
+
+/// Cached OS animation preference (`true` when OS animations are disabled).
+pub fn os_prefers_reduced_motion() -> bool {
+    *OS_REDUCED_MOTION.get_or_init(|| {
+        if cfg!(test) {
+            false
+        } else {
+            query_os_reduced_motion()
+        }
+    })
+}
+
+/// Resolves the live token bag for one Space (`sidebar_w`, colours, motion, NTP, etc.).
 pub fn resolve(data: &BrowserData, space_id: SpaceId) -> Tokens {
+    resolve_with_os_motion(data, space_id, os_prefers_reduced_motion())
+}
+
+/// Pure resolver accepting an explicit OS reduced-motion baseline (`SPI_GETCLIENTAREAANIMATION`).
+pub fn resolve_with_os_motion(data: &BrowserData, space_id: SpaceId, os_reduced: bool) -> Tokens {
     let fallback;
     let theme = match data.spaces.iter().find(|s| s.id == space_id).or_else(|| data.active_space()) {
         Some(space) => &space.theme,
@@ -400,7 +444,7 @@ pub fn resolve(data: &BrowserData, space_id: SpaceId) -> Tokens {
             .font_family
             .or_else(|| data.retard_mode.then(|| "Comic Sans MS".to_owned())),
         duration_scale: value(a.duration_scale, DURATION_SCALE),
-        reduced_motion: a.reduced_motion.unwrap_or(false),
+        reduced_motion: a.reduced_motion.unwrap_or(os_reduced),
         ntp_show_favorites: theme.ntp.show_favorites.or(a.ntp.show_favorites).unwrap_or(true),
         ntp_show_history: theme.ntp.show_history.or(a.ntp.show_history).unwrap_or(true),
         ntp_show_clock: theme.ntp.show_clock.or(a.ntp.show_clock).unwrap_or(true),
@@ -791,5 +835,21 @@ mod tests {
         assert!(import_pack(r#"{"format":"other","version":1,"name":"x"}"#).is_err());
         assert!(import_pack(r#"{"format":"arona-appearance","version":99,"name":"x"}"#).is_err());
         assert!(import_pack("not json").is_err());
+    }
+
+    #[test]
+    fn reduced_motion_tri_state_respects_os_default_and_explicit_override() {
+        let mut data = BrowserData::default_workspace();
+        let sid = data.active_space_id;
+
+        data.appearance.reduced_motion = None;
+        assert!(!resolve_with_os_motion(&data, sid, false).reduced_motion);
+        assert!(resolve_with_os_motion(&data, sid, true).reduced_motion);
+
+        data.appearance.reduced_motion = Some(false);
+        assert!(!resolve_with_os_motion(&data, sid, true).reduced_motion);
+
+        data.appearance.reduced_motion = Some(true);
+        assert!(resolve_with_os_motion(&data, sid, false).reduced_motion);
     }
 }

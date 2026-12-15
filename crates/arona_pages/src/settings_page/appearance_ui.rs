@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use super::general::{choice_group, setting_row};
-use super::{card_note, card_title, pill_btn, section_card};
+use super::{card_note, card_title, pill_btn, section_card, toggle_row};
 use crate::PagesView;
 use crate::color_picker::{format_hex_color, parse_hex_color};
 use crate::theme_util::{hex_rgba, ink, subtle_white, to_gpui_rgba};
@@ -200,7 +200,10 @@ pub(super) fn render_toolbar_layout_card(
     theme: &SpaceTheme,
     cx: &mut Context<PagesView>,
 ) -> AnyElement {
-    let active_layout = win.controller.read(cx).data.effective_toolbar_layout();
+    let (active_layout, hover_expand) = {
+        let data = &win.controller.read(cx).data;
+        (data.effective_toolbar_layout(), data.collapsed_sidebar_hover_expand)
+    };
     let options: [(ToolbarLayout, &'static str, &'static str, &'static str); 3] = [
         (
             ToolbarLayout::SingleToolbar,
@@ -264,6 +267,21 @@ pub(super) fn render_toolbar_layout_card(
             theme,
         ))
         .child(div().flex().flex_wrap().gap(px(14.)).children(cards))
+        .child(toggle_row(
+            "set-collapsed-hover-expand",
+            "Expand collapsed sidebar on hover",
+            "Hovering the compact icon rail smoothly expands the full sidebar.",
+            hover_expand,
+            theme,
+            |this, _, _, cx| {
+                this.controller.update(cx, |c, cx| {
+                    c.data.collapsed_sidebar_hover_expand = !c.data.collapsed_sidebar_hover_expand;
+                    c.mark_dirty(cx);
+                    cx.notify();
+                });
+            },
+            cx,
+        ))
         .into_any_element()
 }
 
@@ -386,16 +404,32 @@ pub(super) fn render_appearance_extra_cards(
     })
     .collect();
 
-    let reduced = ap.reduced_motion.unwrap_or(false);
+    let reduced_opt = ap.reduced_motion;
+    let os_reduced = arona_core::appearance::os_prefers_reduced_motion();
     let reduced_ctrl = div()
         .flex()
         .items_center()
         .gap(px(6.))
         .child(
-            pill_btn("set-red-mot-off", "Off", !reduced, theme).on_click(cx.listener(
+            pill_btn(
+                "set-red-mot-auto",
+                if os_reduced { "System (On)" } else { "System (Off)" },
+                reduced_opt.is_none(),
+                theme,
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.controller.update(cx, |c, cx| {
+                    c.data.appearance.reduced_motion = None;
+                    c.save_now();
+                    cx.notify();
+                });
+            })),
+        )
+        .child(
+            pill_btn("set-red-mot-off", "Off", reduced_opt == Some(false), theme).on_click(cx.listener(
                 |this, _: &ClickEvent, _, cx| {
                     this.controller.update(cx, |c, cx| {
-                        c.data.appearance.reduced_motion = None;
+                        c.data.appearance.reduced_motion = Some(false);
                         c.save_now();
                         cx.notify();
                     });
@@ -403,7 +437,7 @@ pub(super) fn render_appearance_extra_cards(
             )),
         )
         .child(
-            pill_btn("set-red-mot-on", "On", reduced, theme).on_click(cx.listener(
+            pill_btn("set-red-mot-on", "On", reduced_opt == Some(true), theme).on_click(cx.listener(
                 |this, _: &ClickEvent, _, cx| {
                     this.controller.update(cx, |c, cx| {
                         c.data.appearance.reduced_motion = Some(true);

@@ -113,40 +113,75 @@ impl BrowserController {
         }
     }
 
-    /// Asks Windows (Hello / PIN / password) to confirm the user before the vault reveals,
-    /// copies or exports a secret; a success stays valid for 5 minutes.
-    pub(super) fn reauth_ok(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Asks Windows (Hello / PIN / password) asynchronously to confirm the user before the vault
+    /// reveals, copies or exports a secret; a success stays valid for 5 minutes.
+    pub(super) fn with_reauth(
+        &mut self,
+        cx: &mut Context<Self>,
+        on_ok: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
         if self.reauth_until.is_some_and(|t| t > std::time::Instant::now()) {
-            return true;
+            on_ok(self, cx);
+            return;
+        }
+        #[cfg(not(windows))]
+        {
+            self.reauth_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(300));
+            on_ok(self, cx);
         }
         #[cfg(windows)]
-        let ok = verify_os_user();
-        #[cfg(not(windows))]
-        let ok = true;
-        if ok {
-            self.reauth_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(300));
-        } else {
-            self.show_toast("Windows sign-in was not confirmed", cx);
+        {
+            if self.reauth_in_flight {
+                return;
+            }
+            let hwnd = self.main_hwnd.and_then(|h| match h {
+                arona_engine::ParentWindowHandle::Win32(raw) => Some(raw),
+                _ => None,
+            });
+            self.reauth_in_flight = true;
+            let (tx, rx) = flume::bounded(1);
+            std::thread::spawn(move || {
+                let _ = tx.send(verify_os_user(hwnd));
+            });
+            cx.spawn(async move |this, cx| {
+                let ok = rx.recv_async().await.unwrap_or(false);
+                let _ = this.update(cx, |this, cx| {
+                    this.reauth_in_flight = false;
+                    if ok {
+                        this.reauth_until =
+                            Some(std::time::Instant::now() + std::time::Duration::from_secs(300));
+                        on_ok(this, cx);
+                    } else {
+                        this.show_toast("Windows sign-in was not confirmed", cx);
+                    }
+                });
+            })
+            .detach();
         }
-        ok
     }
 
     pub fn toggle_reveal_password(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        if !self.revealed_password_ids.remove(&id) {
-            if !self.reauth_ok(cx) {
-                return;
-            }
-            self.revealed_password_ids.insert(id);
+        if self.revealed_password_ids.remove(&id) {
+            cx.notify();
+            return;
         }
-        cx.notify();
+        self.with_reauth(cx, move |this, cx| {
+            this.revealed_password_ids.insert(id);
+            cx.notify();
+        });
     }
 
     pub fn copy_secret_text(&mut self, label: &str, value: String, cx: &mut Context<Self>) {
-        if label == "password" && !self.reauth_ok(cx) {
-            return;
+        let label = label.to_owned();
+        if label == "password" {
+            self.with_reauth(cx, move |this, cx| {
+                this.write_secret_to_clipboard(value, cx);
+                this.show_toast(format!("Copied {label} (clears in 30 s)"), cx);
+            });
+        } else {
+            self.write_secret_to_clipboard(value, cx);
+            self.show_toast(format!("Copied {label} (clears in 30 s)"), cx);
         }
-        self.write_secret_to_clipboard(value, cx);
-        self.show_toast(format!("Copied {label} (clears in 30 s)"), cx);
     }
 
     /// Copies a secret so Windows keeps it out of Clipboard History / cloud clipboard, and
@@ -426,7 +461,7 @@ impl BrowserController {
 /// Windows Hello / PIN / password prompt for the foreground window. Returns true when the user
 /// confirmed, or when Windows has no sign-in method to ask for (nothing to confirm with).
 #[cfg(windows)]
-fn verify_os_user() -> bool {
+fn verify_os_user(parent_hwnd: Option<isize>) -> bool {
     use windows::Security::Credentials::UI::{
         UserConsentVerifier, UserConsentVerifierAvailability, UserConsentVerificationResult,
     };
@@ -436,30 +471,24 @@ fn verify_os_user() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     use windows::core::{HSTRING, factory};
 
-    // ponytail: blocks the UI thread while the Windows dialog is open (a few seconds); the
-    // verifier runs on its own thread because it needs an initialised WinRT apartment.
-    let hwnd = unsafe { GetForegroundWindow() };
-    let hwnd = hwnd.0 as isize;
-    std::thread::spawn(move || {
-        let hwnd = windows::Win32::Foundation::HWND(hwnd as *mut _);
-        let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
-        let available = UserConsentVerifier::CheckAvailabilityAsync()
-            .and_then(|op| op.join())
-            .ok();
-        if available != Some(UserConsentVerifierAvailability::Available) {
-            return true;
-        }
-        let Ok(interop) = factory::<UserConsentVerifier, IUserConsentVerifierInterop>() else {
-            return true;
-        };
-        let result = unsafe {
-            interop.RequestVerificationForWindowAsync(hwnd, &HSTRING::from("Confirm it's you to use your saved passwords"))
-        }
-        .and_then(|op: windows_future::IAsyncOperation<UserConsentVerificationResult>| op.join());
-        result == Ok(UserConsentVerificationResult::Verified)
-    })
-    .join()
-    .unwrap_or(false)
+    // Runs on a worker thread so the UI thread stays responsive while Windows Hello prompts.
+    let hwnd_raw = parent_hwnd.unwrap_or_else(|| unsafe { GetForegroundWindow() }.0 as isize);
+    let hwnd = windows::Win32::Foundation::HWND(hwnd_raw as *mut _);
+    let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+    let available = UserConsentVerifier::CheckAvailabilityAsync()
+        .and_then(|op| op.join())
+        .ok();
+    if available != Some(UserConsentVerifierAvailability::Available) {
+        return true;
+    }
+    let Ok(interop) = factory::<UserConsentVerifier, IUserConsentVerifierInterop>() else {
+        return true;
+    };
+    let result = unsafe {
+        interop.RequestVerificationForWindowAsync(hwnd, &HSTRING::from("Confirm it's you to use your saved passwords"))
+    }
+    .and_then(|op: windows_future::IAsyncOperation<UserConsentVerificationResult>| op.join());
+    result == Ok(UserConsentVerificationResult::Verified)
 }
 
 /// Puts `text` on the clipboard as CF_UNICODETEXT plus the formats that tell Windows not to keep

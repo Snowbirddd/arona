@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use arona_core::CommandKind;
-use arona_core::commands::{CommandItem, PaletteIndex, PaletteTarget, query_palette};
+use arona_core::commands::{
+    CommandItem, CommandScope, PaletteIndex, PaletteTarget, parse_command_scope, query_palette,
+};
 use arona_core::{DownloadStatus, FolderId, SidebarNode};
 use arona_core::search_suggest::{fetch_suggestions, suggest_url};
 use gpui::{
@@ -54,6 +56,7 @@ pub struct CommandBarWindow {
     hits: Vec<(i32, u32)>,
     selected: usize,
     scroll_handle: ScrollHandle,
+    scope: CommandScope,
     mode: CommandBarMode,
     backdrop: Option<Arc<RenderImage>>,
     page_rect: Option<[f32; 4]>,
@@ -228,6 +231,7 @@ impl CommandBarWindow {
             hits: Vec::new(),
             selected: 0,
             scroll_handle: ScrollHandle::new(),
+            scope: CommandScope::All,
             mode,
             backdrop,
             page_rect,
@@ -242,6 +246,8 @@ impl CommandBarWindow {
     }
 
     fn refresh(&mut self, query: &str, cx: &mut Context<Self>) {
+        let (scope, _) = parse_command_scope(query);
+        self.scope = scope;
         let data = &self.controller.read(cx).data;
         let direct = query_palette(data, &self.index, query, &mut self.hits);
         self.results.clear();
@@ -300,6 +306,9 @@ impl CommandBarWindow {
     fn request_suggestions(&mut self, query: String, cx: &mut Context<Self>) {
         self.suggest_seq += 1;
         let seq = self.suggest_seq;
+        if parse_command_scope(&query).0 != CommandScope::All {
+            return;
+        }
         let data = &self.controller.read(cx).data;
         let engine = data.active_profile().search_engine.clone();
         if !data.search_suggestions || suggest_url(&engine, &query).is_none() {
@@ -594,7 +603,28 @@ impl Render for CommandBarWindow {
                             theme.sidebar_bg,
                         )
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(self.input.clone())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .when_some(self.scope.chip_label(), |d, chip| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .px(px(8.))
+                                            .py(px(4.))
+                                            .rounded_md()
+                                            .bg(hex_rgba(theme.accent, 0.2))
+                                            .border_1()
+                                            .border_color(hex_rgba(theme.accent, 0.55))
+                                            .text_xs()
+                                            .text_color(hex_rgba(theme.text_primary, 0.96))
+                                            .child(chip),
+                                    )
+                                })
+                                .child(div().flex_1().min_w_0().child(self.input.clone())),
+                        )
                         .child(
                             div()
                                 .id("cmd-list")
@@ -613,7 +643,14 @@ impl Render for CommandBarWindow {
                                             .py(px(18.))
                                             .text_xs()
                                             .text_color(hex_rgba(theme.text_muted, 0.85))
-                                            .child("No matching tabs or commands"),
+                                            .child(match self.scope {
+                                                CommandScope::Closed => "No recently closed tabs match",
+                                                CommandScope::Tabs => "No open tabs match",
+                                                CommandScope::Pins => "No favorites or pinned tabs match",
+                                                CommandScope::History => "No history entries match",
+                                                CommandScope::Actions => "No browser commands match",
+                                                CommandScope::All => "No matching tabs or commands",
+                                            }),
                                     )
                                 })
                                 .children(rows),
@@ -629,7 +666,7 @@ impl Render for CommandBarWindow {
                                 .border_color(hex_rgba(theme.border, 0.5))
                                 .text_xs()
                                 .text_color(hex_rgba(theme.text_muted, 0.85))
-                                .child("Enter Open  ·  Shift+Enter Split  ·  Alt+Enter Peek")
+                                .child("Enter Open  ·  Shift+Enter Split  ·  Alt+Enter Peek  ·  @tabs @pins @history @closed >")
                                 .child("Esc"),
                         )
                         .with_animation(

@@ -73,8 +73,8 @@ fn embed_windows_resources(manifest_dir: &Path, out_dir: &Path) {
         return;
     }
 
-    let Some(rc_exe) = find_rc_exe() else {
-        println!("cargo:warning=Windows SDK rc.exe not found; skipping Windows icon embedding");
+    let Some((rc_exe, is_llvm_rc)) = find_rc_exe() else {
+        println!("cargo:warning=Windows SDK rc.exe / llvm-rc not found; skipping Windows icon embedding");
         return;
     };
 
@@ -90,15 +90,26 @@ fn embed_windows_resources(manifest_dir: &Path, out_dir: &Path) {
 
     let res_path = out_dir.join("arona.res");
 
-    let status = Command::new(&rc_exe)
-        .current_dir(&assets_dir)
-        .arg("/nologo")
-        .arg("/i")
-        .arg(&assets_dir)
-        .arg("/fo")
-        .arg(&res_path)
-        .arg(&generated_rc_path)
-        .status();
+    let mut cmd = Command::new(&rc_exe);
+    cmd.current_dir(&assets_dir);
+    if is_llvm_rc {
+        // `llvm-rc` has no `/nologo` flag and needs `/no-preprocess` when no external `clang` preprocessor
+        // is guaranteed; `arona_generated.rc` contains no `#include` or macro directives.
+        cmd.arg("/no-preprocess")
+            .arg("/I")
+            .arg(&assets_dir)
+            .arg("/FO")
+            .arg(&res_path)
+            .arg(&generated_rc_path);
+    } else {
+        cmd.arg("/nologo")
+            .arg("/i")
+            .arg(&assets_dir)
+            .arg("/fo")
+            .arg(&res_path)
+            .arg(&generated_rc_path);
+    }
+    let status = cmd.status();
 
     match status {
         Ok(s) if s.success() && res_path.is_file() => {
@@ -223,18 +234,28 @@ fn copy_if_changed(src: &Path, dst: &Path) {
     let _ = fs::copy(src, dst);
 }
 
-fn find_rc_exe() -> Option<PathBuf> {
+fn find_rc_exe() -> Option<(PathBuf, bool)> {
     if Command::new("rc.exe").arg("/?").output().is_ok() {
-        return Some(PathBuf::from("rc.exe"));
+        return Some((PathBuf::from("rc.exe"), false));
     }
 
     let kits_bin = Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin");
-    let entries = fs::read_dir(kits_bin).ok()?;
-    let mut candidates: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path().join("x64").join("rc.exe"))
-        .filter(|p| p.is_file())
-        .collect();
-    candidates.sort();
-    candidates.pop()
+    if let Ok(entries) = fs::read_dir(kits_bin) {
+        let mut candidates: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path().join("x64").join("rc.exe"))
+            .filter(|p| p.is_file())
+            .collect();
+        candidates.sort();
+        if let Some(rc) = candidates.pop() {
+            return Some((rc, false));
+        }
+    }
+
+    for candidate in ["llvm-rc", "llvm-rc.exe", "/usr/local/bin/llvm-rc", "/usr/bin/llvm-rc"] {
+        if Command::new(candidate).arg("/?").output().is_ok() {
+            return Some((PathBuf::from(candidate), true));
+        }
+    }
+    None
 }

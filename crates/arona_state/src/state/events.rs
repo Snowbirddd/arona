@@ -568,6 +568,9 @@ impl BrowserController {
                     self.open_url_in_new_tab(url, true, cx);
                 }
             }
+            CommandKind::RestoreArchived(archived_id) => {
+                self.restore_archived_tab(archived_id, cx);
+            }
             CommandKind::Action(action) => self.execute_action(action, cx),
         }
     }
@@ -607,6 +610,7 @@ impl BrowserController {
             BrowserAction::OpenBoostStudio => self.toggle_drawer(DrawerTab::BoostStudio, cx),
             BrowserAction::OpenAdblockPanel => self.toggle_drawer(DrawerTab::Adblock, cx),
             BrowserAction::OpenSpaceTheme => self.toggle_drawer(DrawerTab::SpaceTheme, cx),
+            BrowserAction::ResetAppearance => self.reset_appearance_to_defaults(cx),
             BrowserAction::OpenLibrary => self.toggle_drawer(DrawerTab::Library, cx),
             BrowserAction::OpenDownloads => self.open_downloads_page(cx),
             BrowserAction::OpenEasels => self.open_easels_page(cx),
@@ -632,6 +636,8 @@ impl BrowserController {
             BrowserAction::SleepInactiveTabs => self.sleep_all_inactive_tabs(cx),
             BrowserAction::CopyAllTabUrls => self.copy_all_tab_urls(cx),
             BrowserAction::ReopenClosedTab => self.reopen_last_archived(cx),
+            BrowserAction::SaveSessionSnapshot => self.save_session_snapshot(cx),
+            BrowserAction::RestoreLastSessionSnapshot => self.restore_last_session_snapshot(cx),
             BrowserAction::CopyCurrentUrl => self.copy_active_url(cx),
             BrowserAction::CaptureScreenshot => self.capture_active_tab_screenshot(cx),
             BrowserAction::ToggleReaderMode => self.toggle_reader_mode(cx),
@@ -793,6 +799,7 @@ impl BrowserController {
             ShortcutKey::Print => self.execute_action(BrowserAction::PrintPage, cx),
             ShortcutKey::ToggleFullscreen => self.execute_action(BrowserAction::ToggleFullscreen, cx),
             ShortcutKey::OpenHistory => self.open_history_page(cx),
+            ShortcutKey::ResetAppearance => self.reset_appearance_to_defaults(cx),
             ShortcutKey::Escape => {
                 if let Some(peek_tid) = self.inline_peek.as_ref().map(|p| p.tab_id) {
                     self.close_peek_session(peek_tid, cx);
@@ -818,6 +825,13 @@ impl BrowserController {
                 }
             }
         }
+    }
+
+    pub fn reset_appearance_to_defaults(&mut self, cx: &mut Context<Self>) {
+        arona_core::appearance::reset_all(&mut self.data);
+        self.mark_dirty(cx);
+        self.show_toast("Appearance reset to defaults", cx);
+        cx.notify();
     }
 
     pub fn handle_web_event(&mut self, event: WebEvent, cx: &mut Context<Self>) {

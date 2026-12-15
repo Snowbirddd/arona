@@ -608,7 +608,56 @@ impl BrowserController {
 
     pub fn reopen_last_archived(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.data.reopen_last_archived() {
-            self.record_mru(id);
+            self.activate_restored_tab(id, cx);
+        } else {
+            self.show_toast("No closed tabs to reopen", cx);
+        }
+    }
+
+    pub fn restore_archived_tab(&mut self, archived_id: uuid::Uuid, cx: &mut Context<Self>) {
+        if let Some(id) = self.data.restore_archived(archived_id) {
+            self.activate_restored_tab(id, cx);
+        } else {
+            self.show_toast("Archived tab is no longer available", cx);
+        }
+    }
+
+    fn activate_restored_tab(&mut self, id: TabId, cx: &mut Context<Self>) {
+        self.record_mru(id);
+        self.settings_page_open = self
+            .data
+            .active_tab()
+            .is_some_and(|t| arona_core::url_util::is_settings_url(&t.url));
+        self.downloads_page_open = self
+            .data
+            .active_tab()
+            .is_some_and(|t| arona_core::url_util::is_downloads_url(&t.url));
+        self.mark_dirty(cx);
+        self.ensure_visible_views_created();
+        self.engine.focus_view(id);
+        cx.notify();
+    }
+
+    pub fn save_session_snapshot(&mut self, cx: &mut Context<Self>) {
+        if let Some(snap) = self.data.save_session_snapshot(None) {
+            let count = snap.urls.len();
+            let name = snap.name;
+            self.mark_dirty(cx);
+            self.show_toast(format!("Saved session \"{name}\" ({count} tabs)"), cx);
+        } else {
+            self.show_toast("No tabs to snapshot", cx);
+        }
+    }
+
+    pub fn restore_last_session_snapshot(&mut self, cx: &mut Context<Self>) {
+        if let Some((name, created)) = self.data.restore_last_session_snapshot() {
+            let count = created.len();
+            for id in &created {
+                self.record_mru(*id);
+            }
+            if let Some(&last) = created.last() {
+                self.engine.focus_view(last);
+            }
             self.settings_page_open = self
                 .data
                 .active_tab()
@@ -619,10 +668,10 @@ impl BrowserController {
                 .is_some_and(|t| arona_core::url_util::is_downloads_url(&t.url));
             self.mark_dirty(cx);
             self.ensure_visible_views_created();
-            self.engine.focus_view(id);
+            self.show_toast(format!("Restored \"{name}\" ({count} tabs)"), cx);
             cx.notify();
         } else {
-            self.show_toast("No closed tabs to reopen", cx);
+            self.show_toast("No saved session snapshot", cx);
         }
     }
 

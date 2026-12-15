@@ -7,7 +7,27 @@ pub(super) fn render_adblock_section(
     theme: &SpaceTheme,
     cx: &mut Context<PagesView>,
 ) -> Div {
-    let (adblock_enabled, extra, subs, allowlist, rules, log_entries, active_blocked, total_rules) = {
+    let (
+        adblock_enabled,
+        extra,
+        subs,
+        allowlist,
+        rules,
+        log_entries,
+        active_blocked,
+        total_rules,
+        tester_result,
+    ) = {
+        let test_url_raw = win
+            .settings_inputs
+            .as_ref()
+            .map(|s| s.adblock_test_url.read(cx).text().trim().to_owned())
+            .unwrap_or_default();
+        let test_host_raw = win
+            .settings_inputs
+            .as_ref()
+            .map(|s| s.adblock_test_host.read(cx).text().trim().to_owned())
+            .unwrap_or_default();
         let ctrl = win.controller.read(cx);
         let active_blocked: usize = ctrl.tab_blocked_counts.values().copied().sum();
         let total_rules: usize = ctrl
@@ -20,6 +40,7 @@ pub(super) fn render_adblock_section(
             + ctrl.data.adblock_rules.len();
         let log_entries: Vec<arona_core::adblock::AdblockLogEntry> =
             ctrl.adblock_log.iter().take(40).cloned().collect();
+        let tester_result = evaluate_rule_tester(&ctrl.adblock.read(), &test_url_raw, &test_host_raw);
         (
             ctrl.data.active_profile().adblock_enabled,
             ctrl.data.adblock_extra.clone(),
@@ -29,7 +50,23 @@ pub(super) fn render_adblock_section(
             log_entries,
             active_blocked,
             total_rules,
+            tester_result,
         )
+    };
+
+    let locale_dismissed = win
+        .settings_inputs
+        .as_ref()
+        .is_some_and(|s| s.adblock_locale_dismissed);
+    let regional_suggestion = if locale_dismissed {
+        None
+    } else {
+        arona_core::filter_lists::detect_ui_locale_tag().and_then(|tag| {
+            let (name, url, _) =
+                arona_core::filter_lists::recommended_regional_list_for_tag(&tag)?;
+            let already = subs.iter().any(|s| s.url == url && s.enabled);
+            (!already).then(|| (tag, name.to_owned(), url.to_owned()))
+        })
     };
 
     let preset_rows: Vec<_> = arona_core::filter_lists::PRESET_FILTER_LISTS
@@ -302,7 +339,17 @@ pub(super) fn render_adblock_section(
         })
         .collect();
 
-    let rule_input = win.settings_inputs.as_ref().map(|s| s.adblock_rule.clone());
+    let (rule_input, test_url_input, test_host_input) = win
+        .settings_inputs
+        .as_ref()
+        .map(|s| {
+            (
+                Some(s.adblock_rule.clone()),
+                Some(s.adblock_test_url.clone()),
+                Some(s.adblock_test_host.clone()),
+            )
+        })
+        .unwrap_or((None, None, None));
 
     div()
         .flex()
@@ -430,6 +477,54 @@ pub(super) fn render_adblock_section(
                             ),
                         ),
                 )
+                .when_some(regional_suggestion, |d, (tag, name, url)| {
+                    let name_enable = name.clone();
+                    let url_enable = url.clone();
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.))
+                            .px(px(12.))
+                            .py(px(8.))
+                            .rounded_md()
+                            .bg(hex_rgba(theme.accent, 0.14))
+                            .border_1()
+                            .border_color(hex_rgba(theme.accent, 0.45))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(hex_rgba(ink(0xF5F6FA, false), 0.96))
+                                    .child(format!(
+                                        "Locale ({tag}) detected — enable {name} for regional ads"
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        pill_btn("ab-locale-enable", &format!("Enable {name}"), true, theme)
+                                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                                this.controller.update(cx, |c, cx| {
+                                                    c.toggle_preset_filter_list(&name_enable, &url_enable, cx);
+                                                });
+                                            })),
+                                    )
+                                    .child(
+                                        pill_btn("ab-locale-dismiss", "Dismiss", false, theme)
+                                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                                if let Some(inputs) = this.settings_inputs.as_mut() {
+                                                    inputs.adblock_locale_dismissed = true;
+                                                    cx.notify();
+                                                }
+                                            })),
+                                    ),
+                            ),
+                    )
+                })
                 .child(card_note(
                     "Ready-made lists of ads and trackers to block. Turn on the ones you want; they are downloaded and kept on this computer.",
                     theme,
@@ -472,6 +567,60 @@ pub(super) fn render_adblock_section(
                 })
                 .when(!rule_rows.is_empty(), |d| {
                     d.child(div().flex().flex_col().gap(px(4.)).children(rule_rows))
+                }),
+        )
+        .child(
+            section_card(theme)
+                .child(card_title("Live rule tester", theme))
+                .child(card_note(
+                    "Paste any request URL (and optional page host) to inspect how active lists and custom rules classify it.",
+                    theme,
+                ))
+                .when_some(test_url_input.zip(test_host_input), |d, (url_tf, host_tf)| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(url_tf)
+                            .child(host_tf),
+                    )
+                })
+                .when_some(tester_result, |d, (label, badge_color, detail)| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .px(px(10.))
+                            .py(px(8.))
+                            .rounded_md()
+                            .bg(hex_rgba(linear_ctrl(), 0.72))
+                            .border_1()
+                            .border_color(subtle_white(0.06))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .rounded_sm()
+                                    .bg(hex_rgba(badge_color, 0.18))
+                                    .border_1()
+                                    .border_color(hex_rgba(badge_color, 0.45))
+                                    .text_size(spx(11.))
+                                    .text_color(hex_rgba(ink(0xF5F6FA, false), 0.98))
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .truncate()
+                                    .text_color(hex_rgba(ink(0xE2E6F0, false), 0.94))
+                                    .child(detail),
+                            ),
+                    )
                 }),
         )
         .child(
@@ -519,4 +668,54 @@ pub(super) fn render_adblock_section(
 fn clean_host(raw: &str) -> String {
     let lower = raw.trim().to_ascii_lowercase();
     lower.strip_prefix("www.").unwrap_or(&lower).to_owned()
+}
+
+fn evaluate_rule_tester(
+    engine: &arona_core::AdblockEngine,
+    raw_url: &str,
+    raw_host: &str,
+) -> Option<(&'static str, u32, String)> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized_url = if trimmed.contains("://") {
+        trimmed.to_owned()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let host = clean_host(raw_host);
+    let (decision, rule) = engine.check_network_with_rule(
+        &normalized_url,
+        &host,
+        arona_core::adblock::RequestKind::Script,
+    );
+    let (label, color, fallback) = match decision {
+        arona_core::adblock::NetworkDecision::Block => ("Blocked", 0xEF4444, "Matched network filter rule"),
+        arona_core::adblock::NetworkDecision::Redirect(_) => ("Redirected", 0xF59E0B, "Replaced with neutered surrogate"),
+        arona_core::adblock::NetworkDecision::RewriteUrl(_) => ("Rewritten", 0x38BDF8, "Tracking parameters stripped"),
+        arona_core::adblock::NetworkDecision::Allow => ("Allowed", 0x22C55E, "No blocking rule matched"),
+    };
+    let detail = rule.filter(|r| !r.is_empty()).unwrap_or_else(|| fallback.to_owned());
+    Some((label, color, detail))
+}
+
+#[cfg(test)]
+mod rule_tester_tests {
+    use super::evaluate_rule_tester;
+    use arona_core::AdblockEngine;
+
+    #[test]
+    fn rule_tester_formats_blocked_and_allowed_decisions() {
+        let engine = AdblockEngine::new(true, &["||tracker.example^".to_owned()], &[]);
+        let (label, _, rule) =
+            evaluate_rule_tester(&engine, "tracker.example/pixel.js", "news.example").unwrap();
+        assert_eq!(label, "Blocked");
+        assert!(rule.contains("tracker.example"));
+
+        let (allow_label, _, _) =
+            evaluate_rule_tester(&engine, "https://docs.rs/arona", "docs.rs").unwrap();
+        assert_eq!(allow_label, "Allowed");
+        assert!(evaluate_rule_tester(&engine, "   ", "").is_none());
+    }
 }

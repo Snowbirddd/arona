@@ -610,6 +610,7 @@ impl BrowserWindow {
     fn update_spring_targets(&mut self, window: &Window, cx: &mut Context<Self>) {
         let (
             sidebar_collapsed,
+            collapsed_hover_expand,
             toolbar_layout,
             drawer_target,
             find_target,
@@ -666,6 +667,7 @@ impl BrowserWindow {
             };
             (
                 ctrl.data.sidebar_collapsed,
+                ctrl.data.collapsed_sidebar_hover_expand,
                 layout,
                 dr,
                 fb,
@@ -677,8 +679,10 @@ impl BrowserWindow {
             )
         };
 
-        if !sidebar_collapsed {
-            self.step_sidebar_reveal(None, 0.0, false);
+        let rail_hover_expand =
+            !sidebar_collapsed && toolbar_layout == ToolbarLayout::CollapsedSidebar && collapsed_hover_expand;
+        if !(sidebar_collapsed || rail_hover_expand) {
+            self.step_sidebar_reveal(None, Reveal::EDGE, true, 0.0, false);
         }
         let vp_w = f32::from(window.viewport_size().width);
         let full_sidebar_w = fit_sidebar(vp_w, bezel_pad(), tok(|t| t.sidebar_w), drawer_target);
@@ -792,19 +796,25 @@ impl BrowserWindow {
         });
     }
 
-    /// Advances the collapsed-sidebar hover-reveal (closed when not `collapsed`); true when it
-    /// opened or closed.
-    fn step_sidebar_reveal(&mut self, pos: Option<(f32, f32)>, width: f32, collapsed: bool) -> bool {
-        self.sidebar_reveal = match collapsed {
-            true => self.sidebar_reveal.step(pos, std::time::Instant::now(), width),
+    /// Advances the collapsed-sidebar hover-reveal (closed when inactive); true when it opened or closed.
+    fn step_sidebar_reveal(
+        &mut self,
+        pos: Option<(f32, f32)>,
+        trigger_edge: f32,
+        allow_slam: bool,
+        width: f32,
+        active: bool,
+    ) -> bool {
+        self.sidebar_reveal = match active {
+            true => self.sidebar_reveal.step_zone(pos, std::time::Instant::now(), trigger_edge, allow_slam, width),
             false => Reveal::Hidden,
         };
         let shown = self.sidebar_reveal.is_shown();
         std::mem::replace(&mut self.sidebar_hover_reveal, shown) != shown
     }
 
-    /// Polled while the top bar auto-hides or the sidebar is collapsed: the CEF child HWND
-    /// swallows GPUI mouse moves, so both reveal zones also follow the Win32 cursor.
+    /// Polled while the top bar auto-hides or the sidebar is collapsed/rail-hover-expand:
+    /// the CEF child HWND swallows GPUI mouse moves, so both reveal zones also follow the Win32 cursor.
     /// Returns `None` when the monitor should stop, or `Some(next_interval)` to keep polling.
     fn sync_auto_hide_top_bar_cursor(
         &mut self,
@@ -812,12 +822,21 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Duration> {
-        let (hide_top_bar, collapsed, sidebar_width, popups) = {
+        let (hide_top_bar, collapsed, rail_hover_expand, full_sidebar_w, popups) = {
             let ctrl = self.controller.read(cx);
+            let layout = ctrl.data.effective_toolbar_layout();
+            let collapsed = ctrl.data.sidebar_collapsed;
+            let rail_hover_expand = !collapsed
+                && layout == ToolbarLayout::CollapsedSidebar
+                && ctrl.data.collapsed_sidebar_hover_expand;
+            let vp_w = f32::from(window.viewport_size().width);
+            let drawer_w = if ctrl.active_drawer.is_some() { 320.0 } else { 0.0 };
+            let full_w = fit_sidebar(vp_w, bezel_pad(), tok(|t| t.sidebar_w), drawer_w);
             (
-                ctrl.data.effective_toolbar_layout() == ToolbarLayout::SingleToolbar,
-                ctrl.data.sidebar_collapsed,
-                self.sidebar_open_w,
+                layout == ToolbarLayout::SingleToolbar,
+                collapsed,
+                rail_hover_expand,
+                full_w,
                 [
                     ctrl.site_info_window.map(Into::into),
                     ctrl.context_menu_window,
@@ -829,7 +848,8 @@ impl BrowserWindow {
         // Only windows that still exist hold the bar in place: a stale handle must not freeze it.
         let open: Vec<gpui::AnyWindowHandle> = cx.windows();
         let popup_open = popups.into_iter().flatten().any(|h| open.contains(&h));
-        let keep = !self.window_minimized && (hide_top_bar || collapsed);
+        let reveal_sidebar = collapsed || rail_hover_expand;
+        let keep = !self.window_minimized && (hide_top_bar || reveal_sidebar);
         // An open popup (e.g. a row's context menu) holds both in place.
         let probe = if keep && !popup_open { cursor_in_client_win32(window) } else { None };
         let raw_pos = probe.and_then(|(p, _)| p);
@@ -843,7 +863,9 @@ impl BrowserWindow {
             let next_top = hide_top_bar && keep && pos.is_some_and(|(_, y)| (top || !lbutton) && y <= zone);
             changed |= std::mem::replace(&mut self.top_bar_hover_reveal, next_top) != next_top;
             let pos = pos.filter(|_| self.sidebar_hover_reveal || !lbutton);
-            changed |= self.step_sidebar_reveal(pos, sidebar_width, collapsed && keep);
+            let trigger_edge = if rail_hover_expand { COLLAPSED_SIDEBAR_WIDTH } else { Reveal::EDGE };
+            let allow_slam = collapsed;
+            changed |= self.step_sidebar_reveal(pos, trigger_edge, allow_slam, full_sidebar_w, reveal_sidebar && keep);
         }
         if changed {
             self.update_spring_targets(window, cx);
@@ -865,10 +887,14 @@ impl BrowserWindow {
 
     fn ensure_auto_hide_top_bar_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let data = &self.controller.read(cx).data;
-        let hide_top_bar = data.effective_toolbar_layout() == ToolbarLayout::SingleToolbar;
+        let layout = data.effective_toolbar_layout();
+        let hide_top_bar = layout == ToolbarLayout::SingleToolbar;
+        let rail_hover_expand = !data.sidebar_collapsed
+            && layout == ToolbarLayout::CollapsedSidebar
+            && data.collapsed_sidebar_hover_expand;
         if self.auto_hide_monitor_active
             || self.window_minimized
-            || !(hide_top_bar || data.sidebar_collapsed)
+            || !(hide_top_bar || data.sidebar_collapsed || rail_hover_expand)
         {
             return;
         }
@@ -1255,13 +1281,22 @@ impl Render for BrowserWindow {
                     sync_webview_bounds(this, window, cx);
                     cx.notify();
                 } else {
-                    let (hide_top_bar, sidebar_collapsed, sidebar_width, popup_open) = {
+                    let (hide_top_bar, sidebar_collapsed, rail_hover_expand, full_sidebar_w, popup_open) = {
                         let ctrl = this.controller.read(cx);
                         let data = &ctrl.data;
+                        let layout = data.effective_toolbar_layout();
+                        let collapsed = data.sidebar_collapsed;
+                        let rail_hover_expand = !collapsed
+                            && layout == ToolbarLayout::CollapsedSidebar
+                            && data.collapsed_sidebar_hover_expand;
+                        let vp_w = f32::from(window.viewport_size().width);
+                        let drawer_w = if ctrl.active_drawer.is_some() { 320.0 } else { 0.0 };
+                        let full_w = fit_sidebar(vp_w, bezel_pad(), tok(|t| t.sidebar_w), drawer_w);
                         (
-                            data.effective_toolbar_layout() == ToolbarLayout::SingleToolbar,
-                            data.sidebar_collapsed,
-                            this.sidebar_open_w,
+                            layout == ToolbarLayout::SingleToolbar,
+                            collapsed,
+                            rail_hover_expand,
+                            full_w,
                             ctrl.site_info_window.is_some()
                                 || ctrl.context_menu_window.is_some()
                                 || ctrl.extension_cluster_window.is_some()
@@ -1292,7 +1327,18 @@ impl Render for BrowserWindow {
                     let pos = Some(pos)
                         .filter(|_| window.is_window_active())
                         .filter(|_| this.sidebar_hover_reveal || ev.pressed_button.is_none());
-                    hover_changed |= this.step_sidebar_reveal(pos, sidebar_width, sidebar_collapsed);
+                    let trigger_edge = if rail_hover_expand {
+                        COLLAPSED_SIDEBAR_WIDTH
+                    } else {
+                        Reveal::EDGE
+                    };
+                    hover_changed |= this.step_sidebar_reveal(
+                        pos,
+                        trigger_edge,
+                        sidebar_collapsed,
+                        full_sidebar_w,
+                        sidebar_collapsed || rail_hover_expand,
+                    );
 
                     if hover_changed {
                         this.update_spring_targets(window, cx);

@@ -48,6 +48,7 @@ pub const BINDINGS: &[(&str, &str, &str)] = &[
     ("print", "Print", "Ctrl+P"),
     ("toggle_fullscreen", "Toggle Fullscreen", "F11"),
     ("devtools", "Developer Tools", "F12"),
+    ("reset_appearance", "Reset Appearance to Defaults", "Ctrl+Alt+Shift+0"),
     ("switch_favorite_1", "Switch to Favorite 1", "Ctrl+1"),
     ("switch_favorite_2", "Switch to Favorite 2", "Ctrl+2"),
     ("switch_favorite_3", "Switch to Favorite 3", "Ctrl+3"),

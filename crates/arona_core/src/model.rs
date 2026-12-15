@@ -1093,6 +1093,16 @@ pub struct ArchivedTab {
     pub archived_at: DateTime<Utc>,
 }
 
+/// Lightweight named snapshot of open Today URLs in the active Space.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionSnapshot {
+    pub id: Uuid,
+    pub name: String,
+    pub saved_at: DateTime<Utc>,
+    #[serde(default)]
+    pub urls: Vec<String>,
+}
+
 /// Visited URL record in local browser history.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryEntry {
@@ -1368,6 +1378,8 @@ pub struct BrowserData {
     #[serde(default)]
     pub archived: Vec<ArchivedTab>,
     #[serde(default)]
+    pub session_snapshots: Vec<SessionSnapshot>,
+    #[serde(default)]
     pub history: Vec<HistoryEntry>,
     #[serde(default)]
     pub downloads: Vec<DownloadEntry>,
@@ -1387,6 +1399,9 @@ pub struct BrowserData {
     pub sidebar_collapsed: bool,
     #[serde(default)]
     pub hide_top_bar: bool,
+    /// Smoothly expand the 52 px Collapsed Sidebar rail to full width when hovered.
+    #[serde(default)]
+    pub collapsed_sidebar_hover_expand: bool,
     /// Preferred toolbar & sidebar arrangement (`None` derives from `hide_top_bar`).
     #[serde(default)]
     pub toolbar_layout: Option<ToolbarLayout>,
@@ -1604,6 +1619,7 @@ impl BrowserData {
             ],
             tabs,
             archived: Vec::new(),
+            session_snapshots: Vec::new(),
             history: Vec::new(),
             downloads: Vec::new(),
             boosts: Vec::new(),
@@ -1614,6 +1630,7 @@ impl BrowserData {
             sidebar_width: default_sidebar_width(),
             sidebar_collapsed: false,
             hide_top_bar: false,
+            collapsed_sidebar_hover_expand: false,
             toolbar_layout: None,
             hide_frame: false,
             hide_folder_counts: false,
@@ -2172,6 +2189,65 @@ impl BrowserData {
         };
         self.active_space_id = target_space;
         Some(self.open_tab(target_space, entry.url, entry.title, true))
+    }
+
+    /// Saves a named snapshot of the active Space's Today tab URLs (or active tab URL).
+    pub fn save_session_snapshot(&mut self, name: Option<String>) -> Option<SessionSnapshot> {
+        let space = self.active_space()?;
+        let mut urls: Vec<String> = space
+            .today
+            .iter()
+            .filter_map(|id| self.tabs.get(id))
+            .map(|t| t.url.trim().to_owned())
+            .filter(|u| !u.is_empty() && u != "about:blank")
+            .collect();
+        if urls.is_empty()
+            && let Some(active) = self.active_tab()
+        {
+            let u = active.url.trim();
+            if !u.is_empty() && u != "about:blank" {
+                urls.push(u.to_owned());
+            }
+        }
+        if urls.is_empty() {
+            return None;
+        }
+        let saved_at = Utc::now();
+        let label = name
+            .map(|n| n.trim().to_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| {
+                format!(
+                    "{} · {}",
+                    space.name,
+                    saved_at.with_timezone(&chrono::Local).format("%b %d %H:%M")
+                )
+            });
+        let snap = SessionSnapshot {
+            id: Uuid::new_v4(),
+            name: label,
+            saved_at,
+            urls,
+        };
+        self.session_snapshots.push(snap.clone());
+        if self.session_snapshots.len() > 50 {
+            let excess = self.session_snapshots.len() - 50;
+            self.session_snapshots.drain(0..excess);
+        }
+        Some(snap)
+    }
+
+    /// Opens the URLs stored in the most recent [`SessionSnapshot`] in the active Space.
+    pub fn restore_last_session_snapshot(&mut self) -> Option<(String, Vec<TabId>)> {
+        let snap = self.session_snapshots.last()?.clone();
+        let space_id = self.active_space_id;
+        let mut created = Vec::with_capacity(snap.urls.len());
+        for (i, url) in snap.urls.iter().enumerate() {
+            let title = crate::url_util::display_host(url);
+            let activate = i + 1 == snap.urls.len();
+            created.push(self.open_tab(space_id, url.clone(), title, activate));
+        }
+        Some((snap.name, created))
     }
 
     /// Pins a Today/Favorite tab into the active Space's Pinned area (or into a folder).
@@ -5167,5 +5243,32 @@ mod tests {
         let roundtrip: BrowserData =
             serde_json::from_value(serde_json::to_value(&data).unwrap()).unwrap();
         assert!(!roundtrip.slim_cef_mode);
+    }
+
+    #[test]
+    fn session_snapshot_saves_roundtrips_and_restores() {
+        let mut data = BrowserData::default_workspace();
+        let snap = data
+            .save_session_snapshot(Some("Research Batch".to_owned()))
+            .expect("expected snapshot");
+        assert_eq!(snap.name, "Research Batch");
+        assert!(!snap.urls.is_empty());
+
+        let roundtrip: BrowserData =
+            serde_json::from_value(serde_json::to_value(&data).unwrap()).unwrap();
+        assert_eq!(roundtrip.session_snapshots.len(), 1);
+        assert_eq!(roundtrip.session_snapshots[0], snap);
+
+        let mut restored_data = roundtrip;
+        let before_count = restored_data.active_space().unwrap().today.len();
+        let (name, created) = restored_data
+            .restore_last_session_snapshot()
+            .expect("restore snapshot");
+        assert_eq!(name, "Research Batch");
+        assert_eq!(created.len(), snap.urls.len());
+        assert_eq!(
+            restored_data.active_space().unwrap().today.len(),
+            before_count + snap.urls.len()
+        );
     }
 }

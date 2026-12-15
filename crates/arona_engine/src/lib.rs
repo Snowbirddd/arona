@@ -72,6 +72,7 @@ pub enum ShortcutKey {
     Print,
     ToggleFullscreen,
     OpenHistory,
+    ResetAppearance,
     Escape,
 }
 
@@ -119,6 +120,7 @@ impl ShortcutKey {
             "print" => Self::Print,
             "toggle_fullscreen" => Self::ToggleFullscreen,
             "open_history" => Self::OpenHistory,
+            "reset_appearance" => Self::ResetAppearance,
             other => {
                 let n: u8 = other.strip_prefix("switch_favorite_")?.parse().ok()?;
                 Self::SwitchFavorite(n.checked_sub(1).filter(|i| *i < 9)?)

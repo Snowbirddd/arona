@@ -187,7 +187,7 @@ fn rail_tab_tile(
             })
         })
         .cursor_pointer()
-        .tooltip(pal.tip(tab_tooltip_text(title, &tab.url)))
+        .tooltip(pal.tip(tab_tooltip_for(s, tab, is_sleeping)))
         .when(is_focused, |d| {
             d.child(
                 div()
@@ -453,8 +453,37 @@ fn label_or_rename(s: &Sb, win: &BrowserWindow, target: SidebarRename, label: Di
         .into_any_element()
 }
 
-/// Hover text for a tab row / favorite tile: full title, then the URL (long URLs cut to ~90 chars).
-fn tab_tooltip_text(title: &str, url: &str) -> String {
+/// Hover text for a tab row / favorite tile: title, URL (cut to ~90 chars), and status metadata.
+#[cfg(test)]
+pub(crate) fn tab_tooltip_text(title: &str, url: &str) -> String {
+    tab_tooltip_with_meta(title, url, false, false, false, None)
+}
+
+fn tab_tooltip_for(s: &Sb, tab: &Tab, is_sleeping: bool) -> String {
+    let z = if (tab.zoom - 1.0).abs() > 0.004 {
+        tab.zoom
+    } else {
+        s.ctrl.data.site_zoom(&tab.url)
+    };
+    let zoom_pct = ((z - 1.0).abs() > 0.004).then(|| (z * 100.0).round() as u32);
+    tab_tooltip_with_meta(
+        tab.display_title(),
+        &tab.url,
+        is_sleeping,
+        tab.is_playing_audio,
+        tab.is_muted,
+        zoom_pct,
+    )
+}
+
+pub(crate) fn tab_tooltip_with_meta(
+    title: &str,
+    url: &str,
+    is_sleeping: bool,
+    is_playing_audio: bool,
+    is_muted: bool,
+    zoom_pct: Option<u32>,
+) -> String {
     fn cut(s: &str, max: usize) -> String {
         if s.chars().count() > max {
             let mut out: String = s.chars().take(max).collect();
@@ -465,11 +494,38 @@ fn tab_tooltip_text(title: &str, url: &str) -> String {
         }
     }
     let url = url.trim();
-    if url.is_empty() || url == title {
+    let mut out = if url.is_empty() || url == title {
         cut(title, 120)
     } else {
         format!("{}\n{}", cut(title, 120), cut(url, 90))
+    };
+
+    let mut status = Vec::new();
+    if is_sleeping {
+        status.push("Sleeping".to_owned());
     }
+    if is_playing_audio {
+        status.push("Playing audio".to_owned());
+    }
+    if is_muted {
+        status.push("Muted".to_owned());
+    }
+    if let Some(pct) = zoom_pct.filter(|&p| p != 100) {
+        status.push(format!("Zoom {pct}%"));
+    }
+    if !status.is_empty() {
+        let host = arona_core::url_util::display_host(url);
+        if !host.is_empty() && url != title {
+            out.push('\n');
+            out.push_str(&host);
+            out.push_str(" · ");
+            out.push_str(&status.join(" · "));
+        } else {
+            out.push('\n');
+            out.push_str(&status.join(" · "));
+        }
+    }
+    out
 }
 
 /// Pinned tab ids in sidebar order; with `visible_only`, children of collapsed folders are skipped.
@@ -598,7 +654,7 @@ pub(crate) enum Reveal {
 
 impl Reveal {
     /// Edge strip that arms the reveal, and the edge itself, which reveals at once.
-    const EDGE: f32 = 8.0;
+    pub(crate) const EDGE: f32 = 8.0;
     const SLAM: f32 = 1.0;
     const DWELL: Duration = arona_motion::timing::HOVER_DWELL;
     const GRACE: Duration = arona_motion::timing::HOVER_GRACE;
@@ -611,12 +667,21 @@ impl Reveal {
     }
 
     /// Next state for the pointer at `pos` (window-logical px; `None`: not over this window, or
-    /// a button held while not shown) at `now`, with the panel `width` px wide.
-    pub(crate) fn step(self, pos: Option<(f32, f32)>, now: Instant, width: f32) -> Self {
+    /// a button held while not shown) at `now`, with edge trigger `trigger_edge` and expanded `width`.
+    pub(crate) fn step_zone(
+        self,
+        pos: Option<(f32, f32)>,
+        now: Instant,
+        trigger_edge: f32,
+        allow_slam: bool,
+        width: f32,
+    ) -> Self {
         let x = pos.map_or(f32::NAN, |p| p.0);
-        let slam = (0.0..=Self::SLAM).contains(&x);
+        let slam = allow_slam && (0.0..=Self::SLAM).contains(&x);
         match self {
-            Self::Hidden | Self::Arming { .. } if !(0.0..=Self::EDGE).contains(&x) => Self::Hidden,
+            Self::Hidden | Self::Arming { .. } if !(0.0..=trigger_edge).contains(&x) => {
+                Self::Hidden
+            }
             Self::Hidden if !slam => Self::Arming { since: now },
             Self::Arming { since } if !slam && now.duration_since(since) < Self::DWELL => self,
             Self::Hidden | Self::Arming { .. } => Self::Shown {
@@ -645,6 +710,11 @@ impl Reveal {
                 }
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn step(self, pos: Option<(f32, f32)>, now: Instant, width: f32) -> Self {
+        self.step_zone(pos, now, Self::EDGE, true, width)
     }
 }
 
@@ -883,6 +953,16 @@ mod tests {
         assert_eq!(cut.chars().count(), 91);
         assert!(cut.ends_with('…'));
         assert_eq!(tab_tooltip_text("Title", ""), "Title");
+
+        let meta = tab_tooltip_with_meta(
+            "Docs",
+            "https://example.com/guide",
+            true,
+            true,
+            false,
+            Some(125),
+        );
+        assert!(meta.contains("example.com · Sleeping · Playing audio · Zoom 125%"));
     }
 
     #[test]

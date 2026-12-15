@@ -330,7 +330,7 @@ pub(super) fn render(
                     })
                 })
                 .cursor_pointer()
-                .tooltip(pal.tip(tab_tooltip_text(tab.display_title(), &tab.url)));
+                .tooltip(pal.tip(super::tab_tooltip_for(s, tab, false)));
             tab_drag(tile, tid, tab.display_title().to_owned(), s, cx)
                 .drag_over::<DraggedTab>(move |style, _, _, _| {
                     style.border_color(pal.accent).bg(pal.chip)

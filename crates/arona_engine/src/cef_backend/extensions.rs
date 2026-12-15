@@ -26,10 +26,44 @@ pub(super) struct StoredExtension {
     pub(super) enabled: bool,
     #[serde(default)]
     pub(super) content_scripts: Vec<StoredContentScript>,
-    /// `web_accessible_resources` path patterns: the only files a web page may load from the
-    /// extension. Empty for registries saved before this field existed (re-add to refresh).
+    /// `web_accessible_resources` entries: the only files a web page may load from the
+    /// extension, scoped by MV3 `matches` when present.
     #[serde(default)]
-    pub(super) web_accessible: Vec<String>,
+    pub(super) web_accessible: Vec<WebAccessibleEntry>,
+}
+
+/// Persisted `web_accessible_resources` entry (MV2 wildcard string or MV3 `{resources, matches}`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum WebAccessibleEntry {
+    Legacy(String),
+    Scoped {
+        resources: Vec<String>,
+        #[serde(default)]
+        matches: Vec<String>,
+    },
+}
+
+impl WebAccessibleEntry {
+    pub(super) fn allows_request(&self, rel_path: &str, frame_url: &str) -> bool {
+        match self {
+            Self::Legacy(pat) => wildcard_match(pat, rel_path),
+            Self::Scoped { resources, matches } => {
+                if !resources.iter().any(|p| wildcard_match(p, rel_path)) {
+                    return false;
+                }
+                if matches.is_empty() {
+                    return false;
+                }
+                let Ok(parsed) = url::Url::parse(frame_url) else {
+                    return false;
+                };
+                matches
+                    .iter()
+                    .any(|m| url_matches_pattern_parsed(&parsed, m))
+            }
+        }
+    }
 }
 
 impl StoredExtension {
@@ -303,14 +337,20 @@ pub(super) fn parse_unpacked_extension(folder_path: &str) -> Result<StoredExtens
     }
 
     // MV2: ["a.png", ...]; MV3: [{"resources": ["a.png", ...], "matches": [...]}, ...].
-    // ponytail: the per-entry `matches` of MV3 is ignored, so any web page may load them.
     let mut web_accessible = Vec::new();
     if let Some(arr) = val.get("web_accessible_resources").and_then(|v| v.as_array()) {
         for item in arr {
-            let list = item.get("resources").and_then(|r| r.as_array());
-            for s in list.map(Vec::as_slice).unwrap_or(std::slice::from_ref(item)) {
-                if let Some(p) = s.as_str() {
-                    web_accessible.push(p.trim_start_matches('/').to_owned());
+            if let Some(s) = item.as_str() {
+                web_accessible.push(WebAccessibleEntry::Legacy(s.trim_start_matches('/').to_owned()));
+            } else if let Some(res_arr) = item.get("resources").and_then(|r| r.as_array()) {
+                let resources: Vec<String> = res_arr
+                    .iter()
+                    .filter_map(|s| s.as_str())
+                    .map(|s| s.trim_start_matches('/').to_owned())
+                    .collect();
+                let matches = string_array_field(item, "matches");
+                if !resources.is_empty() {
+                    web_accessible.push(WebAccessibleEntry::Scoped { resources, matches });
                 }
             }
         }
@@ -784,7 +824,11 @@ wrap_scheme_handler_factory! {
             // otherwise it could read any extension file (and fingerprint installed extensions).
             let web_initiated =
                 frame_url.starts_with("http://") || frame_url.starts_with("https://");
-            if web_initiated && !web_accessible.iter().any(|p| wildcard_match(p, rel_path)) {
+            if web_initiated
+                && !web_accessible
+                    .iter()
+                    .any(|e| e.allows_request(rel_path, &frame_url))
+            {
                 return Some(AronaExtResourceHandler::new(
                     Arc::new(b"Extension asset not found".to_vec()),
                     "text/plain; charset=utf-8".to_owned(),
@@ -868,7 +912,8 @@ mod tests {
     #[test]
     fn native_and_hot_injectable_checks_filter_extensions() {
         use super::{
-            StoredContentScript, StoredExtension, is_native_cef_extension, profile_cache_dir,
+            StoredContentScript, StoredExtension, WebAccessibleEntry, is_native_cef_extension,
+            profile_cache_dir,
         };
         let root = std::path::Path::new("C:/Users/test/AppData/Local/arc-gpui/cef");
         assert_eq!(
@@ -918,5 +963,13 @@ mod tests {
             ..isolated_only
         };
         assert!(main_world.has_hot_injectable_scripts());
+
+        let scoped = WebAccessibleEntry::Scoped {
+            resources: vec!["assets/*.png".into()],
+            matches: vec!["https://allowed.example/*".into()],
+        };
+        assert!(scoped.allows_request("assets/logo.png", "https://allowed.example/page"));
+        assert!(!scoped.allows_request("assets/logo.png", "https://evil.example/page"));
+        assert!(!scoped.allows_request("secret.js", "https://allowed.example/page"));
     }
 }

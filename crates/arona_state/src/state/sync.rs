@@ -789,23 +789,22 @@ impl BrowserController {
     }
 
     pub fn export_passwords_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if !self.reauth_ok(cx) {
-            return;
-        }
-        let csv = self.password_vault.export_csv();
-        match std::fs::write(&path, csv) {
-            Ok(()) => {
-                let msg = format!(
-                    "Exported {} login(s) to {}",
-                    self.password_vault.entries.len(),
-                    path.display()
-                );
-                self.last_import_summary = Some(msg.clone());
-                self.show_toast(msg, cx);
+        self.with_reauth(cx, move |this, cx| {
+            let csv = this.password_vault.export_csv();
+            match std::fs::write(&path, csv) {
+                Ok(()) => {
+                    let msg = format!(
+                        "Exported {} login(s) to {}",
+                        this.password_vault.entries.len(),
+                        path.display()
+                    );
+                    this.last_import_summary = Some(msg.clone());
+                    this.show_toast(msg, cx);
+                }
+                Err(err) => {
+                    this.show_toast(format!("Password CSV export failed: {err}"), cx);
+                }
             }
-            Err(err) => {
-                self.show_toast(format!("Password CSV export failed: {err}"), cx);
-            }
-        }
+        });
     }
 }
