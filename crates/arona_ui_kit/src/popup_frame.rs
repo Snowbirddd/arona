@@ -8,7 +8,7 @@ use std::mem::size_of;
 use std::ptr::from_ref;
 
 #[cfg(windows)]
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, PROPERTYKEY, RECT, WPARAM};
 #[cfg(windows)]
 use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMNCRP_DISABLED, DWMNCRENDERINGPOLICY, DWMWA_BORDER_COLOR,
@@ -16,7 +16,11 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute,
 };
 #[cfg(windows)]
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+#[cfg(windows)]
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(windows)]
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, ICON_BIG,
@@ -27,7 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME,
 };
 #[cfg(windows)]
-use windows::core::PCWSTR;
+use windows::core::{GUID, PCWSTR};
 
 /// Strips Win32 non-client caption/border styles and Windows 11 DWM border,
 /// corner-rounding, and non-client rendering attributes from a `WindowKind::PopUp`
@@ -156,6 +160,16 @@ pub fn apply_window_icon_preset(hwnd: Option<arona_engine::ParentWindowHandle>, 
         None
     };
 
+    let relaunch_icon = custom_ico
+        .as_ref()
+        .map(|p| format!("{},0", p.display()))
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .map(|exe| format!("{},0", exe.display()))
+        });
+    apply_taskbar_relaunch_properties(hwnd, relaunch_icon.as_deref());
+
     unsafe {
         let big_w = GetSystemMetrics(SM_CXICON).max(32);
         let big_h = GetSystemMetrics(SM_CYICON).max(32);
@@ -230,6 +244,40 @@ pub fn apply_window_icon_preset(hwnd: Option<arona_engine::ParentWindowHandle>, 
                 Some(LPARAM(handle.0 as isize)),
             );
         }
+    }
+}
+
+/// Stamps `AppUserModel` properties on `hwnd` so pinning Arona to the Windows taskbar
+/// preserves its display name, relaunch command, and `.exe`/preset icon.
+#[cfg(windows)]
+fn apply_taskbar_relaunch_properties(hwnd: HWND, icon_resource: Option<&str>) {
+    const AUMID_FMTID: GUID = GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3);
+    const PKEY_RELAUNCH_COMMAND: PROPERTYKEY = PROPERTYKEY { fmtid: AUMID_FMTID, pid: 2 };
+    const PKEY_RELAUNCH_ICON: PROPERTYKEY = PROPERTYKEY { fmtid: AUMID_FMTID, pid: 3 };
+    const PKEY_RELAUNCH_NAME: PROPERTYKEY = PROPERTYKEY { fmtid: AUMID_FMTID, pid: 4 };
+    const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY { fmtid: AUMID_FMTID, pid: 5 };
+
+    fn set_str(store: &IPropertyStore, key: &PROPERTYKEY, val: &str) {
+        let pv = PROPVARIANT::from(val);
+        unsafe {
+            let _ = store.SetValue(key, &pv);
+        }
+    }
+
+    let Ok(store) = (unsafe { SHGetPropertyStoreForWindow::<IPropertyStore>(hwnd) }) else {
+        return;
+    };
+    set_str(&store, &PKEY_APP_USER_MODEL_ID, "dev.arona.browser");
+    set_str(&store, &PKEY_RELAUNCH_NAME, "Arona");
+    if let Ok(exe) = std::env::current_exe() {
+        let cmd = format!("\"{}\"", exe.display());
+        set_str(&store, &PKEY_RELAUNCH_COMMAND, &cmd);
+    }
+    if let Some(icon) = icon_resource {
+        set_str(&store, &PKEY_RELAUNCH_ICON, icon);
+    }
+    unsafe {
+        let _ = store.Commit();
     }
 }
 

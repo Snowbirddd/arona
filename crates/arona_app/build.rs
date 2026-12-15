@@ -23,23 +23,41 @@ fn main() {
     sync_cef_runtime(&manifest_dir, &out_dir);
 }
 
-fn parse_semver_triplet(version: &str) -> (u16, u16, u16) {
+fn parse_version_quad(version: &str) -> (u16, u16, u16, u16) {
     let core = version.split(&['-', '+'][..]).next().unwrap_or(version);
     let mut parts = core.split('.');
     let major = parts.next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
     let minor = parts.next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
     let patch = parts.next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
-    (major, minor, patch)
+    let build = parts.next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
+    (major, minor, patch, build)
+}
+
+/// Read `arona_core::updater::APP_VERSION` so Windows PE `VERSIONINFO` matches
+/// 4-part release versions (e.g., `0.3.2.1`) without duplicating version constants.
+fn read_app_version(manifest_dir: &Path) -> Option<String> {
+    let updater_path = manifest_dir.join("../arona_core/src/updater.rs");
+    println!("cargo:rerun-if-changed={}", updater_path.display());
+    let contents = fs::read_to_string(updater_path).ok()?;
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("pub const APP_VERSION: &str = \"")
+            && let Some(ver) = rest.strip_suffix("\";")
+        {
+            return Some(ver.to_string());
+        }
+    }
+    None
 }
 
 fn generate_rc_contents(version: &str) -> String {
-    let (major, minor, patch) = parse_semver_triplet(version);
+    let (major, minor, patch, build) = parse_version_quad(version);
     format!(
         r#"1 ICON "arona.ico"
 
 1 VERSIONINFO
-FILEVERSION     {major},{minor},{patch},0
-PRODUCTVERSION  {major},{minor},{patch},0
+FILEVERSION     {major},{minor},{patch},{build}
+PRODUCTVERSION  {major},{minor},{patch},{build}
 FILEOS          0x40004
 FILETYPE        0x1
 BEGIN
@@ -49,11 +67,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "Arona\0"
             VALUE "FileDescription",  "Arona\0"
-            VALUE "FileVersion",      "{major}.{minor}.{patch}.0\0"
+            VALUE "FileVersion",      "{major}.{minor}.{patch}.{build}\0"
             VALUE "InternalName",     "arona\0"
             VALUE "OriginalFilename", "arona.exe\0"
             VALUE "ProductName",      "Arona\0"
-            VALUE "ProductVersion",   "{major}.{minor}.{patch}.0\0"
+            VALUE "ProductVersion",   "{major}.{minor}.{patch}.{build}\0"
         END
     END
     BLOCK "VarFileInfo"
@@ -78,9 +96,11 @@ fn embed_windows_resources(manifest_dir: &Path, out_dir: &Path) {
         return;
     };
 
-    let pkg_version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".to_string());
+    let app_version = read_app_version(manifest_dir)
+        .or_else(|| env::var("CARGO_PKG_VERSION").ok())
+        .unwrap_or_else(|| "0.1.0".to_string());
     let generated_rc_path = out_dir.join("arona_generated.rc");
-    if let Err(err) = fs::write(&generated_rc_path, generate_rc_contents(&pkg_version)) {
+    if let Err(err) = fs::write(&generated_rc_path, generate_rc_contents(&app_version)) {
         println!(
             "cargo:warning=Failed to write {} ({err}); skipping Windows icon embedding",
             generated_rc_path.display()

@@ -70,7 +70,7 @@ fn render_update_card(
     let current = option_env!("ARONA_BUILD_VERSION").unwrap_or(if cfg!(debug_assertions) {
         "dev"
     } else {
-        env!("CARGO_PKG_VERSION")
+        arona_core::updater::APP_VERSION
     });
     let (note, install) = match &status {
         UpdateStatus::Idle => (format!("Version {current}."), false),

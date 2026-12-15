@@ -15,6 +15,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+/// Canonical application release version (supports 4-part strings like `0.3.2.1`
+/// that Cargo's 3-part SemVer field in `Cargo.toml` cannot hold).
+pub const APP_VERSION: &str = "0.3.2.1";
+
 /// Where the signed manifest lives: an asset of the newest GitHub release. Public repos only;
 /// a private repo answers 404 and the check reports "no update information".
 pub const MANIFEST_URL: &str =
@@ -257,6 +261,8 @@ mod tests {
         assert!(!is_newer("0.1.0", "0.1.0"));
         assert!(!is_newer("0.1.0", "0.1.1"));
         assert!(is_newer("1.0.0.1", "1.0.0"));
+        assert!(is_newer("0.3.2.1", "0.3.2"));
+        assert!(!is_newer("0.3.2.1", APP_VERSION));
     }
 
     #[test]

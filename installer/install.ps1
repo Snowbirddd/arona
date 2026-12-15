@@ -13,7 +13,7 @@
 $ErrorActionPreference = 'Stop'
 
 $AppName = 'Arona'
-$AppVersion = '0.3.1'
+$AppVersion = '0.3.2.1'
 $Publisher = 'Arona'
 $ExeSource = Join-Path $SourceDir 'arona.exe'
 $IcoSource = Join-Path $SourceDir 'arona.ico'
@@ -172,6 +172,7 @@ $sc.IconLocation = $IconLocation
 $sc.Description = 'Arona Browser'
 $sc.Save()
 
+$DesktopLnk = $null
 if (-not $NoDesktopShortcut) {
     $DesktopDir = [Environment]::GetFolderPath('Desktop')
     if ($DesktopDir -and (Test-Path $DesktopDir)) {
@@ -184,6 +185,73 @@ if (-not $NoDesktopShortcut) {
         $dsc.Save()
     }
 }
+
+# Stamp System.AppUserModel.ID onto Start Menu / Desktop / any pinned Taskbar shortcuts
+# and register the AUMID key so Windows 11 taskbar pins always resolve Arona's icon.
+$AumidReg = 'HKCU:\Software\Classes\AppUserModelId\dev.arona.browser'
+New-Item -Path $AumidReg -Force | Out-Null
+Set-ItemProperty -Path $AumidReg -Name 'DisplayName' -Value $AppName
+if (Test-Path $IcoDest) {
+    Set-ItemProperty -Path $AumidReg -Name 'IconUri' -Value $IcoDest
+}
+try {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+public static class AronaLnkHelper {
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    public struct PROPERTYKEY {
+        public Guid fmtid;
+        public uint pid;
+    }
+    [StructLayout(LayoutKind.Explicit)]
+    public struct PROPVARIANT {
+        [FieldOffset(0)] public ushort vt;
+        [FieldOffset(8)] public IntPtr ptr;
+    }
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPropertyStore {
+        int GetCount(out uint cProps);
+        int GetAt(uint iProp, out PROPERTYKEY pkey);
+        int GetValue(ref PROPERTYKEY key, out PROPVARIANT pv);
+        int SetValue(ref PROPERTYKEY key, ref PROPVARIANT pv);
+        int Commit();
+    }
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+    class ShellLink {}
+    public static void SetAumid(string lnkPath, string aumid) {
+        var link = new ShellLink();
+        var persist = (IPersistFile)link;
+        persist.Load(lnkPath, 2); // STGM_READWRITE
+        var store = (IPropertyStore)link;
+        var key = new PROPERTYKEY { fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), pid = 5 };
+        var pv = new PROPVARIANT { vt = 31, ptr = Marshal.StringToCoTaskMemUni(aumid) };
+        try {
+            store.SetValue(ref key, ref pv);
+            store.Commit();
+            persist.Save(lnkPath, true);
+        } finally {
+            Marshal.FreeCoTaskMem(pv.ptr);
+        }
+    }
+}
+"@ -ErrorAction Stop
+    foreach ($lnk in @($StartMenuLnk, $DesktopLnk)) {
+        if ($lnk -and (Test-Path $lnk)) { [AronaLnkHelper]::SetAumid($lnk, 'dev.arona.browser') }
+    }
+    $TaskbarDir = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
+    if (Test-Path $TaskbarDir) {
+        Get-ChildItem -LiteralPath $TaskbarDir -Filter '*.lnk' -ErrorAction SilentlyContinue | ForEach-Object {
+            $tsc = $WshShell.CreateShortcut($_.FullName)
+            if ($tsc.TargetPath -eq $ExeDest) {
+                $tsc.IconLocation = $IconLocation
+                $tsc.Save()
+                [AronaLnkHelper]::SetAumid($_.FullName, 'dev.arona.browser')
+            }
+        }
+    }
+} catch {}
 
 # Compute installed size in KB
 $SizeBytes = (Get-ChildItem -Path $InstallDir -Recurse -File | Measure-Object -Property Length -Sum).Sum

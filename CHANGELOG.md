@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.2.1
+
+- Fix missing Windows 11 taskbar icon when pinning Arona by stamping `System.AppUserModel.ID` (`dev.arona.browser`) onto Start Menu, Desktop, and Taskbar shortcuts and setting `PKEY_AppUserModel_*` relaunch properties on browser windows safely via `PROPVARIANT::from`.
+- Register `HKCU\Software\Classes\AppUserModelId\dev.arona.browser` icon metadata during installation.
+- Preserve custom window icon presets across taskbar relaunch properties and support 4-part `VERSIONINFO` quads (`0.3.2.1`) in the Windows executable metadata.
+
 ## 0.3.2
 
 ### Features

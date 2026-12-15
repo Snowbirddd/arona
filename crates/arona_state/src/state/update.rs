@@ -25,7 +25,8 @@ impl BrowserController {
         cx.notify();
         let (tx, rx) = flume::bounded(1);
         std::thread::spawn(move || {
-            let _ = tx.send(updater::check(env!("CARGO_PKG_VERSION")));
+            let current = option_env!("ARONA_BUILD_VERSION").unwrap_or(updater::APP_VERSION);
+            let _ = tx.send(updater::check(current));
         });
         cx.spawn(async move |this, cx| {
             let Ok(res) = rx.recv_async().await else { return };
