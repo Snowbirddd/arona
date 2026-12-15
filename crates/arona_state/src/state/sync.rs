@@ -769,7 +769,15 @@ impl BrowserController {
     }
 
     pub fn import_passwords_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        match import_passwords_from_file(&path, &mut self.password_vault) {
+        let result = import_passwords_from_file(&path, &mut self.password_vault);
+        // Remove temporary plaintext cache copies created by Android SAF file picking.
+        if let Some(parent) = path.parent() {
+            if parent.parent().and_then(|p| p.file_name()).is_some_and(|n| n == "picked") {
+                let _ = std::fs::remove_file(&path);
+                let _ = std::fs::remove_dir(parent);
+            }
+        }
+        match result {
             Ok(rep) => {
                 self.save_password_vault();
                 self.push_autofill_candidates_all_visible();
@@ -791,7 +799,8 @@ impl BrowserController {
     pub fn export_passwords_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.with_reauth(cx, move |this, cx| {
             let csv = this.password_vault.export_csv();
-            match std::fs::write(&path, csv) {
+            let res = write_export_file(&path, csv.as_bytes());
+            match res {
                 Ok(()) => {
                     let msg = format!(
                         "Exported {} login(s) to {}",
@@ -807,4 +816,20 @@ impl BrowserController {
             }
         });
     }
+}
+
+fn write_export_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(target_os = "android")]
+    if let Some(fd_str) = path.to_str().and_then(|s| s.strip_prefix("/proc/self/fd/"))
+        && let Ok(fd) = fd_str.parse::<std::os::unix::io::RawFd>()
+        && fd >= 0
+    {
+        use std::io::Write as _;
+        use std::os::unix::io::FromRawFd as _;
+        // SAFETY: `MainActivity.createdPath` detached this writable SAF descriptor for this call.
+        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+        file.write_all(bytes)?;
+        return file.flush();
+    }
+    std::fs::write(path, bytes)
 }

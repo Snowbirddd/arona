@@ -26,6 +26,23 @@ use crate::history_page::HistoryInputs;
 use crate::settings_page::SettingsInputs;
 use crate::text_field::{TextField, TextFieldEvent};
 
+/// Narrow (phone-portrait) viewport: pages collapse side rails into top strips.
+pub(crate) fn is_compact(window: &Window) -> bool {
+    f32::from(window.viewport_size().width) < 720.0
+}
+
+/// Touch-first UI: bigger hitboxes on Android or after the last touch input.
+pub(crate) fn touch_ui(window: &Window) -> bool {
+    cfg!(target_os = "android") || window.last_input_was_touch()
+}
+
+/// "this computer" on desktop, "this device" on Android, for user-facing copy.
+pub(crate) const THIS_DEVICE: &str = if cfg!(target_os = "android") {
+    "this device"
+} else {
+    "this computer"
+};
+
 /// Which internal full-viewport page `PagesView` is currently displaying.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActivePage {

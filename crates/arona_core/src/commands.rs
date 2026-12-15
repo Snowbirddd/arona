@@ -44,6 +44,7 @@ pub enum BrowserAction {
     SaveSessionSnapshot,
     RestoreLastSessionSnapshot,
     CopyCurrentUrl,
+    CopyMarkdownLink,
     CaptureScreenshot,
     ToggleReaderMode,
     OpenSiteInfo,
@@ -104,6 +105,7 @@ impl BrowserAction {
         Self::SaveSessionSnapshot,
         Self::RestoreLastSessionSnapshot,
         Self::CopyCurrentUrl,
+        Self::CopyMarkdownLink,
         Self::CaptureScreenshot,
         Self::ToggleReaderMode,
         Self::OpenSiteInfo,
@@ -164,6 +166,7 @@ impl BrowserAction {
             Self::SaveSessionSnapshot => "Save Session Snapshot",
             Self::RestoreLastSessionSnapshot => "Restore Last Session Snapshot",
             Self::CopyCurrentUrl => "Copy Current URL",
+            Self::CopyMarkdownLink => "Copy Markdown Link",
             Self::CaptureScreenshot => "Capture Screenshot",
             Self::ToggleReaderMode => "Toggle Reader Mode",
             Self::OpenSiteInfo => "Site Info & Permissions",
@@ -225,6 +228,7 @@ impl BrowserAction {
             Self::SaveSessionSnapshot => "Save current Space tabs as a named session snapshot",
             Self::RestoreLastSessionSnapshot => "Reopen tabs from the latest saved session snapshot",
             Self::CopyCurrentUrl => "Copy active tab URL to clipboard",
+            Self::CopyMarkdownLink => "Copy active tab as a clean [Title](url) Markdown link",
             Self::CaptureScreenshot => "Capture a screenshot of the active webpage",
             Self::ToggleReaderMode => "Clean distraction-free article view on the active page",
             Self::OpenSiteInfo => "Inspect connection security and manage site permissions",
@@ -757,6 +761,8 @@ mod tests {
             (">reader", BrowserAction::ToggleReaderMode, "Alt+R"),
             (">site info", BrowserAction::OpenSiteInfo, ""),
             (">recent tabs", BrowserAction::RecentTabSwitcher, "Ctrl+Tab"),
+            (">markdown link", BrowserAction::CopyMarkdownLink, ""),
+            (">copy link", BrowserAction::CopyMarkdownLink, ""),
         ] {
             let res = query_command_bar(&data, query);
             assert!(

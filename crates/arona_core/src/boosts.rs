@@ -1121,6 +1121,7 @@ pub fn compile_init_script(
     cosmetic_css: &str,
     userscripts: &[&Userscript],
     hover_zoom: bool,
+    auto_peek: bool,
 ) -> String {
     let style_css = build_combined_css(boost, cosmetic_css);
     let custom_js = boost
@@ -1167,6 +1168,7 @@ if (document.readyState === 'loading') {{
 
     format!(
         r#"(() => {{
+window.__arcAutoPeek = {auto_peek};
 if (window.__arcBridgeInstalled) return;
 window.__arcBridgeInstalled = true;
 
@@ -1179,15 +1181,27 @@ const post = (payload) => {{
 }};
 
 // 1. Shift+Click -> Peek
+// (also: Auto Peek for cross-site links when window.__arcAutoPeek, top frame only)
 window.addEventListener('click', (e) => {{
-  if (!e.shiftKey || e.button !== 0) return;
+  if (e.button !== 0 || e.ctrlKey || e.metaKey || e.altKey) return;
   const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
   if (!anchor || !anchor.href) return;
-  if (anchor.href.startsWith('http://') || anchor.href.startsWith('https://')) {{
+  if (!anchor.href.startsWith('http://') && !anchor.href.startsWith('https://')) return;
+  if (e.shiftKey) {{
     e.preventDefault();
     e.stopPropagation();
-    post({{ type: 'peek', url: anchor.href }});
+    post({{ type: 'peek', url: anchor.href, auto: false }});
+    return;
   }}
+  if (!window.__arcAutoPeek || window.top !== window) return;
+  if (anchor.hasAttribute('download')) return;
+  let targetHost;
+  try {{ targetHost = new URL(anchor.href).hostname.toLowerCase(); }} catch (_) {{ return; }}
+  const sourceHost = location.hostname.toLowerCase();
+  if (targetHost === sourceHost || targetHost.endsWith('.' + sourceHost) || sourceHost.endsWith('.' + targetHost)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  post({{ type: 'peek', url: anchor.href, auto: true }});
 }}, true);
 
 // 2. Live Boost + Cosmetic CSS element
@@ -1524,6 +1538,7 @@ if (document.readyState === 'loading') {{
 }})();{user_code_iife}"#,
         css_json = css_json,
         host_json = host_json,
+        auto_peek = auto_peek,
         autofill_bridge = AUTOFILL_BRIDGE_JS,
         hover_zoom_bridge = if hover_zoom { HOVER_ZOOM_JS } else { "" },
         user_code_iife = user_code_iife,
@@ -2351,7 +2366,7 @@ mod tests {
         assert!(css.contains("#cookie-banner, .sidebar-promo { display: none !important; }"));
         assert!(css.contains("font-size: 18px"));
 
-        let init = compile_init_script("example.com", Some(&boost), "", &[], true);
+        let init = compile_init_script("example.com", Some(&boost), "", &[], true, false);
         assert!(init.contains("__arcZapMode"));
         assert!(init.contains("Shift+Click") || init.contains("shiftKey"));
         assert!(init.contains("console.log('boost')"));
@@ -2404,7 +2419,7 @@ mod tests {
 
     #[test]
     fn compiles_autofill_scripts_without_leaking_passwords_in_init_or_candidates() {
-        let init = compile_init_script("example.com", None, "", &[], true);
+        let init = compile_init_script("example.com", None, "", &[], true, false);
         assert!(init.contains("__arcSetAutofillCandidates"));
         assert!(init.contains("__arcApplyAutofill"));
         assert!(init.contains("attachShadow({ mode: 'closed' })"));
@@ -2446,10 +2461,18 @@ mod tests {
     }
 
     #[test]
+    fn compiles_auto_peek_flag() {
+        let on = compile_init_script("example.com", None, "", &[], true, true);
+        assert!(on.contains("window.__arcAutoPeek = true;"));
+        let off = compile_init_script("example.com", None, "", &[], true, false);
+        assert!(off.contains("window.__arcAutoPeek = false;"));
+    }
+
+    #[test]
     fn compiles_hover_zoom_bridge() {
-        let init = compile_init_script("example.com", None, "", &[], true);
+        let init = compile_init_script("example.com", None, "", &[], true, false);
         assert!(init.contains("__arona_hover_zoom_host"));
-        let off = compile_init_script("example.com", None, "", &[], false);
+        let off = compile_init_script("example.com", None, "", &[], false, false);
         assert!(!off.contains("__arona_hover_zoom_host"), "toggle off must drop the zoom script");
         assert!(init.contains("attachShadow({ mode: 'closed' })"));
         assert!(init.contains("largestFromSrcset"));
@@ -2460,7 +2483,7 @@ mod tests {
 
     #[test]
     fn autofill_bridge_locks_globals_and_requires_trusted_events() {
-        let init = compile_init_script("example.com", None, "", &[], true);
+        let init = compile_init_script("example.com", None, "", &[], true, false);
         assert!(init.contains("Object.defineProperty(window, name"));
         assert!(init.contains("writable: false"));
         assert!(init.contains("configurable: false"));
@@ -2491,7 +2514,7 @@ mod tests {
             enabled: true,
             js: "window.__usMarker = 2;".to_owned(),
         };
-        let init = compile_init_script("example.com", Some(&boost), "", &[&us], true);
+        let init = compile_init_script("example.com", Some(&boost), "", &[&us], true, false);
         let bridge_end = init
             .find("initCwsBridge();\n}\n})();")
             .expect("bridge IIFE should close right after initCwsBridge");
@@ -2541,7 +2564,7 @@ mod tests {
 
     #[test]
     fn media_probe_polls_only_while_playing() {
-        let init = compile_init_script("example.com", None, "", &[], true);
+        let init = compile_init_script("example.com", None, "", &[], true, false);
         assert!(!init.contains("setInterval(reportMedia, 1500);"));
         assert!(init.contains("startMediaPoll()"));
         assert!(init.contains("stopMediaPoll()"));

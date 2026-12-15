@@ -44,6 +44,7 @@ pub(crate) struct WindowState {
     pub app: AndroidApp,
     gpu_context: GpuContext,
     ime_text: RefCell<String>,
+    ime_composing: Cell<bool>,
     renderer: RefCell<WgpuRenderer>,
     raw: RefCell<Option<RawWindow>>,
     size_px: Cell<Size<DevicePixels>>,
@@ -60,6 +61,7 @@ pub(crate) struct WindowState {
     visibility_changed: Slot<Box<dyn FnMut(WindowVisibility)>>,
     resized: Slot<Box<dyn FnMut(Size<Pixels>, f32)>>,
     insets_changed: Slot<Box<dyn FnMut(WindowInsets)>>,
+    appearance_changed: Slot<Box<dyn FnMut()>>,
     back: Slot<Box<dyn FnMut()>>,
     back_enabled: Cell<bool>,
     close: RefCell<Option<Box<dyn FnOnce()>>>,
@@ -96,6 +98,7 @@ impl WindowState {
             app,
             gpu_context,
             ime_text: RefCell::new(String::new()),
+            ime_composing: Cell::new(false),
             renderer: RefCell::new(renderer),
             raw: RefCell::new(Some(raw)),
             size_px: Cell::new(size_px),
@@ -112,6 +115,7 @@ impl WindowState {
             visibility_changed: Slot::default(),
             resized: Slot::default(),
             insets_changed: Slot::default(),
+            appearance_changed: Slot::default(),
             back: Slot::default(),
             back_enabled: Cell::new(false),
             close: RefCell::new(None),
@@ -140,24 +144,51 @@ impl WindowState {
         self.back_enabled.get()
     }
 
+    fn key(&self, key: &str) {
+        let keystroke = gpui::Keystroke { modifiers: Modifiers::default(), key: key.into(), key_char: None };
+        self.dispatch_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: false,
+        }));
+    }
+
     /// GameActivity reports the whole editable text; turn the delta into GPUI text input.
+    /// The IME's composing region (byte offsets) becomes GPUI marked text; the rest is committed
+    /// text, diffed against what was already delivered.
     pub fn ime_text_changed(&self, state: &android_activity::input::TextInputState) {
-        let new = state.text.clone();
-        let old = self.ime_text.replace(new.clone());
-        let common = old.chars().zip(new.chars()).take_while(|(a, b)| a == b).count();
+        let text = &state.text;
+        let (committed, marked) = match state.compose_region {
+            Some(r) if r.end > r.start => match (text.get(..r.start), text.get(r.start..r.end), text.get(r.end..)) {
+                (Some(a), Some(m), Some(z)) => (format!("{a}{z}"), m.to_owned()),
+                _ => (text.clone(), String::new()),
+            },
+            _ => (text.clone(), String::new()),
+        };
+        let old = self.ime_text.replace(committed.clone());
+        let common = old.chars().zip(committed.chars()).take_while(|(a, b)| a == b).count();
         let removed = old.chars().count() - common;
-        let added: String = new.chars().skip(common).collect();
-        for _ in 0..removed {
-            let ks = gpui::Keystroke { modifiers: Modifiers::default(), key: "backspace".into(), key_char: None };
-            self.dispatch_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
-                keystroke: ks,
-                is_held: false,
-                prefer_character_input: false,
-            }));
+        let added: String = committed.chars().skip(common).collect();
+        // Drop the previous marked text first so backspaces/inserts act on committed text only.
+        if self.ime_composing.replace(!marked.is_empty()) {
+            if let Some(h) = self.input_handler.borrow_mut().as_mut() {
+                h.replace_text_in_range(None, "");
+            }
         }
-        if !added.is_empty() {
+        for _ in 0..removed {
+            self.key("backspace");
+        }
+        if added == "
+" {
+            self.key("enter");
+        } else if !added.is_empty() {
             if let Some(h) = self.input_handler.borrow_mut().as_mut() {
                 h.replace_text_in_range(None, &added);
+            }
+        }
+        if !marked.is_empty() {
+            if let Some(h) = self.input_handler.borrow_mut().as_mut() {
+                h.replace_and_mark_text_in_range(None, &marked, None);
             }
         }
     }
@@ -221,23 +252,40 @@ impl WindowState {
         }
     }
 
+    /// Prefer the exact `WindowInsetsCompat` values from `MainActivity` (system bars + cutout as
+    /// safe area, IME separately); until Java reports, fall back to the native content rect.
     pub fn refresh_insets(&self) {
-        let rect = self.app.content_rect();
         let (s, p) = (self.scale.get(), self.size_px.get());
         let edge = |v: i32| px((v.max(0)) as f32 / s);
-        let insets = WindowInsets {
-            safe_area: gpui::Edges {
-                top: edge(rect.top),
-                left: edge(rect.left),
-                bottom: edge(p.height.0 - rect.bottom),
-                right: edge(p.width.0 - rect.right),
-            },
-            ..self.insets.borrow().clone()
+        let (safe_area, ime) = match crate::bridge::insets_px() {
+            Some([top, left, bottom, right, ime]) => (
+                gpui::Edges { top: edge(top), left: edge(left), bottom: edge(bottom), right: edge(right) },
+                gpui::Edges { bottom: edge(ime), ..Default::default() },
+            ),
+            None => {
+                let rect = self.app.content_rect();
+                (
+                    gpui::Edges {
+                        top: edge(rect.top),
+                        left: edge(rect.left),
+                        bottom: edge(p.height.0 - rect.bottom),
+                        right: edge(p.width.0 - rect.right),
+                    },
+                    self.insets.borrow().ime.clone(),
+                )
+            }
         };
+        let insets = WindowInsets { safe_area, ime, ..self.insets.borrow().clone() };
         if insets != *self.insets.borrow() {
             *self.insets.borrow_mut() = insets.clone();
+            self.force_next_frame.set(true);
             self.insets_changed.with(|cb| cb(insets));
         }
+    }
+
+    pub fn appearance_changed(&self) {
+        self.force_next_frame.set(true);
+        self.appearance_changed.with(|cb| cb());
     }
 
     // ---- per-iteration hooks ----
@@ -315,7 +363,7 @@ impl PlatformWindow for AndroidWindow {
         self.state.scale.get()
     }
     fn appearance(&self) -> WindowAppearance {
-        WindowAppearance::Dark
+        appearance()
     }
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>> {
         Some(Rc::new(self.state.display()))
@@ -388,7 +436,9 @@ impl PlatformWindow for AndroidWindow {
     fn on_close(&self, cb: Box<dyn FnOnce()>) {
         *self.state.close.borrow_mut() = Some(cb);
     }
-    fn on_appearance_changed(&self, _cb: Box<dyn FnMut()>) {}
+    fn on_appearance_changed(&self, cb: Box<dyn FnMut()>) {
+        self.state.appearance_changed.set(cb);
+    }
     fn draw(&self, scene: &Scene) {
         if self.state.has_surface() {
             self.state.renderer.borrow_mut().draw(scene);
@@ -416,6 +466,8 @@ impl PlatformWindow for AndroidWindow {
     }
     fn set_back_enabled(&self, enabled: bool) {
         self.state.back_enabled.set(enabled);
+        // The OnBackPressedCallback is enabled only while GPUI wants back; otherwise the system default runs.
+        crate::bridge::set_back_enabled(enabled);
     }
     fn show_soft_keyboard(&self) {
         self.state.app.show_soft_input(true);
@@ -427,6 +479,7 @@ impl PlatformWindow for AndroidWindow {
         match change {
             TextInputStateChange::FocusGained => {
                 self.state.ime_text.borrow_mut().clear();
+                self.state.ime_composing.set(false);
                 self.state.app.set_text_input_state(android_activity::input::TextInputState::default());
                 self.state.app.show_soft_input(true)
             }
@@ -434,6 +487,10 @@ impl PlatformWindow for AndroidWindow {
             _ => {}
         }
     }
+}
+
+pub(crate) fn appearance() -> WindowAppearance {
+    if crate::bridge::is_night_mode() { WindowAppearance::Dark } else { WindowAppearance::Light }
 }
 
 pub(crate) fn _p(x: f32, y: f32) -> Point<Pixels> {

@@ -234,9 +234,9 @@ pub(super) fn render_history_privacy_section(
                                 )
                                 .child(card_note(
                                     if confirm_clear {
-                                        "Are you sure? Every page in your history will be deleted. This can't be undone."
+                                        "Are you sure? Every page in your history will be deleted. This can't be undone.".to_owned()
                                     } else {
-                                        "Removes every page from your history on this computer. You'll be asked to confirm."
+                                        format!("Removes every page from your history on {}. You'll be asked to confirm.", crate::THIS_DEVICE)
                                     },
                                     theme,
                                 )),
@@ -444,14 +444,8 @@ pub(super) fn render_filter_lists_card(
                     pill_btn("fl-import", "Import file…", false, theme).on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| {
                             let ctrl = this.controller.clone();
+                            let rx = super::pick_file(cx, "Filter lists", &["txt"]);
                             cx.spawn(async move |_this, cx| {
-                                let (tx, rx) = flume::bounded(1);
-                                std::thread::spawn(move || {
-                                    let picked = crate::file_dialog::FileDialog::new()
-                                        .add_filter("Filter lists", &["txt"])
-                                        .pick_file();
-                                    let _ = tx.send(picked);
-                                });
                                 if let Ok(Some(path)) = rx.recv_async().await {
                                     let src = path.display().to_string();
                                     let _ = cx.update(|cx| {
@@ -672,7 +666,11 @@ pub(super) fn render_import_section(
         .gap(px(16.))
         .child(section_heading(
             "Import Browser Data",
-            "Copy bookmarks, history and passwords from another browser. Nothing is changed in the other browser.",
+            if cfg!(target_os = "android") {
+                "Import saved passwords from a file exported by another browser or password manager."
+            } else {
+                "Copy bookmarks, history and passwords from another browser. Nothing is changed in the other browser."
+            },
             theme,
         ))
         .when_some(summary, |d, msg| {
@@ -690,6 +688,7 @@ pub(super) fn render_import_section(
         })
         .child(
             section_card(theme)
+                .when(cfg!(target_os = "android"), |d| d.hidden())
                 .child(
                     div()
                         .flex()
@@ -754,17 +753,12 @@ pub(super) fn render_import_section(
                                 cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     let ctrl = this.controller.clone();
                                     let path_input = import_csv_path_browse.clone();
+                                    let rx = super::pick_file(
+                                        cx,
+                                        "Password Exports (CSV / JSON)",
+                                        &["csv", "json"],
+                                    );
                                     cx.spawn(async move |_this, cx| {
-                                        let (tx, rx) = flume::bounded(1);
-                                        std::thread::spawn(move || {
-                                            let picked = crate::file_dialog::FileDialog::new()
-                                                .add_filter(
-                                                    "Password Exports (CSV / JSON)",
-                                                    &["csv", "json"],
-                                                )
-                                                .pick_file();
-                                            let _ = tx.send(picked);
-                                        });
                                         if let Ok(Some(path)) = rx.recv_async().await {
                                             let path_str = path.display().to_string();
                                             let _ = cx.update(|cx| {
@@ -806,6 +800,7 @@ pub(super) fn render_import_section(
         )
         .child(
             section_card(theme)
+                .when(cfg!(target_os = "android"), |d| d.hidden())
                 .child(card_title("Import from a folder", theme))
                 .child(card_note(
                     "For a browser that wasn't found above. Choose its profile folder (or its history file), then pick what to import.",
@@ -975,7 +970,7 @@ pub(super) fn render_sync_section(
         format!("Last synced {}", format_sync_timestamp(dt))
     } else {
         if cfg.enabled {
-            "Not synced yet. Your data is encrypted on this computer before it is sent.".to_owned()
+            format!("Not synced yet. Your data is encrypted on {} before it is sent.", crate::THIS_DEVICE)
         } else {
             "Sync is off.".to_owned()
         }
@@ -987,7 +982,7 @@ pub(super) fn render_sync_section(
         .gap(px(16.))
         .child(section_heading(
             "Sync",
-            "Keep your tabs, history and passwords in sync between your devices using a server you run yourself. Everything is encrypted before it leaves this computer.",
+            &format!("Keep your tabs, history and passwords in sync between your devices using a server you run yourself. Everything is encrypted before it leaves {}.", crate::THIS_DEVICE),
             theme,
         ))
         .children(pending_card)
@@ -996,8 +991,12 @@ pub(super) fn render_sync_section(
             section_card(theme)
                 .child(toggle_row(
                     "sync-enable-toggle",
-                    "Sync this computer",
-                    "When on, Arona keeps this computer up to date with your sync server.",
+                    if cfg!(target_os = "android") { "Sync this device" } else { "Sync this computer" },
+                    if cfg!(target_os = "android") {
+                        "When on, Arona keeps this device up to date with your sync server."
+                    } else {
+                        "When on, Arona keeps this computer up to date with your sync server."
+                    },
                     cfg.enabled,
                     theme,
                     |this, _, _, cx| {

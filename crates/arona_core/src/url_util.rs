@@ -187,6 +187,28 @@ pub fn strip_tracking_params(raw_url: &str) -> (String, bool) {
     (parsed.to_string(), true)
 }
 
+/// Formats a page title and URL as a clean `[Title](url)` Markdown link,
+/// stripping tracking parameters and escaping bracket characters in the title.
+pub fn format_markdown_link(title: &str, raw_url: &str) -> String {
+    let (clean, _) = strip_tracking_params(raw_url.trim());
+    let collapsed = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let base_label = if collapsed.is_empty() {
+        let host = display_host(&clean);
+        if host.is_empty() { clean.clone() } else { host }
+    } else {
+        collapsed
+    };
+    let escaped_label = base_label
+        .replace('\\', "\\\\")
+        .replace('[', "\\[")
+        .replace(']', "\\]");
+    if clean.contains(' ') || clean.contains('(') || clean.contains(')') {
+        format!("[{escaped_label}](<{clean}>)")
+    } else {
+        format!("[{escaped_label}]({clean})")
+    }
+}
+
 fn is_tracking_param(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
     lower.starts_with("utm_")
@@ -272,8 +294,38 @@ pub fn registrable_domain(host: &str) -> &str {
     psl::domain_str(trimmed).unwrap_or(trimmed)
 }
 
+/// True when clicking `target_url` on `source_url` should auto-open in Peek: cross-site web links
+/// outside trusted OAuth/checkout flows. Same-site links stay in the tab or open a normal tab.
+pub fn should_auto_peek_link(source_url: &str, target_url: &str) -> bool {
+    if !is_web_url(source_url) || !is_web_url(target_url) {
+        return false;
+    }
+    let (Some(source_host), Some(target_host)) = (extract_host(source_url), extract_host(target_url)) else {
+        return false;
+    };
+    if registrable_domain(&source_host).eq_ignore_ascii_case(registrable_domain(&target_host)) {
+        return false;
+    }
+    !crate::adblock::AdblockEngine::is_trusted_oauth_or_checkout_url(target_url)
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn auto_peek_link_rules() {
+        let x = "https://x.com/home";
+        assert!(should_auto_peek_link(x, "https://t.co/abc"));
+        assert!(should_auto_peek_link(x, "https://example.com/post"));
+        assert!(!should_auto_peek_link(x, "https://x.com/user/status/1"));
+        assert!(should_auto_peek_link("https://www.youtube.com/watch?v=1", "https://example.com"));
+        assert!(!should_auto_peek_link(
+            "https://www.youtube.com/watch?v=1",
+            "https://www.youtube.com/watch?v=2"
+        ));
+        assert!(!should_auto_peek_link(x, "https://accounts.google.com/o/oauth2/auth"));
+        assert!(!should_auto_peek_link("arona://settings", "https://example.com"));
+    }
 
     #[test]
     fn registrable_domain_uses_the_public_suffix_list() {
@@ -366,5 +418,31 @@ mod tests {
         let (internal, stripped4) = strip_tracking_params("arona://settings?utm_source=x");
         assert!(!stripped4);
         assert_eq!(internal, "arona://settings?utm_source=x");
+    }
+
+    #[test]
+    fn formats_markdown_links_with_clean_urls_and_escaped_titles() {
+        assert_eq!(
+            format_markdown_link(
+                "  Release [v0.3.2] Notes \n ",
+                "https://example.com/notes?utm_source=x&page=2"
+            ),
+            "[Release \\[v0.3.2\\] Notes](https://example.com/notes?page=2)"
+        );
+        assert_eq!(
+            format_markdown_link("C:\\back\\", "https://example.com/path"),
+            "[C:\\\\back\\\\](https://example.com/path)"
+        );
+        assert_eq!(
+            format_markdown_link("   ", "https://www.rust-lang.org/?utm_medium=social"),
+            "[rust-lang.org](https://www.rust-lang.org/)"
+        );
+        assert_eq!(
+            format_markdown_link(
+                "Paren Wiki",
+                "https://en.wikipedia.org/wiki/Rust_(programming_language)"
+            ),
+            "[Paren Wiki](<https://en.wikipedia.org/wiki/Rust_(programming_language)>)"
+        );
     }
 }

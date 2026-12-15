@@ -115,7 +115,7 @@ impl BrowserController {
 
     /// Asks Windows (Hello / PIN / password) asynchronously to confirm the user before the vault
     /// reveals, copies or exports a secret; a success stays valid for 5 minutes.
-    pub(super) fn with_reauth(
+    pub fn with_reauth(
         &mut self,
         cx: &mut Context<Self>,
         on_ok: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
@@ -124,40 +124,51 @@ impl BrowserController {
             on_ok(self, cx);
             return;
         }
-        #[cfg(not(windows))]
-        {
-            self.reauth_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(300));
-            on_ok(self, cx);
+        if self.reauth_in_flight {
+            return;
         }
+        let (tx, rx) = flume::bounded(1);
         #[cfg(windows)]
         {
-            if self.reauth_in_flight {
-                return;
-            }
             let hwnd = self.main_hwnd.and_then(|h| match h {
                 arona_engine::ParentWindowHandle::Win32(raw) => Some(raw),
                 _ => None,
             });
-            self.reauth_in_flight = true;
-            let (tx, rx) = flume::bounded(1);
             std::thread::spawn(move || {
                 let _ = tx.send(verify_os_user(hwnd));
             });
-            cx.spawn(async move |this, cx| {
-                let ok = rx.recv_async().await.unwrap_or(false);
-                let _ = this.update(cx, |this, cx| {
-                    this.reauth_in_flight = false;
-                    if ok {
-                        this.reauth_until =
-                            Some(std::time::Instant::now() + std::time::Duration::from_secs(300));
-                        on_ok(this, cx);
-                    } else {
-                        this.show_toast("Windows sign-in was not confirmed", cx);
-                    }
-                });
-            })
-            .detach();
         }
+        #[cfg(not(windows))]
+        {
+            // Android: biometric / device-credential prompt registered by the platform shell.
+            let reply: Box<dyn FnOnce(bool) + Send> = Box::new(move |ok| {
+                let _ = tx.send(ok);
+            });
+            if crate::platform_reauth("Arona", "Confirm it's you to use saved logins", reply).is_err() {
+                // No prompt registered (desktop non-Windows, tests): keep the old pass-through.
+                self.reauth_until =
+                    Some(std::time::Instant::now() + std::time::Duration::from_secs(300));
+                on_ok(self, cx);
+                return;
+            }
+        }
+        self.reauth_in_flight = true;
+        cx.spawn(async move |this, cx| {
+            let ok = rx.recv_async().await.unwrap_or(false);
+            let _ = this.update(cx, |this, cx| {
+                this.reauth_in_flight = false;
+                if ok {
+                    this.reauth_until =
+                        Some(std::time::Instant::now() + std::time::Duration::from_secs(300));
+                    on_ok(this, cx);
+                } else if cfg!(windows) {
+                    this.show_toast("Windows sign-in was not confirmed", cx);
+                } else {
+                    this.show_toast("Authentication was not confirmed", cx);
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn toggle_reveal_password(&mut self, id: Uuid, cx: &mut Context<Self>) {

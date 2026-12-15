@@ -485,6 +485,75 @@ pub(super) fn format_sync_timestamp(dt: DateTime<Utc>) -> String {
 
 pub(super) use crate::theme_util::{linear_canvas, linear_card, linear_ctrl, linear_rail};
 
+/// Pick one file without blocking the UI. Android: SAF picker through gpui; desktop: `rfd` on a
+/// worker thread. The receiver yields `None` on cancel.
+pub(super) fn pick_file(
+    cx: &mut gpui::App,
+    label: &'static str,
+    exts: &'static [&'static str],
+) -> flume::Receiver<Option<PathBuf>> {
+    let (tx, rx) = flume::bounded(1);
+    #[cfg(target_os = "android")]
+    {
+        let _ = (label, exts);
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |_| {
+            let path = picked.await.ok().and_then(Result::ok).flatten();
+            let _ = tx.send(path.and_then(|v| v.into_iter().next()));
+        })
+        .detach();
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = &cx;
+        std::thread::spawn(move || {
+            let _ = tx.send(
+                crate::file_dialog::FileDialog::new()
+                    .add_filter(label, exts)
+                    .pick_file(),
+            );
+        });
+    }
+    rx
+}
+
+/// Choose where to save `name`. Same threading/Android notes as [`pick_file`].
+pub(super) fn pick_save_path(
+    cx: &mut gpui::App,
+    label: &'static str,
+    exts: &'static [&'static str],
+    name: &'static str,
+) -> flume::Receiver<Option<PathBuf>> {
+    let (tx, rx) = flume::bounded(1);
+    #[cfg(target_os = "android")]
+    {
+        let _ = (label, exts);
+        let picked = cx.prompt_for_new_path(&std::env::temp_dir(), Some(name));
+        cx.spawn(async move |_| {
+            let _ = tx.send(picked.await.ok().and_then(Result::ok).flatten());
+        })
+        .detach();
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = &cx;
+        std::thread::spawn(move || {
+            let _ = tx.send(
+                crate::file_dialog::FileDialog::new()
+                    .add_filter(label, exts)
+                    .set_file_name(name)
+                    .save_file(),
+            );
+        });
+    }
+    rx
+}
+
 pub(super) fn section_card(_theme: &SpaceTheme) -> Div {
     div()
         .flex()
@@ -527,7 +596,9 @@ pub(super) fn pill_btn(
     selected: bool,
     theme: &SpaceTheme,
 ) -> gpui::Stateful<Div> {
+    // ponytail: Android-only touch sizing (no Window here); desktop touch screens keep 28px.
     crate::theme_util::pill_btn(id, label, selected, 28., 12., theme)
+        .when(cfg!(target_os = "android"), |d| d.min_h(px(36.)))
 }
 
 pub(super) fn section_heading(title: &str, subtitle: &str, _theme: &SpaceTheme) -> Div {
@@ -698,9 +769,78 @@ pub fn render_settings_page(
             SettingsSection::ControlPanelYouTube,
             SettingsSection::ControlPanelX,
             SettingsSection::ControlPanelReddit,
+            SettingsSection::ControlPanelPixiv,
         ],
         cx,
     );
+
+    let compact = crate::is_compact(window);
+    let touch = crate::touch_ui(window);
+
+    // Compact (phone) layout: title + search + horizontally scrollable section pills.
+    let section_pills: Vec<_> = if compact {
+        SettingsSection::ALL
+            .iter()
+            .copied()
+            .filter(|s| s.matches_search(&search_query))
+            .map(|sec| {
+                pill_btn(
+                    SharedString::from(format!("settings-pill-{sec:?}")),
+                    sec.label(),
+                    sec == section,
+                    &theme,
+                )
+                .flex_none()
+                .whitespace_nowrap()
+                .when(touch, |d| d.min_h(px(36.)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.controller
+                        .update(cx, |c, cx| c.open_settings_page(Some(sec), cx));
+                }))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let compact_header = div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .w_full()
+        .gap(px(10.))
+        .px(px(14.))
+        .pt(px(12.))
+        .pb(px(10.))
+        .bg(hex_rgba(linear_rail(), 1.0))
+        .border_b_1()
+        .border_color(subtle_white(0.06))
+        .child(
+            div()
+                .text_lg()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(hex_rgba(ink(0xF5F6FA, false), 0.98))
+                .child("Settings"),
+        )
+        .child(search_tf.clone())
+        .when(!any_match, |d| {
+            d.child(
+                div()
+                    .text_xs()
+                    .text_color(hex_rgba(ink(0x8A8F9E, true), 0.95))
+                    .child("No settings match your search."),
+            )
+        })
+        .child(
+            div()
+                .id("settings-pill-scroll")
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .w_full()
+                .min_w_0()
+                .overflow_x_scroll()
+                .children(section_pills),
+        );
 
     let left_rail = div()
         .flex()
@@ -766,7 +906,7 @@ pub fn render_settings_page(
                 .border_color(subtle_white(0.05))
                 .text_xs()
                 .text_color(hex_rgba(ink(0x8A8F9E, true), 0.9))
-                .child("Your data stays on this computer."),
+                .child(format!("Your data stays on {}.", crate::THIS_DEVICE)),
         );
 
     let body = match section {
@@ -787,6 +927,9 @@ pub fn render_settings_page(
         SettingsSection::ControlPanelReddit => {
             control_panels::render_reddit_control_panel_section(win, &theme, cx).into_any_element()
         }
+        SettingsSection::ControlPanelPixiv => {
+            control_panels::render_pixiv_control_panel_section(win, &theme, cx).into_any_element()
+        }
         SettingsSection::Sync => privacy::render_sync_section(win, &theme, cx),
         SettingsSection::Import => privacy::render_import_section(win, &theme, cx),
         SettingsSection::Extensions => extensions::render_extensions_section(win, &theme, cx),
@@ -794,16 +937,18 @@ pub fn render_settings_page(
 
     div()
         .flex()
+        .when(compact, |d| d.flex_col())
         .flex_1()
         .h_full()
         .overflow_hidden()
         .bg(hex_rgba(linear_canvas(), 1.0))
-        .child(left_rail)
+        .when(compact, |d| d.child(compact_header))
+        .when(!compact, |d| d.child(left_rail))
         .child(
             div()
                 .id("settings-content-scroll")
                 .flex_1()
-                .h_full()
+                .when(!compact, |d| d.h_full())
                 .min_h_0()
                 .overflow_y_scroll()
                 .bg(hex_rgba(linear_canvas(), 1.0))
@@ -819,8 +964,8 @@ pub fn render_settings_page(
                         .flex_shrink_0()
                         .w_full()
                         .max_w(px(820.))
-                        .px(px(40.))
-                        .py(px(32.))
+                        .px(px(if compact { 14. } else { 40. }))
+                        .py(px(if compact { 16. } else { 32. }))
                         .gap(px(22.))
                         .child(body),
                 ),

@@ -104,9 +104,16 @@ struct Sb<'a> {
     /// Row height: the `row_h` token grown with the text scale.
     row_h: f32,
     visible_ids: Vec<TabId>,
+    /// Touch input: hover-only actions always show and icon buttons grow toward finger size.
+    touch: bool,
 }
 
 impl<'a> Sb<'a> {
+    /// Icon button size: `n` for a mouse, up to the row height (max 40px) for a finger.
+    fn hit(&self, n: f32) -> f32 {
+        if self.touch { n.max(self.row_h.min(40.0)) } else { n }
+    }
+
     /// A tab with its favicon and whether it has a live view.
     fn entry(&self, id: TabId) -> Option<(&'a Tab, Option<Arc<Image>>, bool)> {
         let tab = self.ctrl.data.tabs.get(&id)?;
@@ -410,6 +417,7 @@ fn hover_actions(
     shown: bool,
     buttons: Vec<AnyElement>,
 ) -> impl IntoElement {
+    let shown = shown || s.touch; // no hover on touch screens
     let side = ColorRgba::from_hex(s.theme.sidebar_bg);
     let fade = ColorRgba::from_hex(s.theme.frame_bg).lerp(side, 0.55); // the window chrome colour
     base.absolute()
@@ -749,7 +757,8 @@ pub fn render_sidebar(
     let space = data.active_space();
     let accent_gpui = to_gpui_rgba(accent);
     let layout = data.effective_toolbar_layout();
-    let rail_mode = layout == ToolbarLayout::CollapsedSidebar && !win.sidebar_hover_reveal;
+    let rail_mode =
+        layout == ToolbarLayout::CollapsedSidebar && !win.sidebar_hover_reveal && !win.compact_ui;
     let s = Sb {
         ctrl,
         space,
@@ -759,6 +768,7 @@ pub fn render_sidebar(
         rail_mode,
         row_h: tok(|t| t.row_h) * ts(),
         visible_ids: data.visible_tab_ids(),
+        touch: win.touch_ui,
     };
 
     let active_space_id = data.active_space_id;

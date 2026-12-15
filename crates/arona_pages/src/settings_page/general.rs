@@ -32,7 +32,11 @@ pub(super) fn render_general_section(
         .gap(px(16.))
         .child(section_heading(
             "General",
-            "Everyday basics: your search engine, spell check, videos, and default browser.",
+            if cfg!(target_os = "android") {
+                "Everyday basics: your search engine, videos, and links."
+            } else {
+                "Everyday basics: your search engine, spell check, videos, and default browser."
+            },
             theme,
         ))
         .children(render_browser_pref_cards(win, theme, cx))
@@ -118,6 +122,7 @@ pub(super) fn setting_row(
 ) -> Div {
     div()
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(px(12.))
@@ -126,7 +131,8 @@ pub(super) fn setting_row(
                 .flex()
                 .flex_col()
                 .flex_1()
-                .min_w_0()
+                // Wrap the control under the label once the row gets narrower than this.
+                .min_w(px(160.))
                 .gap(px(2.))
                 .child(card_title(label, theme).font_weight(FontWeight::SEMIBOLD))
                 .child(card_note(desc, theme)),
@@ -219,6 +225,11 @@ fn render_browser_pref_cards(
         });
     let auto_pip_on = win.controller.read(cx).data.auto_pip;
     let hover_zoom_on = win.controller.read(cx).data.hover_zoom_enabled;
+    let auto_peek_on = win.controller.read(cx).data.auto_peek_enabled;
+    let (android_desktop_on, android_debug_on) = {
+        let d = &win.controller.read(cx).data;
+        (d.android_desktop_mode, d.android_webview_debugging)
+    };
 
     let lang_btns: Vec<_> = SPELLCHECK_LANGUAGES
         .iter()
@@ -262,6 +273,7 @@ fn render_browser_pref_cards(
             ))
             .into_any_element(),
         section_card(theme)
+            .when(cfg!(target_os = "android"), |d| d.hidden())
             .child(card_title("Writing", theme))
             .child(setting_row(
                 "Spell check",
@@ -311,8 +323,22 @@ fn render_browser_pref_cards(
                 theme,
             ))
             .into_any_element(),
+        section_card(theme)
+            .child(card_title("Links", theme))
+            .child(setting_row(
+                "Auto Peek for external links",
+                "Clicking an external link opens it in Peek view automatically; same-site links stay on the page or open in a tab.",
+                pill_btn("set-auto-peek", if auto_peek_on { "On" } else { "Off" }, auto_peek_on, theme)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.controller
+                            .update(cx, |c, cx| c.set_auto_peek_enabled(!auto_peek_on, cx));
+                    })),
+                theme,
+            ))
+            .into_any_element(),
         render_playback_controls_card(win, theme, cx),
         section_card(theme)
+            .when(cfg!(target_os = "android"), |d| d.hidden())
             .child(card_title("Default browser", theme))
             .child(if is_default {
                 setting_row(
@@ -336,6 +362,35 @@ fn render_browser_pref_cards(
                     theme,
                 )
             })
+            .into_any_element(),
+        section_card(theme)
+            .when(!cfg!(target_os = "android"), |d| d.hidden())
+            .child(card_title("Android WebView", theme))
+            .child(toggle_row(
+                "set-android-desktop-mode",
+                "Desktop site by default",
+                "Ask websites for their desktop version in new tabs",
+                android_desktop_on,
+                theme,
+                move |this, _, _, cx| {
+                    this.controller
+                        .update(cx, |c, cx| c.set_android_desktop_mode(!android_desktop_on, cx));
+                },
+                cx,
+            ))
+            .child(toggle_row(
+                "set-android-webview-debugging",
+                "WebView remote debugging",
+                "Inspect pages from a computer over USB using chrome://inspect",
+                android_debug_on,
+                theme,
+                move |this, _, _, cx| {
+                    this.controller.update(cx, |c, cx| {
+                        c.set_android_webview_debugging(!android_debug_on, cx);
+                    });
+                },
+                cx,
+            ))
             .into_any_element(),
     ]
 }
@@ -440,7 +495,11 @@ pub(super) fn render_performance_section(
         .gap(px(16.))
         .child(section_heading(
             "Performance",
-            "Control memory usage, sleeping tabs, CPU limits, and gaming priority.",
+            if cfg!(target_os = "android") {
+                "Control memory usage and sleeping tabs."
+            } else {
+                "Control memory usage, sleeping tabs, CPU limits, and gaming priority."
+            },
             theme,
         ))
         .child(
@@ -462,21 +521,24 @@ pub(super) fn render_performance_section(
                         })),
                     theme,
                 ))
-                .child(toggle_row(
-                    "set-slim-cef-mode",
-                    "Slim Chromium engine",
-                    "Shares renderers per site, caps renderer processes & V8 heap, disables WebGPU/SwiftShader (restart to apply)",
-                    slim_cef_on,
-                    theme,
-                    |this, _, _, cx| {
-                        this.controller
-                            .update(cx, |c, cx| c.set_slim_cef_mode(!c.data.slim_cef_mode, cx));
-                    },
-                    cx,
-                )),
+                .when(!cfg!(target_os = "android"), |d| {
+                    d.child(toggle_row(
+                        "set-slim-cef-mode",
+                        "Slim Chromium engine",
+                        "Shares renderers per site, caps renderer processes & V8 heap, disables WebGPU/SwiftShader (restart to apply)",
+                        slim_cef_on,
+                        theme,
+                        |this, _, _, cx| {
+                            this.controller
+                                .update(cx, |c, cx| c.set_slim_cef_mode(!c.data.slim_cef_mode, cx));
+                        },
+                        cx,
+                    ))
+                }),
         )
         .child(
             section_card(theme)
+                .when(cfg!(target_os = "android"), |d| d.hidden())
                 .child(card_title("Processor & gaming", theme))
                 .child(choice_group(
                     "Core count limit",
@@ -936,6 +998,8 @@ pub(super) fn render_appearance_section(
         })
         .collect();
 
+    let android_bottom_bar = win.controller.read(cx).data.android_bottom_address_bar;
+
     div()
         .flex()
         .flex_col()
@@ -946,6 +1010,23 @@ pub(super) fn render_appearance_section(
             theme,
         ))
         .child(super::appearance_ui::render_toolbar_layout_card(win, theme, cx))
+        .child(
+            section_card(theme)
+                .when(!cfg!(target_os = "android"), |d| d.hidden())
+                .child(card_title("Address bar", theme))
+                .child(toggle_row(
+                    "set-android-bottom-bar",
+                    "Bottom address bar",
+                    "Put address bar at the bottom",
+                    android_bottom_bar,
+                    theme,
+                    move |this, _, _, cx| {
+                        this.controller
+                            .update(cx, |c, cx| c.set_android_bottom_address_bar(!android_bottom_bar, cx));
+                    },
+                    cx,
+                )),
+        )
         .child(
             section_card(theme)
                 .child(card_title("Theme colors", theme))
@@ -1155,6 +1236,7 @@ pub(super) fn render_appearance_section(
         )
         .child(
             section_card(theme)
+                .when(cfg!(target_os = "android"), |d| d.hidden())
                 .child(card_title("App icon", theme))
                 .child(card_note(
                     "The Arona icon shown on your window and in the Windows taskbar.",

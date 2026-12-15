@@ -354,8 +354,36 @@ fn query_os_reduced_motion() -> bool {
     false
 }
 
+static PLATFORM_DARK_MODE: OnceLock<fn() -> bool> = OnceLock::new();
+#[cfg(not(windows))]
+static PLATFORM_REDUCED_MOTION: OnceLock<fn() -> bool> = OnceLock::new();
+
+/// Register the host's night-mode query (e.g. Android `UI_MODE_NIGHT_YES`). First registration wins.
+pub fn register_platform_dark_mode(f: fn() -> bool) {
+    let _ = PLATFORM_DARK_MODE.set(f);
+}
+
+/// Register the host's reduced-motion query (e.g. Android animator duration scale 0).
+/// Unused on Windows, which reads `SPI_GETCLIENTAREAANIMATION` itself.
+pub fn register_platform_reduced_motion(f: fn() -> bool) {
+    #[cfg(not(windows))]
+    let _ = PLATFORM_REDUCED_MOTION.set(f);
+    #[cfg(windows)]
+    let _ = f;
+}
+
+/// `true` when a registered host reports system dark mode; `false` otherwise.
+pub fn os_prefers_dark_mode() -> bool {
+    PLATFORM_DARK_MODE.get().is_some_and(|f| f())
+}
+
 /// Cached OS animation preference (`true` when OS animations are disabled).
 pub fn os_prefers_reduced_motion() -> bool {
+    // Registered host hooks are live (uncached) so a settings toggle is picked up.
+    #[cfg(not(windows))]
+    if let Some(f) = PLATFORM_REDUCED_MOTION.get() {
+        return f();
+    }
     *OS_REDUCED_MOTION.get_or_init(|| {
         if cfg!(test) {
             false

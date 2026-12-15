@@ -41,7 +41,13 @@ pub(super) fn pending_collapse_urls() -> &'static Mutex<HashMap<i32, Vec<String>
 #[serde(tag = "type")]
 pub(super) enum BridgeMessage {
     #[serde(rename = "peek")]
-    Peek { url: String },
+    Peek {
+        url: String,
+        #[serde(default)]
+        auto: bool,
+    },
+    #[serde(rename = "download")]
+    Download { url: String },
     #[serde(rename = "zapped")]
     Zapped {
         selector: String,
@@ -902,7 +908,7 @@ wrap_client! {
 
         fn on_process_message_received(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             _source_process: ProcessId,
             message: Option<&mut ProcessMessage>,
@@ -953,6 +959,20 @@ wrap_client! {
                             }
                         }
                     }
+                    // Pixiv tweak: page script asks to save an original image. Only pximg
+                    // hosts are accepted; network.rs adds the Referer pximg demands.
+                    BridgeMessage::Download { url } => {
+                        let pixiv = cef_userfree_to_string(&frame.url()).contains("pixiv.net");
+                        let ok = url.starts_with("https://")
+                            && extract_host(&url).is_some_and(|h| h == "pximg.net" || h.ends_with(".pximg.net"));
+                        if pixiv
+                            && ok
+                            && let Some(b) = browser
+                            && let Some(host) = b.host()
+                        {
+                            host.start_download(Some(&CefString::from(url.as_str())));
+                        }
+                    }
                     other => dispatch_bridge_message(self.tab_id, other, &self.shared.tx),
                 }
             }
@@ -963,8 +983,8 @@ wrap_client! {
 
 fn dispatch_bridge_message(tab_id: TabId, msg: BridgeMessage, tx: &flume::Sender<WebEvent>) {
     let ev = match msg {
-        BridgeMessage::CosmeticQuery { .. } => return,
-        BridgeMessage::Peek { url } => WebEvent::PeekRequested { tab_id, url },
+        BridgeMessage::CosmeticQuery { .. } | BridgeMessage::Download { .. } => return,
+        BridgeMessage::Peek { url, auto } => WebEvent::PeekRequested { tab_id, url, auto },
         BridgeMessage::SetupDone(choices) => WebEvent::SetupFinished { tab_id, choices },
         BridgeMessage::Zapped { selector, nonce } => WebEvent::ElementZapped {
             tab_id,

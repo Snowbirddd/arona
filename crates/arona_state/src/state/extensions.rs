@@ -8,6 +8,13 @@ impl BrowserController {
         self.extension_cluster_seq = self.extension_cluster_seq.wrapping_add(1);
         let seq = self.extension_cluster_seq;
 
+        if cfg!(target_os = "android")
+            && matches!(self.inline_overlay, Some(InlineOverlay::ExtensionCluster { .. }))
+        {
+            self.dismiss_inline_overlay(cx);
+            return;
+        }
+
         if let Some(prev) = self.extension_cluster_window.take() {
             cx.spawn(async move |_, cx| {
                 let _ = cx.update(|cx| {
@@ -34,6 +41,17 @@ impl BrowserController {
                 has_options: ext.options_page.is_some(),
             })
             .collect();
+
+        if cfg!(target_os = "android") {
+            self.dismiss_inline_overlay(cx);
+            self.show_inline_overlay(cx, move |ctrl, window, cx| InlineOverlay::ExtensionCluster {
+                view: cx.new(|cx| {
+                    crate::extension_cluster::ExtensionClusterWindow::new(ctrl, entries, true, window, cx)
+                }),
+                anchor,
+            });
+            return;
+        }
 
         let (win_w, win_h) = crate::extension_cluster::cluster_window_dimensions(entries.len());
         let (display_id, anchor_bounds, display_bounds) = self.cached_anchor_bounds();
@@ -75,6 +93,7 @@ impl BrowserController {
                         crate::extension_cluster::ExtensionClusterWindow::new(
                             ctrl_for_view.clone(),
                             entries,
+                            false,
                             window,
                             cx,
                         )
@@ -297,6 +316,16 @@ impl BrowserController {
             .active_tab()
             .map(|t| (t.id, t.url.clone()))
             .unwrap_or_else(|| (TabId::new(), "arona://newtab".to_owned()));
+        if cfg!(target_os = "android") {
+            self.dismiss_inline_overlay(cx);
+            self.show_inline_overlay(cx, move |ctrl, window, cx| InlineOverlay::SiteInfo {
+                view: cx.new(|cx| {
+                    crate::site_info_popover::SiteInfoWindow::new(ctrl, tab_id, url, true, window, cx)
+                }),
+                anchor,
+            });
+            return;
+        }
         let existing = self.site_info_window.take();
         let existing_ctx = self.context_menu_window.take();
         cx.spawn(async move |this, cx| {
@@ -1015,6 +1044,17 @@ impl BrowserController {
         cx: &mut Context<Self>,
     ) {
         f(&mut self.data.x_control_panel);
+        self.apply_site_controls_to_open_tabs();
+        self.mark_dirty(cx);
+        cx.notify();
+    }
+
+    pub fn update_pixiv_control_panel(
+        &mut self,
+        f: impl FnOnce(&mut arona_core::site_controls::PixivControlPanelSettings),
+        cx: &mut Context<Self>,
+    ) {
+        f(&mut self.data.pixiv_control_panel);
         self.apply_site_controls_to_open_tabs();
         self.mark_dirty(cx);
         cx.notify();

@@ -436,6 +436,8 @@ pub struct WorkspaceSyncPayload {
     #[serde(default)]
     pub slim_cef_mode: Option<bool>,
     #[serde(default)]
+    pub auto_peek_enabled: Option<bool>,
+    #[serde(default)]
     pub appearance: Option<Appearance>,
     #[serde(default)]
     pub adblock_extra: Option<AdblockExtraSettings>,
@@ -483,6 +485,7 @@ impl WorkspaceSyncPayload {
             cpu_usage_cap_pct: Some(data.cpu_usage_cap_pct),
             game_mode: Some(data.game_mode),
             slim_cef_mode: Some(data.slim_cef_mode),
+            auto_peek_enabled: Some(data.auto_peek_enabled),
             appearance: Some(data.appearance.clone()),
             adblock_extra: Some(data.adblock_extra.clone()),
             x_control_panel: Some(data.x_control_panel.clone()),
@@ -554,6 +557,9 @@ impl WorkspaceSyncPayload {
         }
         if let Some(v) = self.slim_cef_mode {
             data.slim_cef_mode = v;
+        }
+        if let Some(v) = self.auto_peek_enabled {
+            data.auto_peek_enabled = v;
         }
         if let Some(app) = &self.appearance {
             data.appearance = app.clone();
@@ -708,6 +714,7 @@ pub fn merge_workspace_payloads(
     base.cpu_usage_cap_pct = base.cpu_usage_cap_pct.or(other.cpu_usage_cap_pct);
     base.game_mode = base.game_mode.or(other.game_mode);
     base.slim_cef_mode = base.slim_cef_mode.or(other.slim_cef_mode);
+    base.auto_peek_enabled = base.auto_peek_enabled.or(other.auto_peek_enabled);
     base.appearance = base.appearance.or_else(|| other.appearance.clone());
     base.adblock_extra = base.adblock_extra.or_else(|| other.adblock_extra.clone());
     base.x_control_panel = base.x_control_panel.or_else(|| other.x_control_panel.clone());
@@ -862,8 +869,8 @@ pub struct SyncHttpResponse {
     pub body: String,
 }
 
-/// Performs an HTTP/HTTPS JSON request against the self-hosted sync server via Windows WinHttp.
-#[cfg(windows)]
+/// Performs an HTTP/HTTPS JSON request against the self-hosted sync server (WinHttp on Windows,
+/// the registered platform transport elsewhere).
 pub fn sync_http_request(
     method: &str,
     raw_url: &str,
@@ -896,16 +903,6 @@ pub fn sync_http_request(
         status,
         body: String::from_utf8_lossy(&out).into_owned(),
     })
-}
-
-#[cfg(not(windows))]
-pub fn sync_http_request(
-    _method: &str,
-    _raw_url: &str,
-    _auth_token: &str,
-    _body_json: Option<&str>,
-) -> Result<SyncHttpResponse, String> {
-    Err("Desktop HTTP sync client uses platform networking (WinHttp on Windows, HttpURLConnection on Android)".to_owned())
 }
 
 /// Checks `GET /healthz` on the configured sync server.

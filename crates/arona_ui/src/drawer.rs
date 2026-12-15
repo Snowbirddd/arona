@@ -146,6 +146,8 @@ pub fn render_drawer(
         (ctrl.active_drawer.unwrap_or(DrawerTab::BoostStudio), theme)
     };
     let hover_bg = subtle_white(0.08);
+    // Finger-size tap targets on touch; phones get the full width so inputs aren't squeezed.
+    let (touch, panel_w) = (win.touch_ui, if win.compact_ui { drawer_w } else { DRAWER_PANEL_WIDTH });
     let tip = |label: &'static str| text_tooltip(label, theme.sidebar_bg, theme.border, theme.text_primary);
 
     let make_tab_btn = |id: &'static str,
@@ -157,7 +159,7 @@ pub fn render_drawer(
         div()
             .id(id)
             .px(px(8.))
-            .py(px(5.))
+            .py(px(if touch { 11. } else { 5. }))
             .rounded_md()
             .text_xs()
             .cursor_pointer()
@@ -190,6 +192,7 @@ pub fn render_drawer(
         hex_rgba(theme.text_muted, 1.0),
         hover_bg,
     )
+    .when(touch, |d| d.size(px(40.)))
     .tooltip(tip("Open Settings Page (Ctrl+,)"))
     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
         this.controller
@@ -213,7 +216,7 @@ pub fn render_drawer(
         .overflow_hidden()
         .child(
             div()
-                .w(px(DRAWER_PANEL_WIDTH))
+                .w(px(panel_w))
                 .h_full()
                 .flex()
                 .flex_col()
@@ -247,6 +250,7 @@ pub fn render_drawer(
                                 hex_rgba(theme.text_muted, 1.0),
                                 hover_bg,
                             )
+                            .when(touch, |d| d.size(px(40.)))
                             .tooltip(tip("Close Panel (Esc)"))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.controller.update(cx, |c, cx| {

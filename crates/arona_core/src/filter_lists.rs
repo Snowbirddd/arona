@@ -202,20 +202,8 @@ pub enum FetchOutcome {
     Updated { rule_count: usize },
 }
 
-#[cfg(windows)]
 use crate::winhttp::ConditionalGet;
 
-#[cfg(not(windows))]
-enum ConditionalGet {
-    NotModified,
-    Modified {
-        body: String,
-        etag: Option<String>,
-        last_modified: Option<String>,
-    },
-}
-
-#[cfg(windows)]
 fn fetch_remote_conditional(
     url: &str,
     etag: Option<&str>,
@@ -223,16 +211,6 @@ fn fetch_remote_conditional(
     max_bytes: usize,
 ) -> Result<ConditionalGet, String> {
     crate::winhttp::get_text_conditional(url, etag, last_modified, max_bytes)
-}
-
-#[cfg(not(windows))]
-fn fetch_remote_conditional(
-    _url: &str,
-    _etag: Option<&str>,
-    _last_modified: Option<&str>,
-    _max_bytes: usize,
-) -> Result<ConditionalGet, String> {
-    Err("Filter list downloading requires Windows WinHttp".to_owned())
 }
 
 fn write_validated_cache(url: &str, cache_path: &Path, text: &str) -> Result<usize, String> {

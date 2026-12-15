@@ -230,6 +230,28 @@ impl Default for RedditControlPanelSettings {
     }
 }
 
+/// Built-in Pixiv tweaks (download button on artwork pages).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PixivControlPanelSettings {
+    pub enabled: bool,
+    pub download_button: bool,
+}
+
+impl Default for PixivControlPanelSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            download_button: true,
+        }
+    }
+}
+
+pub fn is_pixiv_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    h == "pixiv.net" || h.ends_with(".pixiv.net")
+}
+
 pub fn is_x_host(host: &str) -> bool {
     let h = host.trim().to_ascii_lowercase();
     h == "x.com"
@@ -907,9 +929,97 @@ pub fn compile_reddit_control_panel_js(
     ))
 }
 
+const PIXIV_RUNTIME: &str = r#"(() => {
+  if (window.__aronaPxInit) { window.__aronaPxApply && window.__aronaPxApply(); return; }
+  window.__aronaPxInit = true;
+  const toast = (msg) => {
+    try {
+      let t = document.getElementById('arona-px-toast');
+      if (!t) {
+        t = document.createElement('div');
+        t.id = 'arona-px-toast';
+        t.style.cssText = 'position:fixed;right:20px;bottom:76px;z-index:2147483647;padding:8px 12px;border-radius:8px;background:#222;color:#fff;font:13px system-ui,sans-serif;box-shadow:0 2px 10px rgba(0,0,0,.4)';
+        document.documentElement.appendChild(t);
+      }
+      t.textContent = msg;
+      t.style.display = 'block';
+      clearTimeout(t.__h);
+      t.__h = setTimeout(() => { t.style.display = 'none'; }, 3500);
+    } catch (e) {}
+  };
+  const idOf = () => { const m = location.pathname.match(/\/artworks\/(\d+)/); return m ? m[1] : null; };
+  const getJson = async (path) => {
+    const r = await fetch(path, { credentials: 'include' });
+    const j = await r.json();
+    if (j.error) throw new Error(j.message || 'pixiv error');
+    return j.body;
+  };
+  const download = async () => {
+    const id = idOf();
+    if (!id) return;
+    try {
+      const info = await getJson('/ajax/illust/' + id);
+      let urls;
+      if (info.illustType === 2) {
+        urls = [(await getJson('/ajax/illust/' + id + '/ugoira_meta')).originalSrc];
+      } else {
+        urls = (await getJson('/ajax/illust/' + id + '/pages')).map((p) => p.urls && p.urls.original);
+      }
+      urls = urls.filter(Boolean);
+      if (!urls.length) throw new Error('no image');
+      for (const u of urls) {
+        chrome.webview.postMessage(JSON.stringify({ type: 'download', url: u }));
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      toast(info.illustType === 2 ? 'Downloading animation (zip of frames)' : urls.length > 1 ? 'Downloading ' + urls.length + ' images' : 'Downloading image');
+    } catch (e) {
+      console.warn('[arona] pixiv download', e);
+      toast('Download failed.');
+    }
+  };
+  window.__aronaPxApply = () => {
+    try {
+      const cfg = window.__aronaCpPxCfg;
+      let btn = document.getElementById('arona-px-dl');
+      const show = !!(cfg && cfg.enabled && cfg.download_button && idOf());
+      if (!show) { if (btn) btn.remove(); return; }
+      if (btn) return;
+      btn = document.createElement('button');
+      btn.id = 'arona-px-dl';
+      btn.type = 'button';
+      btn.textContent = 'Download';
+      btn.title = 'Download original image(s)';
+      btn.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:2147483647;padding:10px 16px;border:0;border-radius:999px;background:#0096fa;color:#fff;font:600 14px system-ui,sans-serif;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.35)';
+      btn.addEventListener('click', download);
+      document.documentElement.appendChild(btn);
+    } catch (e) { console.warn('[arona] pixiv button', e); }
+  };
+  // Pixiv is a single-page app: re-check on a slow timer instead of hooking its router.
+  setInterval(window.__aronaPxApply, 800);
+  window.__aronaPxApply();
+})();
+"#;
+
+/// Compiles the Pixiv download-button script (returns `None` on other hosts).
+pub fn compile_pixiv_control_panel_js(cfg: &PixivControlPanelSettings, host: &str) -> Option<String> {
+    if !is_pixiv_host(host) {
+        return None;
+    }
+    let cfg_json = serde_json::to_string(cfg).unwrap_or_else(|_| "{}".into());
+    Some(format!("window.__aronaCpPxCfg = {cfg_json};
+{PIXIV_RUNTIME}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pixiv_compiler_matches_only_pixiv_hosts() {
+        let cfg = PixivControlPanelSettings::default();
+        assert!(compile_pixiv_control_panel_js(&cfg, "www.pixiv.net").unwrap().contains("arona-px-dl"));
+        assert!(compile_pixiv_control_panel_js(&cfg, "example.com").is_none());
+    }
 
     #[test]
     fn host_matching_only_targets_x_and_youtube() {

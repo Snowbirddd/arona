@@ -526,7 +526,10 @@ pub(super) fn render_adblock_section(
                     )
                 })
                 .child(card_note(
-                    "Ready-made lists of ads and trackers to block. Turn on the ones you want; they are downloaded and kept on this computer.",
+                    format!(
+                        "Ready-made lists of ads and trackers to block. Turn on the ones you want; they are downloaded and kept on {}.",
+                        crate::THIS_DEVICE
+                    ),
                     theme,
                 ))
                 .children(preset_rows),

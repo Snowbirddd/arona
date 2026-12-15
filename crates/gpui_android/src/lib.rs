@@ -1,6 +1,7 @@
 //! GPUI platform backend for Android: `android-activity` (GameActivity) + `gpui_wgpu`.
 #![cfg(target_os = "android")]
 
+pub mod bridge;
 mod dispatcher;
 mod display;
 mod input;

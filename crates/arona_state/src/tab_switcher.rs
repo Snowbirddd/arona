@@ -50,6 +50,8 @@ pub struct TabSwitcherWindow {
     opened_at: Instant,
     was_active: bool,
     closing: bool,
+    /// Rendered inside the main window (Android) instead of its own `WindowKind::PopUp`.
+    inline_mode: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -60,10 +62,11 @@ impl Focusable for TabSwitcherWindow {
 }
 
 impl TabSwitcherWindow {
-    fn new(
+    pub(crate) fn new(
         controller: Entity<BrowserController>,
         items: Vec<TabSwitcherItem>,
         initial_index: usize,
+        inline_mode: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -79,16 +82,21 @@ impl TabSwitcherWindow {
         }
 
         let focus_handle = cx.focus_handle();
-        window.activate_window();
+        if !inline_mode {
+            window.activate_window();
+        }
         window.focus(&focus_handle, cx);
 
-        let sub_active = cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() {
-                this.was_active = true;
-            } else if this.was_active || this.opened_at.elapsed() > ACTIVATION_GRACE {
-                this.close(false, window, cx);
-            }
-        });
+        let mut subscriptions = Vec::new();
+        if !inline_mode {
+            subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.was_active = true;
+                } else if this.was_active || this.opened_at.elapsed() > ACTIVATION_GRACE {
+                    this.close(false, window, cx);
+                }
+            }));
+        }
 
         Self {
             controller,
@@ -99,7 +107,8 @@ impl TabSwitcherWindow {
             opened_at: Instant::now(),
             was_active: window.is_window_active(),
             closing: false,
-            _subscriptions: vec![sub_active],
+            inline_mode,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -140,6 +149,10 @@ impl TabSwitcherWindow {
             return;
         }
         self.closing = true;
+        if self.inline_mode {
+            self.controller.update(cx, |ctrl, cx| ctrl.dismiss_inline_overlay(cx));
+            return;
+        }
         let main_h = self.controller.read(cx).main_window_handle;
         let ctrl_entity = self.controller.clone();
         window.remove_window();
@@ -503,7 +516,7 @@ pub fn open_tab_switcher(
 
     cx.open_window(options, move |window, cx| {
         crate::popup_frame::strip_popup_window_frame(window);
-        cx.new(|cx| TabSwitcherWindow::new(controller, items, initial_index, window, cx))
+        cx.new(|cx| TabSwitcherWindow::new(controller, items, initial_index, false, window, cx))
     })
 }
 

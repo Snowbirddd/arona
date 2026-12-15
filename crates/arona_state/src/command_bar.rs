@@ -31,9 +31,15 @@ pub enum CommandBarMode {
 /// Decodes a blurred BMP snapshot into a ready-to-paint `RenderImage` so swapping frames never
 /// hits GPUI's 1-frame async asset decode flicker.
 pub(crate) fn decode_backdrop_bmp(bmp: Vec<u8>, svg: &SvgRenderer) -> Option<Arc<RenderImage>> {
-    Image::from_bytes(ImageFormat::Bmp, bmp)
-        .to_image_data(svg.clone())
-        .ok()
+    decode_backdrop(ImageFormat::Bmp, bmp, svg)
+}
+
+pub(crate) fn decode_backdrop(
+    format: ImageFormat,
+    bytes: Vec<u8>,
+    svg: &SvgRenderer,
+) -> Option<Arc<RenderImage>> {
+    Image::from_bytes(format, bytes).to_image_data(svg.clone()).ok()
 }
 
 fn folder_collapsed(nodes: &[SidebarNode], fid: FolderId) -> Option<bool> {
@@ -65,6 +71,8 @@ pub struct CommandBarWindow {
     closing: bool,
     /// Bumped per keystroke so debounced / in-flight suggestion fetches for older text are dropped.
     suggest_seq: u64,
+    /// Rendered inside the main window (Android) instead of its own `WindowKind::PopUp`.
+    inline_mode: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -76,6 +84,7 @@ impl CommandBarWindow {
         backdrop: Option<Arc<RenderImage>>,
         page_rect: Option<[f32; 4]>,
         live_capture_area: Option<([i32; 4], Vec<u8>)>,
+        inline_mode: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -99,7 +108,9 @@ impl CommandBarWindow {
             tf
         });
 
-        window.activate_window();
+        if !inline_mode {
+            window.activate_window();
+        }
         let focus_handle = input.read(cx).focus_handle(cx);
         window.focus(&focus_handle, cx);
 
@@ -138,13 +149,16 @@ impl CommandBarWindow {
             TextFieldEvent::Cancel => this.close(true, window, cx),
         });
 
-        let sub_active = cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() {
-                this.was_active = true;
-            } else if this.was_active || this.opened_at.elapsed() > arona_motion::timing::ACTIVATION_GRACE {
-                this.close(false, window, cx);
-            }
-        });
+        let mut subscriptions = vec![sub_input];
+        if !inline_mode {
+            subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.was_active = true;
+                } else if this.was_active || this.opened_at.elapsed() > arona_motion::timing::ACTIVATION_GRACE {
+                    this.close(false, window, cx);
+                }
+            }));
+        }
 
         if let Some((initial_area, initial_bgr)) = live_capture_area {
             let win_handle = window.window_handle();
@@ -239,7 +253,8 @@ impl CommandBarWindow {
             was_active: window.is_window_active(),
             closing: false,
             suggest_seq: 0,
-            _subscriptions: vec![sub_input, sub_active],
+            inline_mode,
+            _subscriptions: subscriptions,
         };
         this.refresh(&initial_text, cx);
         this
@@ -403,6 +418,10 @@ impl CommandBarWindow {
         self.closing = true;
         if let Some(old) = self.backdrop.take() {
             cx.drop_image(old, Some(window));
+        }
+        if self.inline_mode {
+            self.controller.update(cx, |ctrl, cx| ctrl.dismiss_inline_overlay(cx));
+            return;
         }
         let my_handle = window.window_handle();
         let main_h = self.controller.update(cx, |ctrl, _| {

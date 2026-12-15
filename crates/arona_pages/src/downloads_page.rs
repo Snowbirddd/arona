@@ -63,7 +63,9 @@ pub(crate) fn pill_btn(
     selected: bool,
     theme: &SpaceTheme,
 ) -> gpui::Stateful<Div> {
+    // ponytail: Android-only touch sizing (no Window here).
     crate::theme_util::pill_btn(id, label, selected, 26., 10., theme)
+        .when(cfg!(target_os = "android"), |d| d.min_h(px(36.)))
 }
 
 fn format_timestamp(dt: DateTime<Utc>) -> String {
@@ -244,6 +246,91 @@ pub fn render_downloads_page(
         })
         .collect();
 
+    let compact = crate::is_compact(window);
+    let touch = crate::touch_ui(window);
+    let open_btn = |cx: &mut Context<PagesView>| {
+        pill_btn("dl-open-folder", "Open Downloads Folder", false, &theme).on_click(cx.listener(
+            |this, _: &ClickEvent, _, cx| {
+                this.controller
+                    .update(cx, |c, cx| c.open_downloads_folder(cx));
+            },
+        ))
+    };
+    let clear_btn = |cx: &mut Context<PagesView>| {
+        pill_btn("dl-clear-done", "Clear Completed", false, &theme).on_click(cx.listener(
+            |this, _: &ClickEvent, _, cx| {
+                this.controller
+                    .update(cx, |c, cx| c.clear_completed_downloads(cx));
+            },
+        ))
+    };
+
+    // Compact (phone) layout: title, scrollable filter pills, folder/clear buttons on top.
+    let compact_strip = if compact {
+        let pills: Vec<_> = DownloadsFilter::ALL
+            .iter()
+            .map(|&f| {
+                let cnt = count_for(f);
+                pill_btn(
+                    SharedString::from(format!("dl-pill-{f:?}")),
+                    &format!("{} {cnt}", f.label()),
+                    f == filter,
+                    &theme,
+                )
+                .flex_none()
+                .whitespace_nowrap()
+                .when(touch, |d| d.min_h(px(36.)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.controller.update(cx, |c, cx| {
+                        c.downloads_filter = f;
+                        cx.notify();
+                    });
+                }))
+            })
+            .collect();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w_full()
+                .gap(px(8.))
+                .px(px(14.))
+                .pt(px(12.))
+                .pb(px(10.))
+                .bg(hex_rgba(linear_rail(), 1.0))
+                .border_b_1()
+                .border_color(subtle_white(0.06))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(hex_rgba(ink(0xF5F6FA, false), 0.96))
+                        .child("Downloads"),
+                )
+                .child(
+                    div()
+                        .id("dl-pill-scroll")
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .w_full()
+                        .min_w_0()
+                        .overflow_x_scroll()
+                        .children(pills),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .child(open_btn(cx).when(touch, |d| d.min_h(px(36.))))
+                        .child(clear_btn(cx).when(touch, |d| d.min_h(px(36.)))),
+                ),
+        )
+    } else {
+        None
+    };
+
     let left_rail = div()
         .flex()
         .flex_col()
@@ -304,22 +391,8 @@ pub fn render_downloads_page(
                 .pt(px(10.))
                 .border_t_1()
                 .border_color(subtle_white(0.05))
-                .child(
-                    pill_btn("dl-open-folder", "Open Downloads Folder", false, &theme).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.controller
-                                .update(cx, |c, cx| c.open_downloads_folder(cx));
-                        }),
-                    ),
-                )
-                .child(
-                    pill_btn("dl-clear-done", "Clear Completed", false, &theme).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.controller
-                                .update(cx, |c, cx| c.clear_completed_downloads(cx));
-                        }),
-                    ),
-                ),
+                .child(open_btn(cx))
+                .child(clear_btn(cx)),
         );
 
     let item_cards: Vec<AnyElement> = if filtered.is_empty() {
@@ -437,13 +510,14 @@ pub fn render_downloads_page(
                             .items_center()
                             .justify_between()
                             .gap(px(12.))
+                            .when(compact, |d| d.flex_wrap())
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap(px(12.))
                                     .flex_1()
-                                    .min_w_0()
+                                    .min_w(px(if compact { 200. } else { 0. }))
                                     .child(
                                         div()
                                             .flex()
@@ -508,7 +582,8 @@ pub fn render_downloads_page(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .flex_none()
+                                    .when(!compact, |d| d.flex_none())
+                                    .when(compact, |d| d.flex_wrap())
                                     .gap(px(6.))
                                     .when(
                                         dl.status == DownloadStatus::InProgress && cef_id.is_some(),
@@ -596,6 +671,7 @@ pub fn render_downloads_page(
                                                 ctrl_svg(Icon::Link, 12., hex_rgba(ink(0x9BA1B0, true), 0.9)),
                                                 subtle_white(0.08),
                                             )
+                                            .when(touch, |d| d.min_w(px(36.)).min_h(px(36.)))
                                             .on_click(cx.listener(
                                                 move |this, _: &ClickEvent, _, cx| {
                                                     let u = copy_u.clone();
@@ -612,6 +688,7 @@ pub fn render_downloads_page(
                                             ctrl_svg(Icon::Close, 12., hex_rgba(ink(0x9BA1B0, true), 0.85)),
                                             subtle_white(0.08),
                                         )
+                                        .when(touch, |d| d.min_w(px(36.)).min_h(px(36.)))
                                         .on_click(cx.listener(
                                             move |this, _: &ClickEvent, _, cx| {
                                                 this.controller.update(cx, |c, cx| {
@@ -651,16 +728,18 @@ pub fn render_downloads_page(
     let canvas_rgb = obsidian_or(theme.frame_bg, linear_canvas());
     div()
         .flex()
+        .when(compact, |d| d.flex_col())
         .flex_1()
         .h_full()
         .overflow_hidden()
         .bg(hex_rgba(canvas_rgb, 1.0))
-        .child(left_rail)
+        .when_some(compact_strip, |d, strip| d.child(strip))
+        .when(!compact, |d| d.child(left_rail))
         .child(
             div()
                 .id("downloads-content-scroll")
                 .flex_1()
-                .h_full()
+                .when(!compact, |d| d.h_full())
                 .min_h_0()
                 .overflow_y_scroll()
                 .bg(hex_rgba(canvas_rgb, 1.0))
@@ -675,14 +754,15 @@ pub fn render_downloads_page(
                         .flex_shrink_0()
                         .w_full()
                         .max_w(px(740.))
-                        .px(px(32.))
-                        .py(px(28.))
+                        .px(px(if compact { 14. } else { 32. }))
+                        .py(px(if compact { 16. } else { 28. }))
                         .gap(px(16.))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .justify_between()
+                                .when(compact, |d| d.flex_wrap().gap(px(8.)))
                                 .pb(px(10.))
                                 .border_b_1()
                                 .border_color(subtle_white(0.07))

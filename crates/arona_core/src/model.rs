@@ -1399,6 +1399,15 @@ pub struct BrowserData {
     pub sidebar_collapsed: bool,
     #[serde(default)]
     pub hide_top_bar: bool,
+    /// Android only: address bar at the bottom of the screen. Device-local, never synced.
+    #[serde(default)]
+    pub android_bottom_address_bar: bool,
+    /// Android only: request the desktop site by default.
+    #[serde(default)]
+    pub android_desktop_mode: bool,
+    /// Android only: allow remote WebView debugging.
+    #[serde(default)]
+    pub android_webview_debugging: bool,
     /// Smoothly expand the 52 px Collapsed Sidebar rail to full width when hovered.
     #[serde(default)]
     pub collapsed_sidebar_hover_expand: bool,
@@ -1473,6 +1482,8 @@ pub struct BrowserData {
     /// Native built-in Control Panel for Reddit.
     #[serde(default)]
     pub reddit_control_panel: crate::site_controls::RedditControlPanelSettings,
+    #[serde(default)]
+    pub pixiv_control_panel: crate::site_controls::PixivControlPanelSettings,
     /// First-time setup done. Defaults to `true` for state files written before setup existed,
     /// so only brand-new workspaces see it.
     #[serde(default = "default_true")]
@@ -1483,6 +1494,9 @@ pub struct BrowserData {
     /// Enlarged preview when the pointer rests on an image or image link.
     #[serde(default = "default_true")]
     pub hover_zoom_enabled: bool,
+    /// Clicking an external (cross-site) link opens it in Peek instead of navigating.
+    #[serde(default)]
+    pub auto_peek_enabled: bool,
     /// Selected desktop window/taskbar icon ID (`APP_ICON_PRESETS`).
     #[serde(default)]
     pub app_icon: String,
@@ -1630,6 +1644,9 @@ impl BrowserData {
             sidebar_width: default_sidebar_width(),
             sidebar_collapsed: false,
             hide_top_bar: false,
+            android_bottom_address_bar: false,
+            android_desktop_mode: false,
+            android_webview_debugging: false,
             collapsed_sidebar_hover_expand: false,
             toolbar_layout: None,
             hide_frame: false,
@@ -1658,9 +1675,11 @@ impl BrowserData {
             x_control_panel: crate::site_controls::XControlPanelSettings::default(),
             youtube_control_panel: crate::site_controls::YouTubeControlPanelSettings::default(),
             reddit_control_panel: crate::site_controls::RedditControlPanelSettings::default(),
+            pixiv_control_panel: crate::site_controls::PixivControlPanelSettings::default(),
             setup_completed: false,
             retard_mode: false,
             hover_zoom_enabled: true,
+            auto_peek_enabled: false,
             app_icon: "default".to_owned(),
             custom_theme: None,
             theme_names: HashMap::new(),
@@ -1848,6 +1867,11 @@ impl BrowserData {
             host,
         ) {
             parts.push(reddit_js);
+        }
+        if let Some(px_js) =
+            crate::site_controls::compile_pixiv_control_panel_js(&self.pixiv_control_panel, host)
+        {
+            parts.push(px_js);
         }
         if parts.is_empty() {
             None

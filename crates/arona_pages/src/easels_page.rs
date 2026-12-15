@@ -118,7 +118,9 @@ fn pill_btn(
     selected: bool,
     theme: &SpaceTheme,
 ) -> Stateful<Div> {
+    // ponytail: Android-only touch sizing (no Window here).
     crate::theme_util::pill_btn(id, label, selected, 26., 10., theme)
+        .when(cfg!(target_os = "android"), |d| d.min_h(px(36.)))
 }
 
 fn format_timestamp(dt: DateTime<Utc>) -> String {
@@ -258,6 +260,8 @@ fn render_easel_card(
     board_id: arona_core::EaselId,
     card: &EaselCard,
     theme: &SpaceTheme,
+    compact: bool,
+    touch: bool,
     cx: &mut Context<PagesView>,
 ) -> AnyElement {
     let card_id = card.id;
@@ -388,6 +392,7 @@ fn render_easel_card(
         .flex()
         .flex_col()
         .w(px(288.))
+        .when(compact, |d| d.w_full().max_w(px(360.)))
         .rounded_xl()
         .bg(hex_rgba(linear_card(), 1.0))
         .border_1()
@@ -440,6 +445,7 @@ fn render_easel_card(
                                 ctrl_svg(Icon::Close, 12., hex_rgba(ink(0x8A8F9E, true), 0.78)),
                                 subtle_white(0.08),
                             )
+                            .when(touch, |d| d.min_w(px(36.)).min_h(px(36.)))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.controller.update(cx, |c, cx| {
                                     c.delete_easel_card(board_id, card_id, cx);
@@ -611,6 +617,81 @@ pub fn render_easels_page(
             .collect()
     };
 
+    let compact = crate::is_compact(window);
+    let touch = crate::touch_ui(window);
+
+    // Compact (phone) layout: title, horizontally scrollable board pills, new-board row on top.
+    let compact_strip = if compact {
+        let pills: Vec<_> = easels
+            .iter()
+            .enumerate()
+            .map(|(i, board)| {
+                let bid = board.id;
+                pill_btn(
+                    SharedString::from(format!("easel-pill-{i}")),
+                    &board.title,
+                    Some(bid) == active_board_id,
+                    &theme,
+                )
+                .flex_none()
+                .whitespace_nowrap()
+                .when(touch, |d| d.min_h(px(36.)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.selected_easel_id = Some(bid);
+                    cx.notify();
+                }))
+            })
+            .collect();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w_full()
+                .gap(px(8.))
+                .px(px(14.))
+                .pt(px(12.))
+                .pb(px(10.))
+                .bg(hex_rgba(linear_rail(), 1.0))
+                .border_b_1()
+                .border_color(subtle_white(0.06))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(hex_rgba(ink(0xF5F6FA, false), 0.96))
+                        .child("Easels"),
+                )
+                .child(
+                    div()
+                        .id("easels-pill-scroll")
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .w_full()
+                        .min_w_0()
+                        .overflow_x_scroll()
+                        .children(pills),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(div().flex_1().min_w_0().child(new_board_title_tf.clone()))
+                        .child(
+                            pill_btn("easel-create-btn-compact", "+ New", true, &theme)
+                                .when(touch, |d| d.min_h(px(36.)))
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    submit_new_easel(this, window, cx);
+                                })),
+                        ),
+                ),
+        )
+    } else {
+        None
+    };
+
     let left_rail = div()
         .flex()
         .flex_col()
@@ -687,12 +768,13 @@ pub fn render_easels_page(
     let right_canvas: AnyElement = match active_board {
         None => div()
             .flex_1()
-            .h_full()
+            .when(!compact, |d| d.h_full())
+            .min_h_0()
             .bg(hex_rgba(linear_canvas(), 1.0))
             .flex()
             .items_center()
             .justify_center()
-            .p(px(32.))
+            .p(px(if compact { 14. } else { 32. }))
             .child(
                 div()
                     .flex()
@@ -700,6 +782,7 @@ pub fn render_easels_page(
                     .items_center()
                     .gap(px(12.))
                     .w(px(460.))
+                    .when(compact, |d| d.w_full().max_w(px(360.)))
                     .p(px(28.))
                     .rounded_xl()
                     .bg(hex_rgba(linear_card(), 1.0))
@@ -829,7 +912,7 @@ pub fn render_easels_page(
                     .iter()
                     .rev()
                     .enumerate()
-                    .map(|(i, card)| render_easel_card(i, board_id, card, &theme, cx))
+                    .map(|(i, card)| render_easel_card(i, board_id, card, &theme, compact, touch, cx))
                     .collect();
                 div()
                     .flex()
@@ -842,7 +925,8 @@ pub fn render_easels_page(
             div()
                 .id("easels-content-scroll")
                 .flex_1()
-                .h_full()
+                .when(!compact, |d| d.h_full())
+                .min_h_0()
                 .overflow_y_scroll()
                 .bg(hex_rgba(linear_canvas(), 1.0))
                 .child(
@@ -850,8 +934,8 @@ pub fn render_easels_page(
                         .flex()
                         .flex_col()
                         .w_full()
-                        .px(px(28.))
-                        .py(px(24.))
+                        .px(px(if compact { 14. } else { 28. }))
+                        .py(px(if compact { 16. } else { 24. }))
                         .gap(px(18.))
                         .child(
                             div()
@@ -859,6 +943,7 @@ pub fn render_easels_page(
                                 .items_center()
                                 .justify_between()
                                 .gap(px(12.))
+                                .when(compact, |d| d.flex_wrap())
                                 .pb(px(12.))
                                 .border_b_1()
                                 .border_color(subtle_white(0.07))
@@ -886,6 +971,7 @@ pub fn render_easels_page(
                                 )
                                 .child(
                                     div()
+                                        .when(compact, |d| d.hidden())
                                         .px(px(10.))
                                         .py(px(5.))
                                         .rounded_md()
@@ -913,6 +999,7 @@ pub fn render_easels_page(
                                         .items_center()
                                         .justify_between()
                                         .gap(px(10.))
+                                        .when(compact, |d| d.flex_wrap())
                                         .child(
                                             div()
                                                 .flex()
@@ -955,11 +1042,13 @@ pub fn render_easels_page(
 
     div()
         .flex()
+        .when(compact, |d| d.flex_col())
         .flex_1()
         .h_full()
         .overflow_hidden()
         .bg(hex_rgba(linear_canvas(), 1.0))
-        .child(left_rail)
+        .when_some(compact_strip, |d, strip| d.child(strip))
+        .when(!compact, |d| d.child(left_rail))
         .child(right_canvas)
         .into_any_element()
 }

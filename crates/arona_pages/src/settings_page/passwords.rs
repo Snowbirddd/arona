@@ -322,24 +322,27 @@ pub(super) fn render_passwords_section(
                             pill_btn("pw-export-csv", "Export to CSV…", false, theme).on_click(
                                 cx.listener(|this, _: &ClickEvent, _, cx| {
                                     let ctrl = this.controller.clone();
-                                    cx.spawn(async move |_this, cx| {
-                                        let (tx, rx) = flume::bounded(1);
-                                        std::thread::spawn(move || {
-                                            let picked = crate::file_dialog::FileDialog::new()
-                                                .add_filter("CSV File", &["csv"])
-                                                .set_file_name("arona-passwords.csv")
-                                                .save_file();
-                                            let _ = tx.send(picked);
+                                    this.controller.update(cx, |c, cx| {
+                                        c.with_reauth(cx, move |_, cx| {
+                                            let rx = super::pick_save_path(
+                                                cx,
+                                                "CSV File",
+                                                &["csv"],
+                                                "arona-passwords.csv",
+                                            );
+                                            let ctrl = ctrl.clone();
+                                            cx.spawn(async move |_c, cx| {
+                                                if let Ok(Some(path)) = rx.recv_async().await {
+                                                    let _ = cx.update(|cx| {
+                                                        ctrl.update(cx, |c, cx| {
+                                                            c.export_passwords_file(path, cx);
+                                                        });
+                                                    });
+                                                }
+                                            })
+                                            .detach();
                                         });
-                                        if let Ok(Some(path)) = rx.recv_async().await {
-                                            let _ = cx.update(|cx| {
-                                                ctrl.update(cx, |c, cx| {
-                                                    c.export_passwords_file(path, cx);
-                                                });
-                                            });
-                                        }
-                                    })
-                                    .detach();
+                                    });
                                 }),
                             ),
                         )

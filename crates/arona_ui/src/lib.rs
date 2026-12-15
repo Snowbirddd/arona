@@ -17,6 +17,7 @@ pub mod browser_window;
 pub mod content_frame;
 pub mod drawer;
 pub mod inline_peek;
+pub mod overlays;
 pub mod sidebar;
 
 pub use browser_window::BrowserWindow;

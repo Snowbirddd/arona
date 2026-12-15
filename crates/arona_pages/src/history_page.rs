@@ -95,6 +95,8 @@ pub fn render_history_page(
         inputs.sync_colors(&win.controller, cx);
     }
     let theme = active_theme(&win.controller, cx);
+    let compact = crate::is_compact(window);
+    let touch = crate::touch_ui(window);
     let (query_is_empty, total, confirm_clear, match_count, matches, recently_closed): (
         bool,
         usize,
@@ -243,7 +245,7 @@ pub fn render_history_page(
                                     .child(
                                         div()
                                             .flex_none()
-                                            .max_w(px(220.))
+                                            .max_w(px(if compact { 96. } else { 220. }))
                                             .text_size(spx(11.))
                                             .text_color(hex_rgba(ink(0x8A8F9E, true), 0.9))
                                             .truncate()
@@ -259,6 +261,7 @@ pub fn render_history_page(
                                             ),
                                             subtle_white(0.08),
                                         )
+                                        .when(touch, |d| d.min_w(px(36.)).min_h(px(36.)))
                                         .on_click(move |_: &ClickEvent, _, cx| {
                                             cx.stop_propagation();
                                             let url = del_url.clone();
@@ -283,6 +286,7 @@ pub fn render_history_page(
     let clear_controls = if confirm_clear {
         div()
             .flex()
+            .flex_wrap()
             .gap(px(6.))
             .child(
                 pill_btn("hist-clear-confirm", "Confirm: Clear All History", true, &theme).on_click(
@@ -464,8 +468,8 @@ pub fn render_history_page(
                 .min_h_0()
                 .w_full()
                 .max_w(px(820.))
-                .px(px(32.))
-                .pt(px(28.))
+                .px(px(if compact { 14. } else { 32. }))
+                .pt(px(if compact { 16. } else { 28. }))
                 .pb(px(16.))
                 .gap(px(16.))
                 .child(
@@ -473,6 +477,7 @@ pub fn render_history_page(
                         .flex()
                         .items_center()
                         .justify_between()
+                        .when(compact, |d| d.flex_wrap().gap(px(8.)))
                         .pb(px(10.))
                         .border_b_1()
                         .border_color(subtle_white(0.07))

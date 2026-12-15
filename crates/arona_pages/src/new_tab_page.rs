@@ -349,7 +349,7 @@ pub fn render_new_tab_page(
         .justify_center()
         .overflow_hidden()
         .bg(frame_gpui)
-        .px(px(28.))
+        .px(px(if crate::is_compact(window) { 14. } else { 28. }))
         .py(px(24.))
         .child(
             div()

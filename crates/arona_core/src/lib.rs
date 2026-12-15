@@ -29,7 +29,6 @@ pub mod store;
 pub mod sync;
 pub mod updater;
 pub mod url_util;
-#[cfg(windows)]
 pub(crate) mod winhttp;
 pub mod zen_import;
 
@@ -37,3 +36,4 @@ pub use adblock::{AdblockEngine, AdblockLogAction, AdblockLogEntry, RequestKind}
 pub use commands::{BrowserAction, CommandItem, CommandKind, query_command_bar};
 pub use live_folders::{LiveFeedItem, fetch_live_feed, parse_feed_payload};
 pub use model::*;
+pub use winhttp::{PlatformHttpFn, PlatformHttpResponse, register_platform_http};

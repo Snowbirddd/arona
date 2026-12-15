@@ -328,7 +328,6 @@ pub fn parse_store_extension_target(input: &str) -> Option<(StoreKind, String)> 
 }
 
 /// Downloads a CRX package synchronously from the Chrome Web Store or Microsoft Edge Add-ons.
-#[cfg(windows)]
 pub fn download_store_crx(store: StoreKind, ext_id: &str) -> Result<Vec<u8>, String> {
     let id = ext_id.trim().to_ascii_lowercase();
     if !is_valid_extension_id(&id) {
@@ -385,7 +384,6 @@ pub fn is_newer_extension_version(candidate: &str, current: &str) -> bool {
 }
 
 /// Asks the store whether `id` has a newer version than `current_version`.
-#[cfg(windows)]
 pub fn check_store_update(store: StoreKind, id: &str, current_version: &str) -> Result<Option<String>, String> {
     if !is_valid_extension_id(id) {
         return Err("Invalid extension ID".to_owned());
@@ -393,17 +391,6 @@ pub fn check_store_update(store: StoreKind, id: &str, current_version: &str) -> 
     let body = winhttp_download_with_redirects(&store_update_check_url(store, id, current_version), 256 * 1024)?;
     let newest = parse_update_check_version(&String::from_utf8_lossy(&body), id);
     Ok(newest.filter(|v| is_newer_extension_version(v, current_version)))
-}
-
-#[cfg(not(windows))]
-pub fn check_store_update(_store: StoreKind, _id: &str, _current_version: &str) -> Result<Option<String>, String> {
-    Err("Extension updates require Windows".to_owned())
-}
-
-/// Non-Windows fallback returning a clear unsupported error.
-#[cfg(not(windows))]
-pub fn download_store_crx(_store: StoreKind, _ext_id: &str) -> Result<Vec<u8>, String> {
-    Err("Store CRX downloads require Windows WinHttp".to_owned())
 }
 
 /// Scans detected Chromium profiles for installed unpacked extensions under `Extensions/<id>/<version>/`.
@@ -1355,7 +1342,6 @@ fn read_u64_le(bytes: &[u8], offset: usize) -> u64 {
     ])
 }
 
-#[cfg(any(windows, test))]
 fn validate_store_download_url(url: &Url) -> Result<String, String> {
     if url.scheme() != "https" {
         return Err(format!(
@@ -1397,7 +1383,6 @@ fn validate_store_download_url(url: &Url) -> Result<String, String> {
     Ok(domain)
 }
 
-#[cfg(windows)]
 fn winhttp_download_with_redirects(initial_url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     let spec = crate::winhttp::HttpRequest {
         agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",

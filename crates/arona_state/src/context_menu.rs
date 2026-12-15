@@ -29,6 +29,9 @@ pub enum ContextMenuAction {
     OpenInSplit(TabId),
     OpenInPeek(String),
     CopyUrl(String),
+    /// Android share sheet for a URL (as-is / with tracking params stripped).
+    ShareUrl(String),
+    ShareCleanUrl(String),
     ReloadTab(TabId),
     ToggleMuteTab(TabId),
     TogglePictureInPicture(TabId),
@@ -301,12 +304,18 @@ pub fn build_page_context_menu(info: &arona_engine::PageContextMenuInfo) -> Vec<
                 "Copy Link Address",
                 ContextMenuAction::CopyUrl(link_url.to_owned()),
             ),
+            (
+                Icon::External,
+                "Share Link",
+                ContextMenuAction::ShareUrl(link_url.to_owned()),
+            ),
         ];
         // Page-controlled URL: only http(s) may be opened; anything else can only be copied.
         let web = is_http_url(link_url);
         for (icon, label, action) in link_items
             .into_iter()
             .filter(|(_, _, a)| web || matches!(a, ContextMenuAction::CopyUrl(_)))
+            .filter(|(_, _, a)| cfg!(target_os = "android") || !matches!(a, ContextMenuAction::ShareUrl(_)))
         {
             push_section_item(
                 &mut items,
@@ -460,6 +469,13 @@ pub fn build_page_context_menu(info: &arona_engine::PageContextMenuInfo) -> Vec<
         ContextMenuItem::new(Icon::Reload, "Reload", ContextMenuAction::ReloadTab(info.tab_id)),
     );
 
+    if cfg!(target_os = "android") && is_http_url(&info.page_url) {
+        items.push(ContextMenuItem::new(
+            Icon::External,
+            "Share Page",
+            ContextMenuAction::ShareUrl(info.page_url.clone()),
+        ));
+    }
     if !info.page_url.is_empty() {
         items.push(
             ContextMenuItem::new(
@@ -546,6 +562,8 @@ pub struct ContextMenuWindow {
     opened_at: Instant,
     was_active: bool,
     closing: bool,
+    /// Rendered inside the main window (Android) instead of its own `WindowKind::PopUp`.
+    inline_mode: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -559,20 +577,26 @@ impl ContextMenuWindow {
     pub fn new(
         controller: Entity<BrowserController>,
         items: Vec<ContextMenuItem>,
+        inline_mode: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
-        window.activate_window();
+        if !inline_mode {
+            window.activate_window();
+        }
         window.focus(&focus_handle, cx);
 
-        let sub_active = cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() {
-                this.was_active = true;
-            } else if this.was_active || this.opened_at.elapsed() > arona_motion::timing::ACTIVATION_GRACE {
-                this.close(false, window, cx);
-            }
-        });
+        let mut subscriptions = Vec::new();
+        if !inline_mode {
+            subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.was_active = true;
+                } else if this.was_active || this.opened_at.elapsed() > arona_motion::timing::ACTIVATION_GRACE {
+                    this.close(false, window, cx);
+                }
+            }));
+        }
 
         Self {
             controller,
@@ -583,7 +607,8 @@ impl ContextMenuWindow {
             opened_at: Instant::now(),
             was_active: window.is_window_active(),
             closing: false,
-            _subscriptions: vec![sub_active],
+            inline_mode,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -599,6 +624,10 @@ impl ContextMenuWindow {
             return;
         }
         self.closing = true;
+        if self.inline_mode {
+            self.controller.update(cx, |ctrl, cx| ctrl.dismiss_inline_overlay(cx));
+            return;
+        }
         let my_handle = window.window_handle();
         let main_h = self.controller.update(cx, |ctrl, _| {
             if ctrl.context_menu_window == Some(my_handle) {

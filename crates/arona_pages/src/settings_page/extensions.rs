@@ -724,6 +724,26 @@ pub(super) fn render_extensions_section(
     theme: &SpaceTheme,
     cx: &mut Context<PagesView>,
 ) -> AnyElement {
+    if cfg!(target_os = "android") {
+        return div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(section_heading(
+                "Extensions",
+                "Chrome extensions are available on Arona Desktop.",
+                theme,
+            ))
+            .child(
+                section_card(theme)
+                    .child(card_title("Desktop only", theme))
+                    .child(card_note(
+                        "Chrome (CRX) extensions run on Arona Desktop only. Your synced extension list is kept untouched, so your extensions are still there on your computer.",
+                        theme,
+                    )),
+            )
+            .into_any_element();
+    }
     let extension_store_input_tf = win
         .settings_inputs
         .as_ref()

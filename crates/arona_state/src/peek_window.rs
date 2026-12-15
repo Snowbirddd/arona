@@ -276,6 +276,7 @@ impl Render for PeekWindow {
         };
 
         crate::theme_util::root_type(div(), window)
+            .id("peek-window-root")
             .flex()
             .flex_col()
             .size_full()
@@ -451,12 +452,23 @@ impl Render for PeekWindow {
                             .child(div().h(px(1.)).w_full().bg(bezel_line_col)),
                     ),
             )
+            .with_animation(
+                "peek-window-enter",
+                tween(arona_motion::Tween::Enter),
+                |el, delta| el.opacity(0.35 + 0.65 * delta.clamp(0.0, 1.0)),
+            )
     }
 }
 
 /// Computes the centered logical `(x, y, width, height)` of the in-window Peek sheet inside a
 /// `vp_w x vp_h` browser viewport.
 pub fn compute_inline_peek_rect(vp_w: f32, vp_h: f32) -> (f32, f32, f32, f32) {
+    // Phones: near edge-to-edge card (the desktop margins/minimums would overflow the viewport).
+    if vp_w < 720.0 {
+        let card_w = (vp_w - 20.0).max(240.0);
+        let card_h = (vp_h * 0.86).max(320.0);
+        return (((vp_w - card_w) * 0.5).max(0.0), ((vp_h - card_h) * 0.5).max(0.0), card_w, card_h);
+    }
     let margin_x = (vp_w * 0.05).clamp(28.0, 56.0);
     let margin_y = (vp_h * 0.04).clamp(24.0, 48.0);
     let max_w = (vp_w - margin_x * 2.0).max(240.0).min(vp_w.max(1.0));
@@ -466,6 +478,24 @@ pub fn compute_inline_peek_rect(vp_w: f32, vp_h: f32) -> (f32, f32, f32, f32) {
     let card_x = ((vp_w - card_w) * 0.5).max(0.0);
     let card_y = ((vp_h - card_h) * 0.5).max(0.0);
     (card_x, card_y, card_w, card_h)
+}
+
+/// Same as [`compute_inline_peek_rect`] but scaled/offset by spring `progress` (0 = closed,
+/// 1 = open; slight overshoot allowed) so the card and its CEF child view animate in lockstep.
+pub fn compute_animated_inline_peek_rect(
+    vp_w: f32,
+    vp_h: f32,
+    progress: f32,
+) -> (f32, f32, f32, f32) {
+    let (_, _, tw, th) = compute_inline_peek_rect(vp_w, vp_h);
+    let p = progress.max(0.0);
+    let scale = 0.90 + 0.10 * p;
+    let y_offset = (1.0 - p) * 20.0;
+    let w = (tw * scale).clamp(240.0, vp_w.max(240.0));
+    let h = (th * scale).clamp(200.0, vp_h.max(200.0));
+    let x = ((vp_w - w) * 0.5).max(0.0);
+    let y = (((vp_h - h) * 0.5) + y_offset).clamp(0.0, (vp_h - h).max(0.0));
+    (x, y, w, h)
 }
 
 /// Converts an in-window Peek card's logical rect `(x, y, w, h)` into the physical-pixel `WebRect`
@@ -526,5 +556,44 @@ mod tests {
             ((h - INLINE_PEEK_HEADER_HEIGHT - INLINE_PEEK_INSET) * 1.5).round() as i32
         );
         assert!(web.width > 0 && web.height > 0);
+    }
+
+    #[test]
+    fn animated_inline_peek_rect_interpolates_and_matches_target_at_one() {
+        let (vp_w, vp_h) = (1440.0, 900.0);
+        let target = compute_inline_peek_rect(vp_w, vp_h);
+        let at_one = compute_animated_inline_peek_rect(vp_w, vp_h, 1.0);
+        assert!(
+            (at_one.0 - target.0).abs() < 0.01
+                && (at_one.1 - target.1).abs() < 0.01
+                && (at_one.2 - target.2).abs() < 0.01
+                && (at_one.3 - target.3).abs() < 0.01
+        );
+
+        let (_, ty, tw, th) = target;
+        let (_, y0, w0, h0) = compute_animated_inline_peek_rect(vp_w, vp_h, 0.0);
+        assert!(w0 < tw && h0 < th);
+        assert!(y0 > ty + (th - h0) * 0.5);
+
+        let (x, y, w, h) = compute_animated_inline_peek_rect(vp_w, vp_h, 1.03);
+        assert!(x >= 0.0 && y >= 0.0);
+        assert!(x + w <= vp_w + 0.01 && y + h <= vp_h + 0.01);
+    }
+}
+
+#[cfg(test)]
+mod inline_peek_rect_tests {
+    use super::*;
+
+    #[test]
+    fn phone_viewport_gets_near_full_width_card() {
+        let (x, _, w, h) = compute_inline_peek_rect(400.0, 800.0);
+        assert_eq!((x, w, h), (10.0, 380.0, 688.0));
+    }
+
+    #[test]
+    fn desktop_viewport_keeps_desktop_sizing() {
+        let (_, _, w, _) = compute_inline_peek_rect(1280.0, 800.0);
+        assert!(w > 1000.0);
     }
 }

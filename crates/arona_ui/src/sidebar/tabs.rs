@@ -1566,7 +1566,7 @@ fn tab_row(
         .when(tab.is_playing_audio || tab.is_muted, |d| {
             let muted = tab.is_muted;
             d.child(
-                square_btn(SharedString::from(format!("{id_prefix}-mute")), 24.0, pal)
+                square_btn(SharedString::from(format!("{id_prefix}-mute")), s.hit(24.0), pal)
                     .on_hover(cx.listener(track_actions_hover))
                     .tooltip(pal.tip(if muted { "Unmute Tab" } else { "Mute Tab" }))
                     .child(icon(
@@ -1594,13 +1594,13 @@ fn tab_row(
                 .child(SharedString::from(title.to_owned())),
         ))
         .child({
-            let split_btn = square_btn(SharedString::from(format!("{id_prefix}-split")), 24.0, pal)
+            let split_btn = square_btn(SharedString::from(format!("{id_prefix}-split")), s.hit(24.0), pal)
                 .tooltip(pal.tip("Open in Split View"))
                 .child(icon(Icon::Split, 14.0, pal.icon))
                 .on_click(on_ctrl(cx, move |c, cx| {
                     c.toggle_split_with_tab(Some(tid), cx)
                 }));
-            let close_btn = square_btn(SharedString::from(format!("{id_prefix}-close")), 24.0, pal)
+            let close_btn = square_btn(SharedString::from(format!("{id_prefix}-close")), s.hit(24.0), pal)
                 .tooltip(pal.tip(if is_pinned {
                     "Close Tab (Keep Pinned)"
                 } else {

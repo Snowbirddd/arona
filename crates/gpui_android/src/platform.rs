@@ -37,12 +37,14 @@ struct State {
     lifecycle: Slot<Box<dyn FnMut(AppLifecyclePhase)>>,
     memory: Slot<Box<dyn FnMut()>>,
     displays_changed: Slot<Box<dyn FnMut()>>,
+    open_urls: Slot<Box<dyn FnMut(Vec<String>)>>,
 }
 
 pub struct AndroidPlatform(Rc<State>);
 
 impl AndroidPlatform {
     pub fn new(app: AndroidApp) -> Rc<Self> {
+        crate::bridge::init(&app);
         let (dispatcher, main_queue) = AndroidDispatcher::new(app.create_waker());
         let dispatcher = Arc::new(dispatcher);
         Rc::new(Self(Rc::new(State {
@@ -58,6 +60,7 @@ impl AndroidPlatform {
             lifecycle: Slot::default(),
             memory: Slot::default(),
             displays_changed: Slot::default(),
+            open_urls: Slot::default(),
             app,
         })))
     }
@@ -126,6 +129,26 @@ impl State {
         }) {}
     }
 
+    /// Events queued by Java (insets, open-url, appearance, back) -> GPUI callbacks, on this thread.
+    fn drain_bridge(&self) {
+        let ev = crate::bridge::drain(!self.open_urls.is_set());
+        let window = self.window.borrow().clone();
+        if let Some(w) = &window {
+            if ev.insets {
+                w.refresh_insets();
+            }
+            if ev.appearance {
+                w.appearance_changed();
+            }
+            if ev.back && !crate::bridge::invoke_back_handler() {
+                w.handle_back();
+            }
+        }
+        if !ev.urls.is_empty() {
+            self.open_urls.with(|cb| cb(ev.urls));
+        }
+    }
+
     fn handle(&self, p: Pending) {
         for phase in p.lifecycle {
             let window = self.window.borrow().clone();
@@ -192,6 +215,7 @@ impl Platform for AndroidPlatform {
             let pending = s.pump(timeout);
             let init = pending.init_window;
             s.handle(pending);
+            s.drain_bridge();
             if init {
                 if let Some(f) = launch.take() {
                     f();
@@ -241,6 +265,9 @@ impl Platform for AndroidPlatform {
         params: WindowParams,
     ) -> anyhow::Result<Box<dyn PlatformWindow>> {
         let s = &self.0;
+        if s.window.borrow().is_some() {
+            return Err(anyhow!("Android supports a single root window; use in-window overlays"));
+        }
         let native = s.app.native_window().ok_or_else(|| anyhow!("no native window yet"))?;
         let state = WindowState::new(s.app.clone(), s.gpu_context.clone(), RawWindow(native), &params)?;
         let _ = density_scale(&s.app);
@@ -249,31 +276,41 @@ impl Platform for AndroidPlatform {
     }
 
     fn window_appearance(&self) -> WindowAppearance {
-        WindowAppearance::Dark
+        crate::window::appearance()
     }
     fn open_url(&self, url: &str) {
         crate::jni_util::open_url(&self.0.app, url);
     }
-    fn on_open_urls(&self, _cb: Box<dyn FnMut(Vec<String>)>) {}
+    fn on_open_urls(&self, cb: Box<dyn FnMut(Vec<String>)>) {
+        self.0.open_urls.set(cb);
+    }
     fn register_url_scheme(&self, _url: &str) -> Task<Result<()>> {
         Task::ready(Ok(()))
     }
     fn prompt_for_paths(
         &self,
-        _o: PathPromptOptions,
+        o: PathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
-        let (tx, rx) = oneshot::channel();
-        tx.send(Err(anyhow!("file picker not implemented on Android"))).ok();
-        rx
+        // ponytail: files are copied to the app cache by MainActivity; directories come back as content:// tree URIs.
+        crate::bridge::open_paths(o.multiple, o.directories && !o.files)
     }
     fn prompt_for_new_path(
         &self,
         _d: &Path,
-        _n: Option<&str>,
+        n: Option<&str>,
     ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
-        let (tx, rx) = oneshot::channel();
-        tx.send(Err(anyhow!("save dialog not implemented on Android"))).ok();
-        rx
+        let rx = crate::bridge::create_path(n.unwrap_or(""));
+        let (tx, out) = oneshot::channel();
+        // Single-path result: keep the first of the (always 0-or-1) returned paths.
+        self.0.foreground.spawn(async move {
+            let r = match rx.await {
+                Ok(Ok(p)) => Ok(p.and_then(|v| v.into_iter().next())),
+                Ok(Err(e)) => Err(e),
+                Err(_) => Ok(None),
+            };
+            tx.send(r).ok();
+        }).detach();
+        out
     }
     fn can_select_mixed_files_and_dirs(&self) -> bool {
         false

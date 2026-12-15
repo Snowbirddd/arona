@@ -48,9 +48,9 @@ use arona_core::{
 use arona_engine::{ParentWindowHandle, ShortcutKey, WebEngine, WebEvent, WebViewConfig};
 use chrono::{Local, Utc};
 use gpui::{
-    AnyWindowHandle, AppContext, Bounds, ClipboardItem, Context, DisplayId, Entity, Global,
+    AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context, DisplayId, Entity, Global,
     Image, ImageFormat, Pixels, Point, TitlebarOptions, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions, point, px, size,
+    Window, WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions, point, px, size,
 };
 use parking_lot::RwLock;
 use uuid::Uuid;
@@ -138,6 +138,7 @@ pub enum SettingsSection {
     ControlPanelYouTube,
     ControlPanelX,
     ControlPanelReddit,
+    ControlPanelPixiv,
     Sync,
     Import,
     Extensions,
@@ -156,6 +157,7 @@ impl SettingsSection {
         Self::ControlPanelYouTube,
         Self::ControlPanelX,
         Self::ControlPanelReddit,
+        Self::ControlPanelPixiv,
         Self::Sync,
         Self::Import,
         Self::Extensions,
@@ -174,6 +176,7 @@ impl SettingsSection {
             Self::ControlPanelYouTube => Icon::Play,
             Self::ControlPanelX => Icon::Close,
             Self::ControlPanelReddit => Icon::Globe,
+            Self::ControlPanelPixiv => Icon::Download,
             Self::Sync => Icon::Cloud,
             Self::Import => Icon::Download,
             Self::Extensions => Icon::Extensions,
@@ -193,6 +196,7 @@ impl SettingsSection {
             Self::ControlPanelYouTube => "YouTube Tweaks",
             Self::ControlPanelX => "X (Twitter) Tweaks",
             Self::ControlPanelReddit => "Reddit Tweaks",
+            Self::ControlPanelPixiv => "Pixiv Tweaks",
             Self::Sync => "Sync",
             Self::Import => "Import Browser Data",
             Self::Extensions => "Extensions",
@@ -221,6 +225,7 @@ impl SettingsSection {
             Self::ControlPanelYouTube => "youtube videos ads oled shorts",
             Self::ControlPanelX => "x twitter tweets download",
             Self::ControlPanelReddit => "reddit",
+            Self::ControlPanelPixiv => "pixiv download images art",
             Self::Sync => "sync server pairing encryption passphrase devices",
             Self::Import => "import chrome firefox zen arc edge bookmarks passwords history",
             Self::Extensions => "extensions add-ons addons chrome web store",
@@ -259,6 +264,84 @@ pub struct InlinePeekState {
     /// Logical `[left, top, width, height]` of the captured page area relative to the window.
     pub backdrop_page_rect: Option<[f32; 4]>,
     pub seq: u64,
+}
+
+/// Snapshot of everything the Android Back button can unwind (kept plain so the priority
+/// order is unit-testable without a `BrowserController`).
+#[derive(Default, Clone, Copy)]
+struct BackState {
+    fullscreen: bool,
+    inline_overlay: bool,
+    mobile_menu: bool,
+    inline_peek: bool,
+    find_bar: bool,
+    drawer: bool,
+    settings_page: bool,
+    downloads_page: bool,
+    mobile_sidebar: bool,
+    can_go_back: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum BackStep {
+    ExitFullscreen,
+    DismissOverlay,
+    CloseMobileMenu,
+    ClosePeek,
+    CloseFind,
+    CloseDrawer,
+    CloseSettings,
+    CloseDownloads,
+    CollapseSidebar,
+    GoBack,
+}
+
+/// First applicable Back action, highest priority first.
+fn next_back_step(s: &BackState) -> Option<BackStep> {
+    Some(if s.fullscreen {
+        BackStep::ExitFullscreen
+    } else if s.inline_overlay {
+        BackStep::DismissOverlay
+    } else if s.mobile_menu {
+        BackStep::CloseMobileMenu
+    } else if s.inline_peek {
+        BackStep::ClosePeek
+    } else if s.find_bar {
+        BackStep::CloseFind
+    } else if s.drawer {
+        BackStep::CloseDrawer
+    } else if s.settings_page {
+        BackStep::CloseSettings
+    } else if s.downloads_page {
+        BackStep::CloseDownloads
+    } else if s.mobile_sidebar {
+        BackStep::CollapseSidebar
+    } else if s.can_go_back {
+        BackStep::GoBack
+    } else {
+        return None;
+    })
+}
+
+/// Popup surface rendered inside the main window (Android) instead of its own OS popup window.
+/// `anchor` / `dims` are logical window-relative coordinates for the renderer to position it.
+#[derive(Clone)]
+pub enum InlineOverlay {
+    CommandBar(Entity<crate::command_bar::CommandBarWindow>),
+    ContextMenu {
+        view: Entity<crate::context_menu::ContextMenuWindow>,
+        anchor: Point<Pixels>,
+        dims: (f32, f32),
+    },
+    SiteInfo {
+        view: Entity<crate::site_info_popover::SiteInfoWindow>,
+        anchor: Point<Pixels>,
+    },
+    TabSwitcher(Entity<crate::tab_switcher::TabSwitcherWindow>),
+    ExtensionCluster {
+        view: Entity<crate::extension_cluster::ExtensionClusterWindow>,
+        anchor: Point<Pixels>,
+    },
 }
 
 /// Credential captured on form submit awaiting user confirmation to save or update.
@@ -479,6 +562,12 @@ pub struct BrowserController {
     /// Active in-window link Peek popview (never spawns a secondary OS window).
     pub inline_peek: Option<InlinePeekState>,
     pub(super) inline_peek_seq: u64,
+    /// Active in-window popup (command bar, context menu, …); Android only.
+    pub inline_overlay: Option<InlineOverlay>,
+    /// Mobile slide-over sidebar (Android).
+    pub mobile_sidebar_open: bool,
+    /// Phone-width "More" sheet from the mobile chrome bar.
+    pub mobile_menu_open: bool,
     /// Tab floated in the detached Picture-in-Picture window (see `pip_window.rs`).
     pub pip: Option<crate::pip_window::PipSession>,
     pub pip_last_bounds: Option<Bounds<Pixels>>,
@@ -710,6 +799,9 @@ impl BrowserController {
             peek_sessions: HashMap::new(),
             inline_peek: None,
             inline_peek_seq: 0,
+            inline_overlay: None,
+            mobile_sidebar_open: false,
+            mobile_menu_open: false,
             pip: None,
             pip_last_bounds: None,
             favicons,
@@ -903,6 +995,149 @@ impl BrowserController {
         .detach();
     }
 
+    /// Closes the in-window overlay (Android popups). Idempotent.
+    pub fn dismiss_inline_overlay(&mut self, cx: &mut Context<Self>) {
+        let Some(overlay) = self.inline_overlay.take() else {
+            return;
+        };
+        if matches!(overlay, InlineOverlay::ContextMenu { .. }) {
+            self.dismiss_pending_page_context_menu();
+        }
+        if matches!(overlay, InlineOverlay::TabSwitcher(_)) {
+            self.tab_switcher_opening = false;
+            self.tab_switcher_pending_delta = 0;
+        }
+        self.restore_active_tab_focus();
+        cx.notify();
+    }
+
+    /// True while an in-window popup or Peek covers the page (input should not reach the webview).
+    pub fn has_blocking_overlay(&self) -> bool {
+        self.inline_overlay.is_some() || self.inline_peek.is_some()
+    }
+
+    fn back_state(&self) -> BackState {
+        BackState {
+            fullscreen: self.fullscreen,
+            inline_overlay: self.inline_overlay.is_some(),
+            mobile_menu: self.mobile_menu_open,
+            inline_peek: self.inline_peek.is_some(),
+            find_bar: self.find_bar_open,
+            drawer: self.active_drawer.is_some(),
+            settings_page: self.settings_page_open,
+            downloads_page: self.downloads_page_open,
+            mobile_sidebar: self.mobile_sidebar_open,
+            can_go_back: self.data.active_tab().is_some_and(|t| t.can_go_back),
+        }
+    }
+
+    /// True when the Android hardware Back button has something in-app to dismiss or undo.
+    pub fn can_handle_android_back(&self) -> bool {
+        next_back_step(&self.back_state()).is_some()
+    }
+
+    /// Tells the platform shell whether to route Back here (else Android backgrounds the app).
+    pub fn sync_android_back_enabled(&self) {
+        crate::platform_back_enabled(self.can_handle_android_back());
+    }
+
+    /// Handles Android hardware Back; returns `false` when nothing was consumed.
+    pub fn handle_android_back(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(step) = next_back_step(&self.back_state()) else {
+            return false;
+        };
+        let active = self.data.active_tab_id();
+        match step {
+            BackStep::ExitFullscreen => {
+                if let Some(tid) = active {
+                    self.engine.exit_fullscreen(tid);
+                }
+                self.fullscreen = false;
+                cx.notify();
+            }
+            BackStep::DismissOverlay => self.dismiss_inline_overlay(cx),
+            BackStep::CloseMobileMenu => self.set_mobile_menu_open(false, cx),
+            BackStep::ClosePeek => self.close_inline_peek(cx),
+            BackStep::CloseFind => {
+                self.find_bar_open = false;
+                if let Some(tid) = active {
+                    self.engine.clear_find(tid);
+                }
+                cx.notify();
+            }
+            BackStep::CloseDrawer => {
+                self.active_drawer = None;
+                cx.notify();
+            }
+            BackStep::CloseSettings => self.close_settings_page(cx),
+            BackStep::CloseDownloads => self.close_downloads_page(cx),
+            BackStep::CollapseSidebar => self.set_mobile_sidebar_open(false, cx),
+            BackStep::GoBack => {
+                if let Some(tid) = active {
+                    self.go_back(tid, cx);
+                }
+            }
+        }
+        self.sync_android_back_enabled();
+        true
+    }
+
+    pub fn set_mobile_sidebar_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.mobile_sidebar_open != open {
+            self.mobile_sidebar_open = open;
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_mobile_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.set_mobile_sidebar_open(!self.mobile_sidebar_open, cx);
+    }
+
+    pub fn set_mobile_menu_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.mobile_menu_open != open {
+            self.mobile_menu_open = open;
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_mobile_menu(&mut self, cx: &mut Context<Self>) {
+        self.set_mobile_menu_open(!self.mobile_menu_open, cx);
+    }
+
+    /// Opens an in-window overlay: `build` runs inside the main window on a later tick (deferred
+    /// so it never re-enters a window update that is already in progress).
+    pub(super) fn show_inline_overlay(
+        &mut self,
+        cx: &mut Context<Self>,
+        build: impl FnOnce(Entity<Self>, &mut Window, &mut App) -> InlineOverlay + 'static,
+    ) {
+        let Some(main_handle) = self.main_window_handle else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let _ = cx.update(|cx| {
+                let Some(ctrl) = this.upgrade() else {
+                    return;
+                };
+                let ctrl_for_build = ctrl.clone();
+                let mut build = Some(build);
+                let overlay = main_handle
+                    .update(cx, |_, window, cx| {
+                        build.take().map(|b| b(ctrl_for_build, window, cx))
+                    })
+                    .ok()
+                    .flatten();
+                if let Some(overlay) = overlay {
+                    ctrl.update(cx, |ctrl, cx| {
+                        ctrl.inline_overlay = Some(overlay);
+                        cx.notify();
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn show_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
         self.toast_seq = self.toast_seq.wrapping_add(1);
         let seq = self.toast_seq;
@@ -1034,6 +1269,7 @@ impl BrowserController {
         let host = extract_host(url).unwrap_or_default();
         host.hash(hw.0);
         self.data.hover_zoom_enabled.hash(hw.0);
+        self.data.auto_peek_enabled.hash(hw.0);
         if let Some(b) = self.data.boost_for_host(&host) {
             true.hash(hw.0);
             let _ = write!(hw, "{b:?}");
@@ -1058,6 +1294,9 @@ impl BrowserController {
         if arona_core::site_controls::is_reddit_host(&host) {
             let _ = write!(hw, "{:?}", self.data.reddit_control_panel);
         }
+        if arona_core::site_controls::is_pixiv_host(&host) {
+            let _ = write!(hw, "{:?}", self.data.pixiv_control_panel);
+        }
         h.finish()
     }
 
@@ -1068,7 +1307,7 @@ impl BrowserController {
         // are injected once per document by the engine; passing "" avoids injecting and
         // re-parsing duplicate cosmetic CSS here on load start, load end, and UrlChanged.
         let scripts = self.data.userscripts_for_host(&host);
-        let mut js = compile_init_script(&host, boost, "", &scripts, self.data.hover_zoom_enabled);
+        let mut js = compile_init_script(&host, boost, "", &scripts, self.data.hover_zoom_enabled, self.data.auto_peek_enabled);
         if let Some(panel_js) = self.data.compile_site_controls_for_host(&host) {
             js.push('\n');
             js.push_str(&panel_js);
@@ -1152,5 +1391,65 @@ mod settings_search_tests {
         assert!(SettingsSection::Adblock.matches_search("ad blocker"));
         assert!(!SettingsSection::Sync.matches_search("youtube"));
         assert!(!SettingsSection::ALL.iter().any(|s| s.matches_search("request log")));
+    }
+}
+
+#[cfg(test)]
+mod android_back_tests {
+    use super::*;
+
+    #[test]
+    fn nothing_to_do_is_unhandled() {
+        assert_eq!(next_back_step(&BackState::default()), None);
+    }
+
+    #[test]
+    fn priority_order_is_respected() {
+        let mut s = BackState {
+            fullscreen: true,
+            inline_overlay: true,
+            mobile_menu: true,
+            inline_peek: true,
+            find_bar: true,
+            drawer: true,
+            settings_page: true,
+            downloads_page: true,
+            mobile_sidebar: true,
+            can_go_back: true,
+        };
+        let expected = [
+            BackStep::ExitFullscreen,
+            BackStep::DismissOverlay,
+            BackStep::CloseMobileMenu,
+            BackStep::ClosePeek,
+            BackStep::CloseFind,
+            BackStep::CloseDrawer,
+            BackStep::CloseSettings,
+            BackStep::CloseDownloads,
+            BackStep::CollapseSidebar,
+            BackStep::GoBack,
+        ];
+        for want in expected {
+            assert_eq!(next_back_step(&s), Some(want));
+            match next_back_step(&s).unwrap() {
+                BackStep::ExitFullscreen => s.fullscreen = false,
+                BackStep::DismissOverlay => s.inline_overlay = false,
+                BackStep::CloseMobileMenu => s.mobile_menu = false,
+                BackStep::ClosePeek => s.inline_peek = false,
+                BackStep::CloseFind => s.find_bar = false,
+                BackStep::CloseDrawer => s.drawer = false,
+                BackStep::CloseSettings => s.settings_page = false,
+                BackStep::CloseDownloads => s.downloads_page = false,
+                BackStep::CollapseSidebar => s.mobile_sidebar = false,
+                BackStep::GoBack => s.can_go_back = false,
+            }
+        }
+        assert_eq!(next_back_step(&s), None);
+    }
+
+    #[test]
+    fn history_alone_is_handled() {
+        let s = BackState { can_go_back: true, ..Default::default() };
+        assert_eq!(next_back_step(&s), Some(BackStep::GoBack));
     }
 }

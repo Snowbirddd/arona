@@ -557,6 +557,32 @@ fn is_local_or_private_host(host: &str) -> bool {
         || host.ends_with(".internal")
 }
 
+/// Host-provided encryption for the vault on non-Windows targets (e.g. Android Keystore AES-GCM).
+/// Ignored on Windows, where DPAPI is always used.
+#[derive(Clone, Copy)]
+pub struct PlatformVaultCrypto {
+    pub protect: fn(&[u8]) -> Result<Vec<u8>, String>,
+    pub unprotect: fn(&[u8]) -> Result<Vec<u8>, String>,
+}
+
+#[cfg(not(windows))]
+static PLATFORM_VAULT_CRYPTO: std::sync::OnceLock<PlatformVaultCrypto> = std::sync::OnceLock::new();
+
+/// Register the non-Windows vault crypto. First registration wins.
+pub fn register_platform_vault_crypto(crypto: PlatformVaultCrypto) {
+    #[cfg(not(windows))]
+    let _ = PLATFORM_VAULT_CRYPTO.set(crypto);
+    #[cfg(windows)]
+    let _ = crypto;
+}
+
+#[cfg(not(windows))]
+fn platform_vault_crypto() -> Result<&'static PlatformVaultCrypto, String> {
+    PLATFORM_VAULT_CRYPTO
+        .get()
+        .ok_or_else(|| "No platform vault encryption registered".to_owned())
+}
+
 /// Encrypts `plain` under the current Windows user's DPAPI key without interactive UI.
 #[cfg(windows)]
 pub(crate) fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
@@ -600,8 +626,8 @@ pub(crate) fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn dpapi_protect(_plain: &[u8]) -> Result<Vec<u8>, String> {
-    Err("DPAPI encryption is only supported on Windows".to_owned())
+pub(crate) fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
+    (platform_vault_crypto()?.protect)(plain)
 }
 
 /// Decrypts `cipher` produced by Windows DPAPI (`CryptProtectData`).
@@ -645,8 +671,8 @@ pub(crate) fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn dpapi_unprotect(_cipher: &[u8]) -> Result<Vec<u8>, String> {
-    Err("DPAPI decryption is only supported on Windows".to_owned())
+pub(crate) fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
+    (platform_vault_crypto()?.unprotect)(cipher)
 }
 
 #[cfg(test)]
@@ -654,6 +680,17 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    /// Reversible stand-in for the host keystore so vault roundtrips run on non-Windows.
+    #[cfg(not(windows))]
+    fn register_test_crypto() {
+        fn xor(b: &[u8]) -> Result<Vec<u8>, String> {
+            Ok(b.iter().map(|x| x ^ 0x5a).collect())
+        }
+        register_platform_vault_crypto(PlatformVaultCrypto { protect: xor, unprotect: xor });
+    }
+    #[cfg(windows)]
+    fn register_test_crypto() {}
 
     #[test]
     fn csv_export_defuses_formulas_but_keeps_passwords_exact() {
@@ -689,6 +726,7 @@ mod tests {
 
     #[test]
     fn dpapi_vault_roundtrips_without_plaintext_leak() {
+        register_test_crypto();
         let dir = std::env::temp_dir().join(format!("arc_vault_test_{}", Uuid::new_v4()));
         let path = dir.join("passwords.vault.json");
         let mut vault = PasswordVault::default();
@@ -712,6 +750,14 @@ mod tests {
         assert_eq!(loaded.entries[0].password, "SuperSecret!123");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dpapi_protect_unprotect_roundtrip_and_ciphertext_differs() {
+        register_test_crypto();
+        let cipher = dpapi_protect(b"hunter2").expect("protect");
+        assert_ne!(cipher, b"hunter2");
+        assert_eq!(dpapi_unprotect(&cipher).expect("unprotect"), b"hunter2");
     }
 
     #[test]

@@ -614,6 +614,14 @@ wrap_resource_request_handler! {
                 return ReturnValue::CONTINUE;
             };
             let url = cef_userfree_to_string(&req.url());
+            // pximg.net rejects requests without a pixiv.net Referer (Pixiv Tweaks downloads).
+            if extract_host(&url).is_some_and(|h| h == "pximg.net" || h.ends_with(".pximg.net")) {
+                req.set_referrer(
+                    Some(&CefString::from("https://www.pixiv.net/")),
+                    ReferrerPolicy::default(),
+                );
+                return ReturnValue::CONTINUE;
+            }
             if skip_adblock_url(&url) {
                 return ReturnValue::CONTINUE;
             }

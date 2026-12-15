@@ -14,6 +14,9 @@ impl<F> Slot<F> {
     pub fn set(&self, f: F) {
         *self.0.borrow_mut() = Some(f);
     }
+    pub fn is_set(&self) -> bool {
+        self.0.borrow().is_some()
+    }
     pub fn with(&self, run: impl FnOnce(&mut F)) {
         let taken = self.0.borrow_mut().take();
         if let Some(mut f) = taken {

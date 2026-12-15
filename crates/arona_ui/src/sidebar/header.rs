@@ -191,7 +191,7 @@ pub(super) fn render(
     let can_back = active_tab.is_some_and(|t| t.can_go_back);
     let can_fwd = active_tab.is_some_and(|t| t.can_go_forward);
     let nav_btn = |id: &'static str, data: Icon, enabled: bool, tip_label: &'static str| {
-        square_btn(id, 28.0, pal)
+        square_btn(id, s.hit(28.0), pal)
             .tooltip(pal.tip(tip_label))
             .child(icon(data, 16.0, if enabled { pal.icon } else { pal.dim }))
     };
@@ -204,7 +204,14 @@ pub(super) fn render(
         .h(px(crate::content_frame::top_chrome_h()))
         .child(
             nav_btn("sb-collapse", Icon::Sidebar, true, "Hide Sidebar (Ctrl+S)")
-                .on_click(on_ctrl(cx, |c, cx| c.toggle_sidebar(cx))),
+                .on_click(on_ctrl(cx, |c, cx| {
+                    // The phone slide-over closes; the desktop sidebar collapses.
+                    if c.mobile_sidebar_open {
+                        c.set_mobile_sidebar_open(false, cx);
+                    } else {
+                        c.toggle_sidebar(cx);
+                    }
+                })),
         )
         .child(
             div()
@@ -214,7 +221,9 @@ pub(super) fn render(
                     d.h(px(crate::content_frame::top_chrome_h() - 4.0))
                 })
                 .when(is_maximized, |d| d.h_full())
-                .window_control_area(WindowControlArea::Drag),
+                .when(!cfg!(target_os = "android"), |d| {
+                    d.window_control_area(WindowControlArea::Drag)
+                }),
         )
         .child(
             nav_btn("sb-back", Icon::Back, can_back, "Back (Alt+Left)")

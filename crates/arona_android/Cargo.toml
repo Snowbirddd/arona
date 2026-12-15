@@ -6,13 +6,19 @@ license.workspace = true
 
 [lib]
 name = "arona"
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aes-gcm.workspace = true
+getrandom = "0.3"
+parking_lot.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 gpui.workspace = true
 gpui_android = { path = "../gpui_android" }
 log = "0.4"
+futures = "0.3"
 arona_core = { path = "../arona_core" }
 arona_engine = { path = "../arona_engine" }
+arona_state = { path = "../arona_state" }
 arona_ui = { path = "../arona_ui" }
-parking_lot.workspace = true

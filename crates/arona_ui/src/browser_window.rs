@@ -31,8 +31,8 @@ use windows::Win32::{
 
 use crate::color_picker::{ColorTarget, format_hex_color, parse_hex_color, rgb_to_hsv};
 use crate::content_frame::{
-    bezel_pad, fit_sidebar, live_page_w, render_content_body, render_top_bar, sync_webview_bounds,
-    top_chrome_h,
+    bezel_pad, fit_sidebar, live_page_w, mobile_bars, render_content_body, render_top_bar,
+    safe_insets, sync_webview_bounds, top_chrome_h,
 };
 use crate::drawer::{DrawerInputs, render_drawer};
 use crate::sidebar::{DraggedTab, Reveal, render_sidebar};
@@ -59,6 +59,11 @@ pub struct BrowserWindow {
     pub zoom_badge_spring: Spring,
     pub tab_switch_spring: Spring,
     pub drag_split_spring: Spring,
+    /// In-window Peek enter/close progress (0 = closed, 1 = open); drives every Peek layer + CEF bounds.
+    pub inline_peek_spring: Spring,
+    pub last_inline_peek: Option<(TabId, u64)>,
+    pub cached_inline_peek_visual: Option<crate::inline_peek::ClosingPeekVisual>,
+    pub closing_inline_peek: Option<crate::inline_peek::ClosingPeekVisual>,
     pub last_active_tab_id: Option<TabId>,
     pub frame_bg_spring: ColorSpring,
     pub sidebar_bg_spring: ColorSpring,
@@ -96,6 +101,12 @@ pub struct BrowserWindow {
     pub top_bar_hover_reveal: bool,
     /// `sidebar_reveal.is_shown()`, mirrored for readers that only need the flag.
     pub sidebar_hover_reveal: bool,
+    /// Android, or the last input was a touch: hover-only controls show and hit boxes grow.
+    pub touch_ui: bool,
+    /// Viewport is phone-width (`content_frame::is_compact`), as of the last layout pass.
+    pub compact_ui: bool,
+    /// Last value sent to Android's back callback, so the JNI call only runs on change.
+    back_enabled_sent: Option<bool>,
     sidebar_reveal: Reveal,
     auto_hide_monitor_active: bool,
     pub dragging_tab_id: Option<TabId>,
@@ -528,6 +539,10 @@ impl BrowserWindow {
             zoom_badge_spring: Spring::new(0.0, SpringPreset::Toast),
             tab_switch_spring: Spring::new(1.0, SpringPreset::Toast),
             drag_split_spring: Spring::new(0.0, SpringPreset::Snappy),
+            inline_peek_spring: Spring::new(0.0, SpringPreset::Poured),
+            last_inline_peek: None,
+            cached_inline_peek_visual: None,
+            closing_inline_peek: None,
             last_active_tab_id: None,
             frame_bg_spring: ColorSpring::from_hex(theme.frame_bg, SpringPreset::SpaceSwipe),
             sidebar_bg_spring: ColorSpring::from_hex(theme.sidebar_bg, SpringPreset::SpaceSwipe),
@@ -560,6 +575,9 @@ impl BrowserWindow {
             downloads_flyout_pinned: false,
             top_bar_hover_reveal: false,
             sidebar_hover_reveal: false,
+            touch_ui: cfg!(target_os = "android"),
+            compact_ui: false,
+            back_enabled_sent: None,
             sidebar_reveal: Reveal::Hidden,
             auto_hide_monitor_active: false,
             dragging_tab_id: None,
@@ -688,14 +706,20 @@ impl BrowserWindow {
         let full_sidebar_w = fit_sidebar(vp_w, bezel_pad(), tok(|t| t.sidebar_w), drawer_target);
         // CollapsedSidebar targets the 52px icon rail directly (never clamped up to SIDEBAR_MIN)
         // unless hover-expanded from a fully collapsed state.
-        self.sidebar_open_w =
-            if toolbar_layout == ToolbarLayout::CollapsedSidebar && !self.sidebar_hover_reveal {
-                COLLAPSED_SIDEBAR_WIDTH
-            } else {
-                full_sidebar_w
-            };
+        // Phones never squeeze the page: the sidebar and drawer slide over it instead (overlays.rs).
+        let compact = crate::content_frame::is_compact(window);
+        self.compact_ui = compact;
+        self.touch_ui = cfg!(target_os = "android") || window.last_input_was_touch();
+        self.sidebar_open_w = if compact {
+            300f32.min(vp_w * 0.82)
+        } else if toolbar_layout == ToolbarLayout::CollapsedSidebar && !self.sidebar_hover_reveal {
+            COLLAPSED_SIDEBAR_WIDTH
+        } else {
+            full_sidebar_w
+        };
         let sidebar_effectively_open = !sidebar_collapsed || self.sidebar_hover_reveal;
-        let sidebar_target = if sidebar_effectively_open && !self.fullscreen {
+        let drawer_target = if compact { 0.0 } else { drawer_target };
+        let sidebar_target = if sidebar_effectively_open && !self.fullscreen && !compact {
             self.sidebar_open_w
         } else {
             0.0
@@ -721,14 +745,54 @@ impl BrowserWindow {
         self.toast_spring.set_target(toast_target);
         self.zoom_badge_spring.set_target(zoom_target);
         self.drag_split_spring.set_target(drag_split_target);
+        self.update_inline_peek_spring(cx);
         let (frame, sidebar, accent) = tok(|t| (t.frame, t.sidebar, t.accent));
         self.frame_bg_spring.set_target_hex(frame);
         self.sidebar_bg_spring.set_target_hex(sidebar);
         self.accent_spring.set_target_hex(accent);
     }
 
+    /// Points `inline_peek_spring` at open/closed and keeps the closing-fade snapshot in sync.
+    fn update_inline_peek_spring(&mut self, cx: &mut Context<Self>) {
+        let reduced = tok(|t| t.reduced_motion);
+        let ctrl = self.controller.read(cx);
+        if let Some(peek) = ctrl.inline_peek.as_ref() {
+            let visual = ctrl
+                .peek_sessions
+                .get(&peek.tab_id)
+                .map(|s| crate::inline_peek::ClosingPeekVisual::new(peek, s));
+            let (tab_id, seq) = (peek.tab_id, peek.seq);
+            self.closing_inline_peek = None;
+            self.cached_inline_peek_visual = visual.or_else(|| self.cached_inline_peek_visual.take());
+            if self.last_inline_peek.map(|(_, s)| s) != Some(seq) {
+                self.last_inline_peek = Some((tab_id, seq));
+                self.inline_peek_spring.snap(if reduced { 1.0 } else { 0.0 });
+            }
+            self.inline_peek_spring.set_target(1.0);
+        } else {
+            if let Some((prev_tid, _)) = self.last_inline_peek.take() {
+                // Expanded into a real tab: the page is already there, so skip the fade-out.
+                let expanded = ctrl.data.tabs.contains_key(&prev_tid);
+                if !expanded && !reduced {
+                    self.closing_inline_peek = self.cached_inline_peek_visual.take();
+                    self.inline_peek_spring.set_target(0.0);
+                } else {
+                    self.cached_inline_peek_visual = None;
+                    self.closing_inline_peek = None;
+                    self.inline_peek_spring.snap(0.0);
+                }
+            }
+            if self.closing_inline_peek.is_some()
+                && (self.inline_peek_spring.is_settled() || self.inline_peek_spring.value() <= 0.01)
+            {
+                self.closing_inline_peek = None;
+            }
+        }
+    }
+
     fn any_spring_active(&self) -> bool {
-        !self.sidebar_width_spring.is_settled()
+        !self.inline_peek_spring.is_settled()
+            || !self.sidebar_width_spring.is_settled()
             || !self.drawer_width_spring.is_settled()
             || !self.find_bar_height_spring.is_settled()
             || !self.top_bar_height_spring.is_settled()
@@ -756,6 +820,7 @@ impl BrowserWindow {
             self.zoom_badge_spring.snap(self.zoom_badge_spring.target());
             self.tab_switch_spring.snap(self.tab_switch_spring.target());
             self.drag_split_spring.snap(self.drag_split_spring.target());
+            self.inline_peek_spring.snap(self.inline_peek_spring.target());
             self.clock.reset();
             return;
         }
@@ -784,6 +849,7 @@ impl BrowserWindow {
                 active |= this.zoom_badge_spring.step_scaled(dt, dur_scale, reduced);
                 active |= this.tab_switch_spring.step_scaled(dt, dur_scale, reduced);
                 active |= this.drag_split_spring.step_scaled(dt, dur_scale, reduced);
+                active |= this.inline_peek_spring.step_scaled(dt, dur_scale, reduced);
                 active |= this.frame_bg_spring.step_scaled(dt, dur_scale, reduced);
                 active |= this.sidebar_bg_spring.step_scaled(dt, dur_scale, reduced);
                 active |= this.accent_spring.step_scaled(dt, dur_scale, reduced);
@@ -1066,6 +1132,11 @@ impl Render for BrowserWindow {
         let toast_alpha = self.toast_spring.value();
 
         sync_webview_bounds(self, window, cx);
+        let back = self.controller.read(cx).can_handle_android_back();
+        if self.back_enabled_sent != Some(back) {
+            self.back_enabled_sent = Some(back);
+            self.controller.read(cx).sync_android_back_enabled();
+        }
 
         if self.controller.read(cx).setup_tab.is_some() {
             // The setup page's web view covers the viewport; draw no browser chrome under it.
@@ -1110,20 +1181,25 @@ impl Render for BrowserWindow {
             );
         });
 
-        let sidebar_el = render_sidebar(
-            self,
-            sb_w,
-            toast_alpha,
-            accent,
-            &theme,
-            window.is_maximized(),
-            cx,
-        );
-        let top_bar_el = render_top_bar(self, top_bar_h, accent, &theme, window, cx);
+        // Phones: one address bar (top or bottom) and full-width page; sidebar/drawer slide over.
+        let compact = self.compact_ui;
+        let [safe_t, safe_l, safe_r, safe_b] = safe_insets(window);
+        let (_, bottom_bar_h) = mobile_bars(self, window, cx);
+        let sidebar_el = (!compact).then(|| {
+            render_sidebar(self, sb_w, toast_alpha, accent, &theme, window.is_maximized(), cx)
+        });
+        let top_bar_el = if compact {
+            crate::overlays::render_mobile_bar(self, &theme, cx)
+        } else {
+            render_top_bar(self, top_bar_h, accent, &theme, window, cx)
+        };
         let content_el = render_content_body(self, find_h, frame_bg, accent, &theme, window, cx);
-        let drawer_el = render_drawer(self, dr_w, window, cx);
+        let drawer_el = (!compact).then(|| render_drawer(self, dr_w, window, cx));
         let inline_peek_el =
             crate::inline_peek::render_inline_peek_overlay(self, frame_bg, accent, &theme, window, cx);
+        let mobile_panels =
+            crate::overlays::render_mobile_panels(self, toast_alpha, accent, &theme, window, cx);
+        let inline_overlay_el = crate::overlays::render_inline_overlay(self, window, cx);
 
         let rail_mode = self.controller.read(cx).data.effective_toolbar_layout()
             == ToolbarLayout::CollapsedSidebar
@@ -1155,8 +1231,8 @@ impl Render for BrowserWindow {
                 orbit_glass(
                     div()
                         .absolute()
-                        .left(px(sb_w.max(0.0) + 14.))
-                        .bottom(px(14.))
+                        .left(px(sb_w.max(0.0) + 14. + safe_l))
+                        .bottom(px(14. + safe_b + bottom_bar_h))
                         .max_w(px(320.))
                         .h(spx(30.))
                         .px(px(12.))
@@ -1192,7 +1268,22 @@ impl Render for BrowserWindow {
 
         let full_width_top_bar = self.controller.read(cx).data.effective_toolbar_layout()
             != ToolbarLayout::SingleToolbar;
-        let main_body = if full_width_top_bar {
+        let main_body = if compact {
+            let (top_el, bottom_el) = if bottom_bar_h > 0.0 {
+                (None, Some(div().bg(to_gpui_rgba(frame_bg)).child(top_bar_el)))
+            } else {
+                (Some(top_bar_el), None)
+            };
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .size_full()
+                .overflow_hidden()
+                .children(top_el)
+                .child(div().flex().flex_1().min_h_0().w_full().overflow_hidden().child(content_el))
+                .children(bottom_el)
+        } else if full_width_top_bar {
             div()
                 .flex()
                 .flex_col()
@@ -1207,9 +1298,9 @@ impl Render for BrowserWindow {
                         .min_h_0()
                         .w_full()
                         .overflow_hidden()
-                        .child(sidebar_el)
+                        .children(sidebar_el)
                         .child(content_el)
-                        .child(drawer_el),
+                        .children(drawer_el),
                 )
         } else {
             div()
@@ -1217,7 +1308,7 @@ impl Render for BrowserWindow {
                 .flex_1()
                 .size_full()
                 .overflow_hidden()
-                .child(sidebar_el)
+                .children(sidebar_el)
                 .child(
                     div()
                         .flex()
@@ -1234,10 +1325,12 @@ impl Render for BrowserWindow {
                                 .w_full()
                                 .overflow_hidden()
                                 .child(content_el)
-                                .child(drawer_el),
+                                .children(drawer_el),
                         ),
                 )
         };
+        // Keep chrome clear of the status bar, cutouts, gesture bar and soft keyboard.
+        let main_body = main_body.pt(px(safe_t)).pl(px(safe_l)).pr(px(safe_r)).pb(px(safe_b));
 
         root_type(div(), window)
             .id("browser-root")
@@ -1371,6 +1464,8 @@ impl Render for BrowserWindow {
             .child(main_body)
             .children(collapsed_toast)
             .children(inline_peek_el)
+            .children(mobile_panels)
+            .children(inline_overlay_el)
             .into_any_element()
     }
 }

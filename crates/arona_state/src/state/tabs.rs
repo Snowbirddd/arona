@@ -88,8 +88,13 @@ impl BrowserController {
                     tab.mark_history_suspended();
                 }
                 tracing::error!(?tab_id, "create_view failed: {err}");
-            } else if (tab_zoom - 1.0).abs() > 0.01 {
-                self.engine.set_zoom(tab_id, tab_zoom);
+            } else {
+                if (tab_zoom - 1.0).abs() > 0.01 {
+                    self.engine.set_zoom(tab_id, tab_zoom);
+                }
+                if self.data.android_desktop_mode {
+                    self.engine.set_desktop_mode(tab_id, true);
+                }
             }
         }
         self.enforce_live_tab_cap();
@@ -126,10 +131,59 @@ impl BrowserController {
         self.mark_dirty(cx);
         cx.notify();
     }
+    /// Android: moves the address bar to the bottom of the screen (device-local setting).
+    pub fn set_android_bottom_address_bar(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.data.android_bottom_address_bar = enabled;
+        self.mark_dirty(cx);
+        cx.notify();
+    }
+
+    /// Android: requests the desktop site by default and flips already-live views immediately.
+    pub fn set_android_desktop_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.data.android_desktop_mode = enabled;
+        let live: Vec<TabId> = self
+            .data
+            .tabs
+            .keys()
+            .copied()
+            .filter(|&tid| self.engine.is_view_live(tid))
+            .collect();
+        for tid in live {
+            self.engine.set_desktop_mode(tid, enabled);
+        }
+        self.mark_dirty(cx);
+        cx.notify();
+    }
+
+    pub fn set_android_webview_debugging(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.data.android_webview_debugging = enabled;
+        self.engine.set_webview_debugging(enabled);
+        self.mark_dirty(cx);
+        cx.notify();
+    }
+
     pub fn set_game_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.data.game_mode = enabled;
         if !enabled {
             self.apply_game_mode(false);
+        }
+        self.mark_dirty(cx);
+        cx.notify();
+    }
+
+    /// Toggles Auto Peek and pushes the flag into already-open pages (no reload needed).
+    pub fn set_auto_peek_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.data.auto_peek_enabled = enabled;
+        let js = format!("window.__arcAutoPeek = {enabled};");
+        let live: Vec<TabId> = self
+            .data
+            .tabs
+            .keys()
+            .copied()
+            .filter(|&tid| self.engine.is_view_live(tid))
+            .collect();
+        for tid in live {
+            self.engine.execute_script(tid, &js);
         }
         self.mark_dirty(cx);
         cx.notify();
@@ -1204,6 +1258,12 @@ impl BrowserController {
 
     /// Opens or steps the floating MRU visual tab switcher popup (`Ctrl+Tab` / `Ctrl+Shift+Tab`).
     pub fn open_or_step_tab_switcher(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if cfg!(target_os = "android")
+            && let Some(InlineOverlay::TabSwitcher(view)) = self.inline_overlay.clone()
+        {
+            view.update(cx, |win, cx| win.step(delta, cx));
+            return;
+        }
         if let Some(handle) = self.tab_switcher_window
             && matches!(
                 handle.update(cx, |win, window, cx| {
@@ -1312,6 +1372,16 @@ impl BrowserController {
         }
 
         let initial_index = if delta >= 0 { 1 } else { items.len() - 1 };
+        if cfg!(target_os = "android") {
+            self.tab_switcher_opening = false;
+            self.dismiss_inline_overlay(cx);
+            self.show_inline_overlay(cx, move |ctrl, window, cx| {
+                InlineOverlay::TabSwitcher(cx.new(|cx| {
+                    crate::tab_switcher::TabSwitcherWindow::new(ctrl, items, initial_index, true, window, cx)
+                }))
+            });
+            return;
+        }
         let host_bounds = self.main_window_bounds.unwrap_or_default();
         cx.spawn(async move |this, cx| {
             let _ = cx.update(|cx| {
@@ -1779,6 +1849,12 @@ impl BrowserController {
         {
             let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
         }
+        #[cfg(not(windows))]
+        {
+            if !crate::platform_open_downloads() {
+                self.show_toast("Downloads folder unavailable", cx);
+            }
+        }
     }
 
     /// Toggles Play / Pause on the active `<video>` or `<audio>` element (or player button) in `tab_id`.
@@ -1985,6 +2061,42 @@ impl BrowserController {
                 "Copied URL to clipboard"
             };
             self.show_toast(msg, cx);
+        }
+    }
+
+    /// Opens the platform share sheet for `url` (tracking params stripped when `clean`).
+    pub(super) fn share_url(&mut self, url: &str, clean: bool, cx: &mut Context<Self>) {
+        let url = if clean {
+            arona_core::url_util::strip_tracking_params(url).0
+        } else {
+            url.to_owned()
+        };
+        let title = self
+            .data
+            .tabs
+            .values()
+            .find(|t| t.url == url)
+            .map(|t| t.display_title().to_owned())
+            .unwrap_or_default();
+        if !crate::platform_share(&title, &url) {
+            self.show_toast("Sharing is unavailable", cx);
+        }
+    }
+
+    pub fn share_active_tab(&mut self, clean: bool, cx: &mut Context<Self>) {
+        if let Some(url) = self.data.active_tab().map(|t| t.url.clone()) {
+            self.share_url(&url, clean, cx);
+        }
+    }
+
+    pub fn copy_active_markdown_link(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.data.active_tab() {
+            if tab.url.trim().is_empty() {
+                return;
+            }
+            let md = arona_core::url_util::format_markdown_link(&tab.title, &tab.url);
+            cx.write_to_clipboard(ClipboardItem::new_string(md));
+            self.show_toast("Copied Markdown link", cx);
         }
     }
 
@@ -2216,7 +2328,11 @@ impl BrowserController {
 
     /// Opens an in-window Peek popview (`PeekMode::Peek`) or a detached floating Mini Window /
     /// Extension Popup (`PeekMode::MiniWindow` / `PeekMode::ExtensionPopup`).
-    pub fn open_peek_window(&mut self, url: String, mode: PeekMode, cx: &mut Context<Self>) {
+    pub fn open_peek_window(&mut self, url: String, mut mode: PeekMode, cx: &mut Context<Self>) {
+        // Android has no secondary OS windows: every Peek flavour renders inline.
+        if cfg!(target_os = "android") {
+            mode = PeekMode::Peek;
+        }
         let resolved = if url.trim().is_empty() {
             "https://duckduckgo.com".to_owned()
         } else {
@@ -2230,13 +2346,18 @@ impl BrowserController {
             self.close_inline_peek(cx);
             let (backdrop, backdrop_page_rect) = {
                 let area = *crate::PAGE_AREA.lock();
-                if let Some(page) = area {
-                    let img = crate::backdrop::blurred_snapshot(page.page_screen_px)
-                        .map(|bmp| Arc::new(Image::from_bytes(ImageFormat::Bmp, bmp)));
-                    (img, Some(page.page_rel_logical))
-                } else {
-                    (None, None)
-                }
+                let blurred = area.and_then(|page| {
+                    crate::backdrop::blurred_snapshot(page.page_screen_px)
+                        .map(|bmp| Arc::new(Image::from_bytes(ImageFormat::Bmp, bmp)))
+                });
+                // Android: no OS-level blurred snapshot, fall back to the webview's own frame.
+                let img = blurred.or_else(|| {
+                    self.data
+                        .active_tab_id()
+                        .and_then(|tid| self.engine.capture_view_png_bytes(tid))
+                        .map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png)))
+                });
+                (img, area.map(|page| page.page_rel_logical))
             };
             self.inline_peek_seq = self.inline_peek_seq.wrapping_add(1);
             self.peek_sessions.insert(

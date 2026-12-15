@@ -103,7 +103,7 @@ pub fn open_site_info_popover(
 
     cx.open_window(options, move |window, cx| {
         crate::popup_frame::strip_popup_window_frame(window);
-        cx.new(|cx| SiteInfoWindow::new(controller, tab_id, url, window, cx))
+        cx.new(|cx| SiteInfoWindow::new(controller, tab_id, url, false, window, cx))
     })
 }
 
@@ -118,6 +118,8 @@ pub struct SiteInfoWindow {
     closing: bool,
     site_data_cleared: bool,
     clear_seq: u64,
+    /// Rendered inside the main window (Android) instead of its own `WindowKind::PopUp`.
+    inline_mode: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -133,22 +135,28 @@ impl SiteInfoWindow {
         controller: Entity<BrowserController>,
         tab_id: TabId,
         url: String,
+        inline_mode: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
-        window.activate_window();
+        if !inline_mode {
+            window.activate_window();
+        }
         window.focus(&focus_handle, cx);
 
-        let sub_active = cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() {
-                this.was_active = true;
-            } else if this.was_active || this.opened_at.elapsed() > arona_motion::timing::ACTIVATION_GRACE {
-                this.close(false, window, cx);
-            }
-        });
+        let mut subscriptions = Vec::new();
+        if !inline_mode {
+            subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.was_active = true;
+                } else if this.was_active || this.opened_at.elapsed() > arona_motion::timing::ACTIVATION_GRACE {
+                    this.close(false, window, cx);
+                }
+            }));
+        }
 
-        let sub_ctrl = cx.observe(&controller, |_, _, cx| cx.notify());
+        subscriptions.push(cx.observe(&controller, |_, _, cx| cx.notify()));
 
         Self {
             controller,
@@ -160,7 +168,8 @@ impl SiteInfoWindow {
             closing: false,
             site_data_cleared: false,
             clear_seq: 0,
-            _subscriptions: vec![sub_active, sub_ctrl],
+            inline_mode,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -169,6 +178,10 @@ impl SiteInfoWindow {
             return;
         }
         self.closing = true;
+        if self.inline_mode {
+            self.controller.update(cx, |ctrl, cx| ctrl.dismiss_inline_overlay(cx));
+            return;
+        }
         let main_h = self.controller.read(cx).main_window_handle;
         window.remove_window();
         if refocus_main && let Some(h) = main_h {

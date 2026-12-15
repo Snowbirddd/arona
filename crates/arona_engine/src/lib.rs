@@ -309,6 +309,8 @@ pub enum WebEvent {
     PeekRequested {
         tab_id: TabId,
         url: String,
+        /// True when the page's Auto Peek (not Shift+Click) requested it.
+        auto: bool,
     },
     /// The first-time setup page finished (only honoured from the controller's setup tab).
     SetupFinished {
@@ -472,6 +474,14 @@ pub trait WebEngine {
     fn start_download_url(&self, _tab_id: TabId, _url: &str) {}
     /// Applies spell-check prefs (`enabled`, dictionary codes like `en-US`) to every profile.
     fn set_spellcheck(&self, _enabled: bool, _languages: Vec<String>) {}
+    /// Switches a tab between the mobile and desktop user agent / viewport (Android only).
+    fn set_desktop_mode(&self, _tab_id: TabId, _enabled: bool) {}
+    /// Toggles remote WebView debugging (Android only).
+    fn set_webview_debugging(&self, _enabled: bool) {}
+    /// PNG bytes of the tab's current view, if the backend can capture one.
+    fn capture_view_png_bytes(&self, _tab_id: TabId) -> Option<Vec<u8>> {
+        None
+    }
 
     fn set_muted(&self, tab_id: TabId, muted: bool);
     fn set_zoom(&self, tab_id: TabId, factor: f64);

@@ -2,7 +2,7 @@ use crate::theme_util::spx;
 use crate::theme_util::ink;
 use super::*;
 use arona_core::site_controls::{
-    RedditControlPanelSettings, XControlPanelSettings, YouTubeControlPanelSettings,
+    PixivControlPanelSettings, RedditControlPanelSettings, XControlPanelSettings, YouTubeControlPanelSettings,
 };
 
 struct PanelToggle<T: 'static> {
@@ -257,6 +257,34 @@ const REDDIT_BROWSING: &[PanelToggle<RedditControlPanelSettings>] = &[
     PanelToggle { id: "cprd-links", label: "Clean copied links", desc: "Removes tracking parts from Reddit links you copy.", get: |s| s.clean_links, toggle: |s| s.clean_links = !s.clean_links },
     PanelToggle { id: "cprd-old", label: "Always use old.reddit.com", desc: "Opens the classic layout. Most switches above are made for the new one.", get: |s| s.use_old_reddit, toggle: |s| s.use_old_reddit = !s.use_old_reddit },
 ];
+
+const PIXIV_ART: &[PanelToggle<PixivControlPanelSettings>] = &[
+    PanelToggle { id: "cppx-download", label: "Download button on artworks", desc: "Adds a Download button on artwork pages. Saves the original images. Animations save as a zip of frames.", get: |s| s.download_button, toggle: |s| s.download_button = !s.download_button },
+];
+
+pub(super) fn render_pixiv_control_panel_section(
+    win: &PagesView,
+    theme: &SpaceTheme,
+    cx: &mut Context<PagesView>,
+) -> Div {
+    let cfg = win.controller.read(cx).data.pixiv_control_panel.clone();
+    render_panel_section(
+        "Pixiv Tweaks",
+        "Download artworks from Pixiv. Reload open Pixiv tabs after changing. No extension needed.",
+        "cppx-enabled",
+        "Pixiv Tweaks: On",
+        "Pixiv Tweaks: Off",
+        "The options below are applied on Pixiv.",
+        "Nothing below is applied on Pixiv. Turn this on to use the options.",
+        &cfg,
+        |s| s.enabled,
+        |s| s.enabled = !s.enabled,
+        &[("Artworks", PIXIV_ART)],
+        BrowserController::update_pixiv_control_panel,
+        theme,
+        cx,
+    )
+}
 
 pub(super) fn render_reddit_control_panel_section(
     win: &PagesView,

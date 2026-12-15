@@ -39,7 +39,9 @@ pub(crate) fn handle(window: &WindowState, ev: &InputEvent) -> bool {
         InputEvent::KeyEvent(k) => {
             let code = k.key_code();
             if code == Keycode::Back {
-                return k.action() == KeyAction::Up && window.handle_back()
+                return (k.action() == KeyAction::Up
+                    && (crate::bridge::invoke_back_handler() || window.handle_back()))
+                    || crate::bridge::is_back_enabled()
                     || window.back_enabled();
             }
             let Some((key, ch)) = key_for(code) else { return false };
@@ -92,6 +94,17 @@ fn key_for(code: Keycode) -> Option<(&'static str, Option<&'static str>)> {
         ForwardDel => ("delete", None),
         Tab => ("tab", None),
         Space => ("space", Some(" ")),
+        Period => (".", Some(".")),
+        Comma => (",", Some(",")),
+        Slash => ("/", Some("/")),
+        Minus => ("-", Some("-")),
+        Equals => ("=", Some("=")),
+        Semicolon => (";", Some(";")),
+        Apostrophe => ("'", Some("'")),
+        LeftBracket => ("[", Some("[")),
+        RightBracket => ("]", Some("]")),
+        Backslash => ("\\", Some("\\")),
+        Grave => ("`", Some("`")),
         Escape => ("escape", None),
         DpadUp => ("up", None),
         DpadDown => ("down", None),

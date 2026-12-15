@@ -5,7 +5,6 @@
 
 use url::Url;
 
-#[cfg(windows)]
 const MAX_FEED_BYTES: usize = 24 * 1024 * 1024;
 
 /// Single normalized link item returned by a Live Folder feed sync.
@@ -404,7 +403,6 @@ fn is_http_url(url: &str) -> bool {
     crate::url_util::is_web_url(url.trim())
 }
 
-#[cfg(any(windows, test))]
 fn is_local_ipv4(ip: std::net::Ipv4Addr) -> bool {
     let o = ip.octets();
     let is_cgnat = o[0] == 100 && (o[1] & 0xc0) == 64;
@@ -419,7 +417,6 @@ fn is_local_ipv4(ip: std::net::Ipv4Addr) -> bool {
 
 /// Loopback, private-LAN, link-local, CGNAT, or unspecified hosts (redirect targets a public feed
 /// must never reach).
-#[cfg(any(windows, test))]
 fn is_local_network_url(url: &Url) -> bool {
     match url.host() {
         Some(url::Host::Domain(d)) => {
@@ -440,7 +437,6 @@ fn is_local_network_url(url: &Url) -> bool {
 }
 
 /// Plain HTTP(S) GET with redirects, a per-phase timeout, and a 24 MiB body cap.
-#[cfg(windows)]
 pub(crate) fn http_get_text(initial_url: &str, timeout_ms: i32) -> Result<String, String> {
     let spec = crate::winhttp::HttpRequest {
         agent: "Arona-Browser/1.0",
@@ -471,11 +467,6 @@ pub(crate) fn http_get_text(initial_url: &str, timeout_ms: i32) -> Result<String
         return Err("Feed returned an empty response".to_owned());
     }
     Ok(String::from_utf8_lossy(&out).into_owned())
-}
-
-#[cfg(not(windows))]
-pub(crate) fn http_get_text(_initial_url: &str, _timeout_ms: i32) -> Result<String, String> {
-    Err("Live folder feed fetching requires Windows WinHttp".to_owned())
 }
 
 #[cfg(test)]

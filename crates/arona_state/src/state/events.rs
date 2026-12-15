@@ -112,6 +112,29 @@ impl BrowserController {
         let (display_id, anchor_bounds, display_bounds) = self.cached_anchor_bounds();
         let (menu_w, menu_h) = menu_dimensions(&items);
 
+        if cfg!(target_os = "android") {
+            self.dismiss_inline_overlay(cx);
+            self.show_inline_overlay(cx, move |ctrl, window, cx| {
+                let scale = window.scale_factor();
+                let scale = if anchor_is_physical_px && scale.is_finite() && scale > 0.0 {
+                    scale
+                } else {
+                    1.0
+                };
+                let anchor = point(
+                    px(f32::from(anchor_in_window.x) / scale),
+                    px(f32::from(anchor_in_window.y) / scale),
+                );
+                let view = cx.new(|cx| ContextMenuWindow::new(ctrl, items, true, window, cx));
+                InlineOverlay::ContextMenu {
+                    view,
+                    anchor,
+                    dims: (menu_w, menu_h),
+                }
+            });
+            return;
+        }
+
         cx.spawn(async move |this, cx| {
             let _ = cx.update(|cx| {
                 if let Some(handle) = existing {
@@ -181,7 +204,7 @@ impl BrowserController {
                 let task = cx.open_window(options, move |window, cx| {
                     crate::popup_frame::strip_popup_window_frame(window);
                     cx.new(|cx| {
-                        ContextMenuWindow::new(ctrl_for_view.clone(), items, window, cx)
+                        ContextMenuWindow::new(ctrl_for_view.clone(), items, false, window, cx)
                     })
                 });
                 crate::popup_frame::when_open(task, cx, move |handle, cx| {
@@ -226,6 +249,8 @@ impl BrowserController {
             }
             ContextMenuAction::OpenInSplit(tid) => self.toggle_split_with_tab(Some(tid), cx),
             ContextMenuAction::OpenInPeek(url) => self.open_peek_window(url, PeekMode::Peek, cx),
+            ContextMenuAction::ShareUrl(url) => self.share_url(&url, false, cx),
+            ContextMenuAction::ShareCleanUrl(url) => self.share_url(&url, true, cx),
             ContextMenuAction::CopyUrl(url) => {
                 let (clean, stripped) = arona_core::url_util::strip_tracking_params(&url);
                 cx.write_to_clipboard(ClipboardItem::new_string(clean));
@@ -446,6 +471,28 @@ impl BrowserController {
         let existing = self.command_bar_window.take();
         let main_h = self.main_window_handle;
 
+        if cfg!(target_os = "android") {
+            let was_open = matches!(self.inline_overlay, Some(InlineOverlay::CommandBar(_)));
+            self.dismiss_inline_overlay(cx);
+            if was_open && mode == CommandBarMode::NewTab && initial_text.is_empty() {
+                return;
+            }
+            // No OS-level blurred snapshot on Android: use the webview's own frame as backdrop.
+            let png = self
+                .data
+                .active_tab_id()
+                .and_then(|tid| self.engine.capture_view_png_bytes(tid));
+            self.show_inline_overlay(cx, move |ctrl, window, cx| {
+                let page_rect = crate::PAGE_AREA.lock().map(|p| p.page_rel_logical);
+                let svg = cx.svg_renderer();
+                let backdrop = png.and_then(|b| crate::command_bar::decode_backdrop(ImageFormat::Png, b, &svg));
+                InlineOverlay::CommandBar(cx.new(|cx| {
+                    CommandBarWindow::new(ctrl, initial_text, mode, backdrop, page_rect, None, true, window, cx)
+                }))
+            });
+            return;
+        }
+
         // Close existing command bar if already open so Ctrl+T acts cleanly as toggle.
         if existing.is_some() && mode == CommandBarMode::NewTab && initial_text.is_empty() {
             cx.spawn(async move |_, cx| {
@@ -523,6 +570,7 @@ impl BrowserController {
                             backdrop,
                             page_rect,
                             live_area,
+                            false,
                             window,
                             cx,
                         )
@@ -639,6 +687,7 @@ impl BrowserController {
             BrowserAction::SaveSessionSnapshot => self.save_session_snapshot(cx),
             BrowserAction::RestoreLastSessionSnapshot => self.restore_last_session_snapshot(cx),
             BrowserAction::CopyCurrentUrl => self.copy_active_url(cx),
+            BrowserAction::CopyMarkdownLink => self.copy_active_markdown_link(cx),
             BrowserAction::CaptureScreenshot => self.capture_active_tab_screenshot(cx),
             BrowserAction::ToggleReaderMode => self.toggle_reader_mode(cx),
             BrowserAction::OpenSiteInfo => self.open_site_info_popover(point(px(140.), px(44.)), cx),
@@ -1100,7 +1149,16 @@ impl BrowserController {
             } => {
                 let opener = self.tab_url_for(tab_id).unwrap_or_default();
                 if is_web_openable_url(&url, &opener) {
-                    self.open_url_in_new_tab(url, activate, cx);
+                    if self.data.auto_peek_enabled
+                        && activate
+                        && self.inline_peek.is_none()
+                        && self.data.visible_tab_ids().contains(&tab_id)
+                        && arona_core::url_util::should_auto_peek_link(&opener, &url)
+                    {
+                        self.open_peek_window(url, PeekMode::Peek, cx);
+                    } else {
+                        self.open_url_in_new_tab(url, activate, cx);
+                    }
                 } else {
                     tracing::warn!(?tab_id, "blocked page-initiated open of non-web URL");
                 }
@@ -1108,7 +1166,7 @@ impl BrowserController {
             WebEvent::PageContextMenuRequested(info) => {
                 self.open_page_context_menu(info, cx);
             }
-            WebEvent::PeekRequested { tab_id, url } => {
+            WebEvent::PeekRequested { tab_id, url, auto } => {
                 // Page-posted: only web URLs, not blocked by popup blocker, only from a visible tab, one Peek at a time.
                 let source_url = self.tab_url_for(tab_id).unwrap_or_default();
                 let page_host = extract_host(&source_url).unwrap_or_default();
@@ -1117,12 +1175,22 @@ impl BrowserController {
                         .adblock
                         .read()
                         .should_block_popup(&url, &page_host, true, false);
-                if is_http_url(&url)
-                    && !blocked
+                let is_inline_peek_tab = self.inline_peek.as_ref().is_some_and(|p| p.tab_id == tab_id);
+                let can_peek = !blocked
                     && self.data.visible_tab_ids().contains(&tab_id)
-                    && self.inline_peek.is_none()
+                    && self.inline_peek.is_none();
+                if !auto {
+                    if is_http_url(&url) && can_peek {
+                        self.open_peek_window(url, PeekMode::Peek, cx);
+                    }
+                } else if !is_inline_peek_tab
+                    && can_peek
+                    && arona_core::url_util::should_auto_peek_link(&source_url, &url)
                 {
                     self.open_peek_window(url, PeekMode::Peek, cx);
+                } else if !blocked && is_web_openable_url(&url, &source_url) {
+                    // Auto-peek declined: the page JS swallowed the click, so navigate normally.
+                    self.engine.navigate(tab_id, &url);
                 }
             }
             WebEvent::SetupFinished { tab_id, choices } => {

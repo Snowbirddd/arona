@@ -1,20 +1,68 @@
 //! In-window Peek popview overlay rendered inside BrowserWindow.
 
 use arona_core::url_util::display_host;
+use std::sync::Arc;
+
 use gpui::{
-    AnimationExt, ClickEvent, Context, InteractiveElement, ParentElement, SharedString,
+    ClickEvent, Context, InteractiveElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
 };
 
 use crate::peek_window::{
-    INLINE_PEEK_HEADER_HEIGHT, INLINE_PEEK_INSET, compute_inline_peek_rect, peek_security_el,
+    INLINE_PEEK_HEADER_HEIGHT, INLINE_PEEK_INSET, peek_security_el,
 };
 use crate::theme_util::{
     Icon, ctrl_svg, glass_active, glass_fill, glass_hover, glass_stroke, hex_rgba,
-    orbit_edge_highlight, text_tooltip, to_gpui_rgba, tween,
+    orbit_edge_highlight, text_tooltip, to_gpui_rgba,
 };
 
-/// Renders the native, Space-themed in-window Peek popview overlay inside `BrowserWindow`.
+/// Lightweight snapshot of the inline Peek, kept so the card can fade out after
+/// `ctrl.inline_peek` has already become `None`.
+#[derive(Clone)]
+pub struct ClosingPeekVisual {
+    pub tab_id: arona_core::TabId,
+    pub backdrop: Option<Arc<gpui::Image>>,
+    pub backdrop_page_rect: Option<[f32; 4]>,
+    pub seq: u64,
+    pub url: String,
+    pub display_title: String,
+    pub host: String,
+    pub show_separate_host: bool,
+    pub is_loading: bool,
+    pub can_back: bool,
+    pub can_fwd: bool,
+}
+
+impl ClosingPeekVisual {
+    pub fn new(
+        peek: &crate::state::InlinePeekState,
+        session: &crate::state::PeekSession,
+    ) -> Self {
+        let host = display_host(&session.url);
+        let display_title = if session.title.trim().is_empty() || session.title == "Loading..." {
+            host.clone()
+        } else {
+            session.title.clone()
+        };
+        Self {
+            tab_id: peek.tab_id,
+            backdrop: peek.backdrop.clone(),
+            backdrop_page_rect: peek.backdrop_page_rect,
+            seq: peek.seq,
+            url: session.url.clone(),
+            show_separate_host: !host.is_empty() && display_title != host,
+            display_title,
+            host,
+            is_loading: session.is_loading,
+            can_back: session.can_go_back,
+            can_fwd: session.can_go_forward,
+        }
+    }
+}
+
+/// Renders the native, Space-themed in-window Peek popview overlay inside `BrowserWindow`,
+/// either live (`ctrl.inline_peek`) or fading out (`win.closing_inline_peek`). Every layer is
+/// driven by `win.inline_peek_spring` so the GPUI card and the CEF child HWND stay in lockstep.
 pub fn render_inline_peek_overlay(
     win: &crate::browser_window::BrowserWindow,
     frame_bg: arona_motion::ColorRgba,
@@ -23,37 +71,41 @@ pub fn render_inline_peek_overlay(
     window: &Window,
     cx: &mut Context<crate::browser_window::BrowserWindow>,
 ) -> Option<gpui::AnyElement> {
-    let (peek_tab_id, backdrop, backdrop_rect, seq, url, title, is_loading, can_back, can_fwd) = {
+    let (visual, interactive) = {
         let ctrl = win.controller.read(cx);
-        let peek = ctrl.inline_peek.as_ref()?;
-        let session = ctrl.peek_sessions.get(&peek.tab_id)?;
-        (
-            peek.tab_id,
-            peek.backdrop.clone(),
-            peek.backdrop_page_rect,
-            peek.seq,
-            session.url.clone(),
-            session.title.clone(),
-            session.is_loading,
-            session.can_go_back,
-            session.can_go_forward,
-        )
+        match ctrl.inline_peek.as_ref() {
+            Some(peek) => (
+                ClosingPeekVisual::new(peek, ctrl.peek_sessions.get(&peek.tab_id)?),
+                true,
+            ),
+            None => (win.closing_inline_peek.clone()?, false),
+        }
     };
+    let p = win.inline_peek_spring.value();
+    if !interactive && p <= 0.01 {
+        return None;
+    }
+    let alpha = p.clamp(0.0, 1.0);
+    let ClosingPeekVisual {
+        tab_id: peek_tab_id,
+        backdrop,
+        backdrop_page_rect: backdrop_rect,
+        seq,
+        url,
+        display_title,
+        host,
+        show_separate_host,
+        is_loading,
+        can_back,
+        can_fwd,
+    } = visual;
 
-    let vp = window.viewport_size();
-    let vp_w = f32::from(vp.width);
-    let vp_h = f32::from(vp.height);
-    let (card_x, card_y, card_w, card_h) = compute_inline_peek_rect(vp_w, vp_h);
+    let (card_x, card_y, card_w, card_h) = crate::content_frame::inline_peek_card(win, window);
+    // Touch: as tall as the header allows (the web view below it is placed in arona_state).
+    let btn = if win.touch_ui { INLINE_PEEK_HEADER_HEIGHT } else { 24.0 };
 
     let frame_gpui = to_gpui_rgba(frame_bg);
     let accent_rim_glow = to_gpui_rgba(accent.with_alpha(0.18));
-    let host = display_host(&url);
-    let display_title = if title.trim().is_empty() || title == "Loading..." {
-        host.clone()
-    } else {
-        title
-    };
-    let show_separate_host = !host.is_empty() && display_title != host;
     let copy_url = url.clone();
     let tip = |s: &'static str| text_tooltip(s, theme.surface_bg, theme.border, theme.text_primary);
 
@@ -63,8 +115,8 @@ pub fn render_inline_peek_overlay(
             .flex()
             .items_center()
             .justify_center()
-            .w(px(24.))
-            .h(px(24.))
+            .w(px(btn))
+            .h(px(btn))
             .rounded(px(6.))
             .cursor_pointer()
             .hover(|s| s.bg(gpui::rgba(glass_hover())))
@@ -81,6 +133,7 @@ pub fn render_inline_peek_overlay(
             .w(px(bw))
             .h(px(bh))
             .object_fit(gpui::ObjectFit::Fill)
+            .opacity(alpha)
     });
 
     let scrim_alpha = if backdrop_el.is_some() { 0.42 } else { 0.64 };
@@ -105,8 +158,11 @@ pub fn render_inline_peek_overlay(
             gpui::BoxShadow::new(px(0.), px(16.), gpui::rgba(0x00000072).into())
                 .blur_radius(px(36.)),
         ])
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
+        .opacity((0.15 + 0.85 * alpha).clamp(0.0, 1.0))
+        .when(interactive, |card| {
+            card.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
         })
         .child(
             // Sleek frameless 32px Orbit-glass header
@@ -134,12 +190,14 @@ pub fn render_inline_peek_overlay(
                                 },
                                 "Back",
                             )
-                            .on_click(cx.listener(
-                                move |this, _: &ClickEvent, _, cx| {
-                                    this.controller
-                                        .update(cx, |c, cx| c.go_back(peek_tab_id, cx));
-                                },
-                            )),
+                            .when(interactive, |b| {
+                                b.on_click(cx.listener(
+                                    move |this, _: &ClickEvent, _, cx| {
+                                        this.controller
+                                            .update(cx, |c, cx| c.go_back(peek_tab_id, cx));
+                                    },
+                                ))
+                            }),
                         )
                         .child(
                             inline_icon_btn(
@@ -152,12 +210,14 @@ pub fn render_inline_peek_overlay(
                                 },
                                 "Forward",
                             )
-                            .on_click(cx.listener(
-                                move |this, _: &ClickEvent, _, cx| {
-                                    this.controller
-                                        .update(cx, |c, cx| c.go_forward(peek_tab_id, cx));
-                                },
-                            )),
+                            .when(interactive, |b| {
+                                b.on_click(cx.listener(
+                                    move |this, _: &ClickEvent, _, cx| {
+                                        this.controller
+                                            .update(cx, |c, cx| c.go_forward(peek_tab_id, cx));
+                                    },
+                                ))
+                            }),
                         )
                         .child(
                             inline_icon_btn(
@@ -166,11 +226,13 @@ pub fn render_inline_peek_overlay(
                                 hex_rgba(theme.text_primary, 0.84),
                                 "Reload",
                             )
-                            .on_click(cx.listener(
-                                move |this, _: &ClickEvent, _, cx| {
-                                    this.controller.read(cx).engine.reload(peek_tab_id);
-                                },
-                            )),
+                            .when(interactive, |b| {
+                                b.on_click(cx.listener(
+                                    move |this, _: &ClickEvent, _, cx| {
+                                        this.controller.read(cx).engine.reload(peek_tab_id);
+                                    },
+                                ))
+                            }),
                         ),
                 )
                 .child(
@@ -195,14 +257,16 @@ pub fn render_inline_peek_overlay(
                                 .hover(|s| s.bg(gpui::rgba(glass_hover())))
                                 .active(|s| s.bg(gpui::rgba(glass_active())))
                                 .tooltip(tip("Copy link URL"))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                        copy_url.clone(),
-                                    ));
-                                    this.controller.update(cx, |c, cx| {
-                                        c.show_toast("Copied Peek URL".to_owned(), cx);
-                                    });
-                                }))
+                                .when(interactive, |b| {
+                                    b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            copy_url.clone(),
+                                        ));
+                                        this.controller.update(cx, |c, cx| {
+                                            c.show_toast("Copied Peek URL".to_owned(), cx);
+                                        });
+                                    }))
+                                })
                                 .child(peek_security_el(
                                     &url,
                                     is_loading,
@@ -244,13 +308,15 @@ pub fn render_inline_peek_overlay(
                                 hex_rgba(theme.text_primary, 0.84),
                                 "Open in Split View",
                             )
-                            .on_click(cx.listener(
-                                move |this, _: &ClickEvent, _, cx| {
-                                    this.controller.update(cx, |c, cx| {
-                                        c.expand_peek_to_tab(peek_tab_id, true, cx);
-                                    });
-                                },
-                            )),
+                            .when(interactive, |b| {
+                                b.on_click(cx.listener(
+                                    move |this, _: &ClickEvent, _, cx| {
+                                        this.controller.update(cx, |c, cx| {
+                                            c.expand_peek_to_tab(peek_tab_id, true, cx);
+                                        });
+                                    },
+                                ))
+                            }),
                         )
                         .child(
                             inline_icon_btn(
@@ -260,13 +326,15 @@ pub fn render_inline_peek_overlay(
                                 "Expand to Tab",
                             )
                             .hover(move |s| s.bg(to_gpui_rgba(accent.with_alpha(0.24))))
-                            .on_click(cx.listener(
-                                move |this, _: &ClickEvent, _, cx| {
-                                    this.controller.update(cx, |c, cx| {
-                                        c.expand_peek_to_tab(peek_tab_id, false, cx);
-                                    });
-                                },
-                            )),
+                            .when(interactive, |b| {
+                                b.on_click(cx.listener(
+                                    move |this, _: &ClickEvent, _, cx| {
+                                        this.controller.update(cx, |c, cx| {
+                                            c.expand_peek_to_tab(peek_tab_id, false, cx);
+                                        });
+                                    },
+                                ))
+                            }),
                         )
                         .child(
                             inline_icon_btn(
@@ -275,13 +343,15 @@ pub fn render_inline_peek_overlay(
                                 hex_rgba(theme.text_muted, 0.88),
                                 "Close Peek (Esc)",
                             )
-                            .on_click(cx.listener(
-                                move |this, _: &ClickEvent, _, cx| {
-                                    this.controller.update(cx, |c, cx| {
-                                        c.close_peek_session(peek_tab_id, cx);
-                                    });
-                                },
-                            )),
+                            .when(interactive, |b| {
+                                b.on_click(cx.listener(
+                                    move |this, _: &ClickEvent, _, cx| {
+                                        this.controller.update(cx, |c, cx| {
+                                            c.close_peek_session(peek_tab_id, cx);
+                                        });
+                                    },
+                                ))
+                            }),
                         ),
                 ),
         )
@@ -294,15 +364,13 @@ pub fn render_inline_peek_overlay(
                 .pt_0()
                 .bg(frame_gpui)
                 .child(div().size_full().rounded(px(10.)).bg(frame_gpui)),
-        )
-        .with_animation(
-            SharedString::from(format!("inline-peek-enter-{seq}")),
-            tween(arona_motion::Tween::Enter),
-            |el, delta| {
-                let t = delta.clamp(0.0, 1.0);
-                el.opacity(0.35 + 0.65 * t).mt(px((1.0 - t) * 14.0))
-            },
         );
+
+    // Fading-out Peek must not swallow clicks: only the live one gets the dismiss handler.
+    let dismiss = cx.listener(move |this, _, _, cx| {
+        this.controller
+            .update(cx, |c, cx| c.close_peek_session(peek_tab_id, cx));
+    });
 
     Some(
         div()
@@ -315,15 +383,11 @@ pub fn render_inline_peek_overlay(
                 div()
                     .absolute()
                     .inset_0()
-                    .bg(hex_rgba(theme.frame_bg, scrim_alpha)),
+                    .bg(hex_rgba(theme.frame_bg, scrim_alpha * alpha)),
             )
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.controller
-                        .update(cx, |c, cx| c.close_peek_session(peek_tab_id, cx));
-                }),
-            )
+            .when(interactive, |d| {
+                d.on_mouse_down(gpui::MouseButton::Left, dismiss)
+            })
             .child(card)
             .into_any_element(),
     )

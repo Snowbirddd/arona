@@ -52,6 +52,60 @@ pub fn bezel_pad() -> f32 {
     tok(|t| t.frame_pad)
 }
 
+/// Viewports narrower than this (logical px) get the phone layout.
+pub const COMPACT_W: f32 = 720.0;
+/// Phone chrome bar height (holds 44px touch targets).
+pub const MOBILE_BAR_H: f32 = 52.0;
+
+pub fn is_compact(window: &Window) -> bool {
+    f32::from(window.viewport_size().width) < COMPACT_W
+}
+
+/// `[top, left, right, bottom]` safe-area insets; bottom also clears the soft keyboard.
+/// All zero on desktop, so desktop geometry is unchanged.
+pub fn safe_insets(window: &Window) -> [f32; 4] {
+    let i = window.insets();
+    let s = i.safe_area;
+    [
+        f32::from(s.top),
+        f32::from(s.left),
+        f32::from(s.right),
+        f32::from(s.bottom).max(f32::from(i.ime.bottom)),
+    ]
+}
+
+/// Phone chrome bar heights `(top, bottom)`; both zero outside the phone layout.
+pub fn mobile_bars(win: &BrowserWindow, window: &Window, cx: &App) -> (f32, f32) {
+    if !is_compact(window) {
+        (0.0, 0.0)
+    } else if win.controller.read(cx).data.android_bottom_address_bar {
+        (0.0, MOBILE_BAR_H)
+    } else {
+        (MOBILE_BAR_H, 0.0)
+    }
+}
+
+/// Height of the chrome above the page: the phone bar, else the (auto-hiding) top bar.
+pub fn chrome_top_h(win: &BrowserWindow, window: &Window, cx: &App) -> f32 {
+    if is_compact(window) {
+        mobile_bars(win, window, cx).0
+    } else {
+        win.top_bar_height_spring.value()
+    }
+}
+
+/// The in-window Peek card `(x, y, w, h)` inside the safe area.
+pub fn inline_peek_card(win: &BrowserWindow, window: &Window) -> (f32, f32, f32, f32) {
+    let vp = window.viewport_size();
+    let [t, l, r, b] = safe_insets(window);
+    let (x, y, w, h) = crate::peek_window::compute_animated_inline_peek_rect(
+        (f32::from(vp.width) - l - r).max(1.0),
+        (f32::from(vp.height) - t - b).max(1.0),
+        win.inline_peek_spring.value(),
+    );
+    (x + l, y + t, w, h)
+}
+
 /// Bars that hold text, grown with the text scale.
 pub fn top_chrome_h() -> f32 {
     tok(|t| t.top_bar_h) * ts()
@@ -180,10 +234,12 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
     let sidebar_w = win.sidebar_width_spring.value();
     let drawer_w = win.drawer_width_spring.value();
     let find_h = win.find_bar_height_spring.value();
-    let top_bar_h = win.top_bar_height_spring.value();
-    let inline_peek_open = win.controller.read(cx).inline_peek.is_some();
+    let top_bar_h = chrome_top_h(win, window, cx);
+    let (_, bottom_bar_h) = mobile_bars(win, window, cx);
+    let compact = is_compact(window);
+    let [safe_t, safe_l, safe_r, safe_b] = safe_insets(window);
     #[cfg(windows)]
-    if !inline_peek_open {
+    if win.controller.read(cx).inline_peek.is_none() {
         record_page_area(win, sidebar_w, drawer_w, find_h, top_bar_h, window, cx);
     }
     let ctrl = win.controller.read(cx);
@@ -212,6 +268,23 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
         set_bounds(setup, rect, true);
         return;
     }
+    // Android's web views sit above the GPUI surface: hide them all while a GPUI overlay or
+    // phone panel is up, or it would be covered and lose its touches.
+    if cfg!(target_os = "android")
+        && (ctrl.inline_overlay.is_some()
+            || ctrl.mobile_menu_open
+            || (compact && (ctrl.mobile_sidebar_open || ctrl.active_drawer.is_some())))
+    {
+        for &tab_id in data.tabs.keys() {
+            if ctrl.engine.has_view(tab_id) {
+                set_bounds(tab_id, arona_engine::WebRect::default(), false);
+            }
+        }
+        if let Some(peek) = ctrl.inline_peek.as_ref() {
+            ctrl.engine.set_bounds(peek.tab_id, arona_engine::WebRect::default(), false);
+        }
+        return;
+    }
     // In-window Peek owns the foreground over a frosted backdrop of the underlying tab.
     if let Some(peek) = ctrl.inline_peek.as_ref() {
         for &tab_id in data.tabs.keys() {
@@ -219,12 +292,8 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
                 set_bounds(tab_id, arona_engine::WebRect::default(), false);
             }
         }
-        let vp = window.viewport_size();
         let scale = window.scale_factor();
-        let card = crate::peek_window::compute_inline_peek_rect(
-            f32::from(vp.width),
-            f32::from(vp.height),
-        );
+        let card = inline_peek_card(win, window);
         let rect = crate::peek_window::inline_peek_webview_rect(card, scale);
         if !ctrl.engine.has_view(peek.tab_id)
             && let Some(hwnd) = hwnd_from_window(window)
@@ -288,8 +357,14 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
         .active_space()
         .and_then(|s| s.split.as_ref())
         .map_or(&[][..], |sp| sp.ratios.as_slice());
+    // Phones slide the sidebar and drawer over the page instead of beside it.
+    let (sidebar_w, drawer_w) = if compact { (0.0, 0.0) } else { (sidebar_w, drawer_w) };
+    // Lay out inside the safe area (minus a bottom phone bar), then shift by the top-left inset.
     let input = LayoutInput {
-        viewport: (f32::from(vp.width), f32::from(vp.height)),
+        viewport: (
+            f32::from(vp.width) - safe_l - safe_r,
+            f32::from(vp.height) - safe_t - safe_b - bottom_bar_h,
+        ),
         sidebar_w,
         drawer_w,
         find_h,
@@ -320,6 +395,7 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
 
     for (&tid, r) in visible_ids.iter().zip(panes) {
         if !is_internal(tid) {
+            let r = [r[0] + safe_l, r[1] + safe_t, r[2], r[3]];
             set_bounds(tid, webview_rect(r, scale), true);
         } else if ctrl.engine.has_view(tid) {
             set_bounds(tid, arona_engine::WebRect::default(), false);
@@ -801,6 +877,8 @@ pub fn render_top_bar(
     });
     // Top Frameless Drag & Window Controls Strip (38px Windows-native height, full window width).
     // Only the empty drag spacers carry WindowControlArea::Drag so button and title clicks always fire.
+    // Phones and Android have no movable window: no drag areas, no min/max/close.
+    let window_controls = !(cfg!(target_os = "android") || is_compact(window));
     let drag_spacer = |cx: &mut Context<BrowserWindow>| {
         attach_top_bar_ctx(
             div()
@@ -813,7 +891,7 @@ pub fn render_top_bar(
                     d.h(px(top_chrome_h() - 4.0)).mt(px(4.))
                 })
                 .when(window.is_maximized(), |d| d.h(px(top_chrome_h())))
-                .window_control_area(WindowControlArea::Drag),
+                .when(window_controls, |d| d.window_control_area(WindowControlArea::Drag)),
             None,
             cx,
         )
@@ -1464,6 +1542,7 @@ pub fn render_top_bar(
                         cx,
                     ))
                 })
+                .when(window_controls, |g| g
                 .child(div().w(px(6.)))
                 .child(
                     svg_icon_btn(
@@ -1514,7 +1593,7 @@ pub fn render_top_bar(
                         this.controller.update(cx, |c, _| c.force_save());
                         window.remove_window();
                     })),
-                );
+                ));
 
     let bar_base = div()
         .id("top-bar-chrome")
@@ -1644,7 +1723,8 @@ pub fn render_content_body(
     let tip = |label: &'static str| text_tooltip(label, theme.sidebar_bg, theme.border, theme.text_primary);
 
     let left_pad = left_bezel_pad(win.sidebar_width_spring.value());
-    let avail_w = live_page_w(win, f32::from(window.viewport_size().width));
+    let [_, safe_l, safe_r, _] = safe_insets(window);
+    let avail_w = live_page_w(win, f32::from(window.viewport_size().width) - safe_l - safe_r);
     let (find_full_h, split_h) = (42.0 * ts(), SPLIT_PANE_HEADER_HEIGHT * ts());
 
     let active_is_history = active_tab
@@ -2059,7 +2139,7 @@ pub fn render_content_body(
         win.pages_view.clone().into_any_element()
     };
 
-    let top_bar_h = win.top_bar_height_spring.value();
+    let top_bar_h = chrome_top_h(win, window, cx);
     let effective_top_bar_h = if top_bar_h <= 0.5 { 0.0 } else { top_bar_h };
     let top_bezel_h = (bezel_pad() - effective_top_bar_h).max(0.0);
     let top_bezel = (top_bezel_h > 0.25).then(|| {
