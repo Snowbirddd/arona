@@ -1054,14 +1054,6 @@ impl WebEngine for CefEngine {
                 0
             },
         };
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn SetProcessWorkingSetSize(
-                h_process: *mut std::ffi::c_void,
-                min_size: usize,
-                max_size: usize,
-            ) -> i32;
-        }
         unsafe {
             let proc = GetCurrentProcess();
             let _ = SetProcessInformation(
@@ -1070,9 +1062,10 @@ impl WebEngine for CefEngine {
                 (&state as *const PROCESS_POWER_THROTTLING_STATE).cast(),
                 std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
             );
-            // When minimized/backgrounded, ask Windows to trim unused pages from the UI process.
+            // When minimized/backgrounded, ask Windows to trim unused pages from the UI process
+            // and every Chromium child (renderers, GPU, utility).
             if background {
-                let _ = SetProcessWorkingSetSize(proc.0, usize::MAX, usize::MAX);
+                trim_working_sets();
             }
         }
     }
@@ -1287,6 +1280,7 @@ impl WebEngine for CefEngine {
         {
             apply_browser_bounds(&host, WebRect::default(), false, None);
             host.close_browser(1);
+            schedule_working_set_trim();
         }
     }
 
@@ -1435,6 +1429,54 @@ impl WebEngine for CefEngine {
 // ============================================================================
 // Helpers
 // ============================================================================
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn SetProcessWorkingSetSize(h_process: *mut std::ffi::c_void, min_size: usize, max_size: usize) -> i32;
+}
+
+/// Ask Windows to trim unused pages from this process and every child it spawned (Chromium
+/// renderers, GPU, utility). The pages fault back in on demand, so it only lowers idle RAM.
+fn trim_working_sets() {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::Threading::{
+        GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
+    };
+    unsafe {
+        let me = GetCurrentProcessId();
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess().0, usize::MAX, usize::MAX);
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return };
+        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut ok = Process32FirstW(snap, &mut entry).is_ok();
+        while ok {
+            if entry.th32ParentProcessID == me
+                && let Ok(h) = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, false, entry.th32ProcessID)
+            {
+                let _ = SetProcessWorkingSetSize(h.0, usize::MAX, usize::MAX);
+                let _ = windows::Win32::Foundation::CloseHandle(h);
+            }
+            ok = Process32NextW(snap, &mut entry).is_ok();
+        }
+        let _ = windows::Win32::Foundation::CloseHandle(snap);
+    }
+}
+
+/// Trim a few seconds after a view closes (tab hibernated or closed), once Chromium has freed
+/// the renderer. One pending trim at a time so closing many tabs does not spawn many threads.
+fn schedule_working_set_trim() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static PENDING: AtomicBool = AtomicBool::new(false);
+    if PENDING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        trim_working_sets();
+        PENDING.store(false, Ordering::Release);
+    });
+}
 
 fn apply_browser_bounds(
     host: &BrowserHost,

@@ -559,6 +559,8 @@ pub struct BrowserController {
     /// One token per Element Zapper session; zapped selectors are accepted only with it.
     pub zap_armed: Option<(TabId, String)>,
     pub peek_sessions: HashMap<TabId, PeekSession>,
+    /// Tabs whose view was put to sleep; their next view gets `__aronaWake` so the page restores scroll.
+    pub slept_tabs: std::collections::HashSet<TabId>,
     /// Active in-window link Peek popview (never spawns a secondary OS window).
     pub inline_peek: Option<InlinePeekState>,
     pub(super) inline_peek_seq: u64,
@@ -643,8 +645,14 @@ fn preload_favicons(cache_dir: &Path) -> HashMap<String, Arc<Image>> {
     let Ok(entries) = std::fs::read_dir(cache_dir) else {
         return map;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
+    // Only the most recently written icons are kept in RAM; older ones reload when a page needs them.
+    const MAX_PRELOADED_FAVICONS: usize = 256;
+    let mut files: Vec<_> = entries
+        .flatten()
+        .map(|e| (e.metadata().and_then(|m| m.modified()).ok(), e.path()))
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in files.into_iter().take(MAX_PRELOADED_FAVICONS) {
         let Some(host) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
@@ -797,6 +805,7 @@ impl BrowserController {
             pending_sync_pairing: None,
             zap_armed: None,
             peek_sessions: HashMap::new(),
+            slept_tabs: std::collections::HashSet::new(),
             inline_peek: None,
             inline_peek_seq: 0,
             inline_overlay: None,
@@ -1312,9 +1321,19 @@ impl BrowserController {
             js.push('\n');
             js.push_str(&panel_js);
         }
+        js.push('\n');
+        js.push_str(SCROLL_RESTORE_JS);
         js
     }
 }
+
+/// Remembers the scroll offset per page and, when `window.__aronaWake` is set (view re-created after
+/// sleeping), scrolls back to it once the page has content. Top frame only.
+// ponytail: localStorage on the site's own origin; retries ~3s then gives up on late-loading pages.
+const SCROLL_RESTORE_JS: &str = r#"(function(){try{if(window.top!==window)return;var K='__aronaSy',t=0;
+addEventListener('scroll',function(){if(t)return;t=setTimeout(function(){t=0;try{localStorage.setItem(K,JSON.stringify({u:location.href,y:scrollY}))}catch(e){}},400)},{passive:true});
+if(!window.__aronaWake)return;window.__aronaWake=0;var s=JSON.parse(localStorage.getItem(K)||'null');
+if(!s||s.u!==location.href||!(s.y>0))return;var n=0,iv=setInterval(function(){scrollTo(0,s.y);if(Math.abs(scrollY-s.y)<4||++n>12)clearInterval(iv)},250)}catch(e){}})();"#;
 
 fn has_folder_in_nodes(nodes: &[SidebarNode], target_id: FolderId) -> bool {
     for node in nodes {

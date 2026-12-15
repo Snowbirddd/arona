@@ -2695,7 +2695,7 @@ impl BrowserData {
         if self.game_running {
             (1, 3)
         } else {
-            (i64::from(self.tab_sleep_timeout_mins), 8)
+            (i64::from(self.tab_sleep_timeout_mins), 12)
         }
     }
 
@@ -4831,7 +4831,7 @@ mod tests {
     #[test]
     fn game_mode_tightens_limits_and_idle_starts_when_a_tab_is_left() {
         let mut data = BrowserData::default_workspace();
-        assert_eq!(data.tab_sleep_limits(), (5, 8));
+        assert_eq!(data.tab_sleep_limits(), (5, 12));
         data.game_running = true;
         assert_eq!(data.tab_sleep_limits(), (1, 3));
 
@@ -5184,7 +5184,7 @@ mod tests {
     fn tab_sleep_timeout_controls_idle_limits_and_serde_defaults() {
         let mut data = BrowserData::default_workspace();
         assert_eq!(data.tab_sleep_timeout_mins, 5);
-        assert_eq!(data.tab_sleep_limits(), (5, 8));
+        assert_eq!(data.tab_sleep_limits(), (5, 12));
 
         let idle_tab = data.open_tab_in_active_space("https://a.example".into(), "A".into(), false);
         let active_tab = data.open_tab_in_active_space("https://b.example".into(), "B".into(), true);
@@ -5195,11 +5195,11 @@ mod tests {
         // 10m idle sleeps under 5m timeout, stays awake under 15m or Never (0).
         assert!(data.idle_sleep_candidates(now, data.tab_sleep_limits().0).contains(&idle_tab));
         data.tab_sleep_timeout_mins = 15;
-        assert_eq!(data.tab_sleep_limits(), (15, 8));
+        assert_eq!(data.tab_sleep_limits(), (15, 12));
         assert!(!data.idle_sleep_candidates(now, data.tab_sleep_limits().0).contains(&idle_tab));
 
         data.tab_sleep_timeout_mins = 0;
-        assert_eq!(data.tab_sleep_limits(), (0, 8));
+        assert_eq!(data.tab_sleep_limits(), (0, 12));
         assert!(
             data.idle_sleep_candidates(now + Duration::hours(24), data.tab_sleep_limits().0)
                 .is_empty()
@@ -5209,7 +5209,7 @@ mod tests {
         data.game_running = true;
         assert_eq!(data.tab_sleep_limits(), (1, 3));
         data.game_running = false;
-        assert_eq!(data.tab_sleep_limits(), (0, 8));
+        assert_eq!(data.tab_sleep_limits(), (0, 12));
 
         // Backward-compatible serde: missing field defaults to 5, explicit value round-trips.
         let mut json = serde_json::to_value(&data).unwrap();

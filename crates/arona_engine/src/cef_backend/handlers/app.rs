@@ -574,11 +574,11 @@ wrap_app! {
                 cmd.append_switch(Some(&CefString::from("process-per-site")));
                 cmd.append_switch_with_value(
                     Some(&CefString::from("renderer-process-limit")),
-                    Some(&CefString::from("6")),
+                    Some(&CefString::from("4")),
                 );
                 cmd.append_switch_with_value(
                     Some(&CefString::from("js-flags")),
-                    Some(&CefString::from("--optimize-for-size")),
+                    Some(&CefString::from("--optimize-for-size --max-old-space-size=1024")),
                 );
                 cmd.append_switch_with_value(
                     Some(&CefString::from("use-angle")),

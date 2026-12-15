@@ -74,7 +74,11 @@ impl BrowserController {
                 .profile(profile_id)
                 .unwrap_or_else(|| self.data.active_profile())
                 .clone();
-            let init_script = self.build_init_script_for_url(&tab_url);
+            let mut init_script = self.build_init_script_for_url(&tab_url);
+            if self.slept_tabs.remove(&tab_id) {
+                init_script.insert_str(0, "window.__aronaWake=1;
+");
+            }
             let cfg = WebViewConfig {
                 tab_id,
                 profile_name: profile.webview_profile,
@@ -102,7 +106,8 @@ impl BrowserController {
 
     /// Caps total live Chromium views to keep RAM bounded on heavy multi-tab sessions.
     pub fn enforce_live_tab_cap(&mut self) {
-        let (_, max_live) = self.data.tab_sleep_limits();
+        let (_, ceiling) = self.data.tab_sleep_limits();
+        let max_live = ceiling.min(ram_tab_budget());
         let live_tabs: Vec<TabId> = self
             .data
             .tabs
@@ -276,6 +281,7 @@ impl BrowserController {
         if let Some(tab) = self.data.tabs.get_mut(&tab_id) {
             tab.mark_history_suspended();
         }
+        self.slept_tabs.insert(tab_id);
         self.engine.close_view(tab_id);
     }
 
@@ -2477,7 +2483,10 @@ impl BrowserController {
             .as_ref()
             .is_some_and(|p| p.tab_id == peek_tab_id)
         {
-            self.inline_peek = None;
+            // Release the cached decoded backdrop texture instead of leaving it in GPUI's asset cache.
+            if let Some(img) = self.inline_peek.take().and_then(|p| p.backdrop) {
+                img.remove_asset(cx);
+            }
         }
         self.engine.close_view(peek_tab_id);
         self.clear_tab_runtime_stats(peek_tab_id);
@@ -2517,7 +2526,9 @@ impl BrowserController {
         }
         let floating_adopted = self.peek_sessions.get(&peek_tab_id).is_some_and(|s| s.window_handle.is_none());
         if floating_adopted || self.inline_peek.as_ref().is_some_and(|p| p.tab_id == peek_tab_id) {
-            self.inline_peek.take_if(|p| p.tab_id == peek_tab_id);
+            if let Some(img) = self.inline_peek.take_if(|p| p.tab_id == peek_tab_id).and_then(|p| p.backdrop) {
+                img.remove_asset(cx);
+            }
             if let Some(session) = self.peek_sessions.remove(&peek_tab_id) {
                 let title = if session.title.trim().is_empty() || session.title == "Loading..." {
                     display_host(&session.url)
@@ -2751,4 +2762,22 @@ fn first_run_setup_url() -> Option<String> {
     let s = canon.to_string_lossy().replace('\\', "/");
     let s = s.strip_prefix("//?/").unwrap_or(&s).replace(' ', "%20");
     Some(format!("file:///{s}"))
+}
+
+/// How many tabs may stay loaded given free physical RAM: ~350 MB per tab, keeping ~1.5 GB spare,
+/// never below 3. Re-evaluated on every cap pass, so the limit follows memory pressure.
+fn ram_tab_budget() -> usize {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut st = MEMORYSTATUSEX {
+            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GlobalMemoryStatusEx(&mut st) }.is_ok() {
+            let free_mb = (st.ullAvailPhys / (1024 * 1024)) as usize;
+            return (free_mb.saturating_sub(1500) / 350).max(3);
+        }
+    }
+    usize::MAX
 }
