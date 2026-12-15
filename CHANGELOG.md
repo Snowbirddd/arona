@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.2
+
+### Features
+- **Scoped Command Bar & Session Snapshots:** Added `@tabs`, `@pins`, `@history`, and `@closed` filter chips inside the Command Bar (with 1-click/Enter restore for archived tabs), a collapsible **Recently closed** strip and virtualized `uniform_list` scrolling on `arona://history`, and `> Save Session Snapshot` / `> Restore Last Session Snapshot`.
+- **Appearance, Accessibility & Sidebar Polish:** Added Windows OS reduced-motion baseline (`SPI_GETCLIENTAREAANIMATION`) with `System / Off / On` override, `Ctrl+Alt+Shift+0` emergency appearance reset, **Expand collapsed sidebar on hover** (`CollapsedSidebar` 52 px rail), and rich tab hover tooltips (`Sleeping` / `Playing audio` / `Muted` / `Zoom %`).
+- **Ad Blocker Rule Tester & Regional Lists:** Added a Live URL Rule Tester card and automatic Windows locale regional list suggestion banner (e.g., `de-*` -> `EasyList Germany`) in Settings > Ad Blocker.
+
+### Hardening, CEF & Build Tooling
+- **Engine & Security:** Consolidated `VideoCaptureService` into the browser process under Slim CEF mode, enforced MV3 `web_accessible_resources` `matches` origin scoping, moved Windows Hello credential re-auth off the GPUI UI thread, and blocked bare public suffixes (e.g., `@@||co.uk^$document`) from document allowlists.
+- **Cross-Compile & Release Tooling:** Added `llvm-rc` resource embedding fallback in `arona_app/build.rs`, `-Clean` support in `scripts/build-remote.ps1`, optional `-CertThumbprint` Authenticode signing for `arona.exe` in `installer/build-installer.ps1`, and self-hosted sync server docs in `crates/arona_sync_server/README.md`.
+
 ## 0.3.1
 
 ### Features
