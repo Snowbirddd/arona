@@ -403,6 +403,7 @@ pub(super) fn render_performance_section(
     let (
         tab_sleep_timeout_mins,
         restore_on,
+        tab_sleep_on,
         game_mode_on,
         cpu_core_limit,
         cpu_usage_cap_pct,
@@ -412,6 +413,7 @@ pub(super) fn render_performance_section(
         (
             d.tab_sleep_timeout_mins,
             d.restore_tabs,
+            d.tab_sleep_enabled,
             d.game_mode,
             d.cpu_core_limit,
             d.cpu_usage_cap_pct,
@@ -438,6 +440,9 @@ pub(super) fn render_performance_section(
             theme,
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            if !tab_sleep_on {
+                return;
+            }
             this.controller
                 .update(cx, |c, cx| c.set_tab_sleep_timeout_mins(mins, cx));
         }))
@@ -505,12 +510,29 @@ pub(super) fn render_performance_section(
         .child(
             section_card(theme)
                 .child(card_title("Memory & tabs", theme))
-                .child(choice_group(
-                    "Tab timeout",
-                    "Put idle background tabs to sleep after this long (up to 8 tabs stay loaded). A sleeping tab reloads when you open it.",
-                    tab_timeout_btns,
+                .child(setting_row(
+                    "Sleep background tabs",
+                    "Frees memory by closing tabs you aren't using. A sleeping tab comes back from a saved snapshot. Turn off to keep every tab loaded.",
+                    pill_btn("set-tab-sleep", if tab_sleep_on { "On" } else { "Off" }, tab_sleep_on, theme)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.controller
+                                .update(cx, |c, cx| c.set_tab_sleep_enabled(!tab_sleep_on, cx));
+                        })),
                     theme,
                 ))
+                .child(
+                    choice_group(
+                        "Tab timeout",
+                        if tab_sleep_on {
+                            "Put idle background tabs to sleep after this long (up to 12 tabs stay loaded, scaled by free RAM; Never keeps only the RAM-budget cap active). A sleeping tab reloads when you open it."
+                        } else {
+                            "Unavailable while Sleep background tabs is off. Turn it on to choose a timeout."
+                        },
+                        tab_timeout_btns,
+                        theme,
+                    )
+                    .when(!tab_sleep_on, |d| d.opacity(0.45)),
+                )
                 .child(setting_row(
                     "Keep open tabs after restart",
                     "Saves your open tabs, pinned or not, and brings them back the next time Arona starts.",

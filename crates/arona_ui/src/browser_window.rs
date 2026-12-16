@@ -64,7 +64,13 @@ pub struct BrowserWindow {
     pub last_inline_peek: Option<(TabId, u64)>,
     pub cached_inline_peek_visual: Option<crate::inline_peek::ClosingPeekVisual>,
     pub closing_inline_peek: Option<crate::inline_peek::ClosingPeekVisual>,
+    pub closing_inline_peek_expanding: bool,
     pub last_active_tab_id: Option<TabId>,
+    /// Whether Settings/Downloads was open on the previous layout pass, so leaving it animates the tab switch.
+    pub last_was_internal_open: bool,
+    /// True while transitioning out of `CollapsedSidebar` into `SingleToolbar` so Essentials don't dip.
+    pub transitioning_from_rail: bool,
+    last_toolbar_layout: Option<ToolbarLayout>,
     pub frame_bg_spring: ColorSpring,
     pub sidebar_bg_spring: ColorSpring,
     pub accent_spring: ColorSpring,
@@ -445,13 +451,15 @@ impl BrowserWindow {
         }
 
         let rename_input = cx.new(|cx| {
-            TextField::new("Name", false, window, cx).with_colors(
-                theme.surface_bg,
-                theme.border,
-                theme.accent,
-                theme.text_primary,
-                theme.text_muted,
-            )
+            TextField::new("Name", false, window, cx)
+                .compact()
+                .with_colors(
+                    theme.surface_bg,
+                    theme.border,
+                    theme.accent,
+                    theme.text_primary,
+                    theme.text_muted,
+                )
         });
         let sub_rename = cx.subscribe_in(&rename_input, window, |this, _, ev, _window, cx| {
             match ev {
@@ -543,7 +551,11 @@ impl BrowserWindow {
             last_inline_peek: None,
             cached_inline_peek_visual: None,
             closing_inline_peek: None,
+            closing_inline_peek_expanding: false,
             last_active_tab_id: None,
+            last_was_internal_open: false,
+            transitioning_from_rail: false,
+            last_toolbar_layout: None,
             frame_bg_spring: ColorSpring::from_hex(theme.frame_bg, SpringPreset::SpaceSwipe),
             sidebar_bg_spring: ColorSpring::from_hex(theme.sidebar_bg, SpringPreset::SpaceSwipe),
             accent_spring: ColorSpring::from_hex(theme.accent, SpringPreset::SpaceSwipe),
@@ -636,6 +648,7 @@ impl BrowserWindow {
             zoom_target,
             drag_split_target,
             active_tid,
+            internal_open,
             animate_tab_switch,
         ) = {
             let ctrl = self.controller.read(cx);
@@ -657,6 +670,16 @@ impl BrowserWindow {
                 0.0
             };
             let layout = ctrl.data.effective_toolbar_layout();
+            if self.last_toolbar_layout != Some(layout) {
+                if self.last_toolbar_layout == Some(ToolbarLayout::CollapsedSidebar)
+                    && layout == ToolbarLayout::SingleToolbar
+                {
+                    self.transitioning_from_rail = true;
+                } else if layout != ToolbarLayout::SingleToolbar {
+                    self.transitioning_from_rail = false;
+                }
+                self.last_toolbar_layout = Some(layout);
+            }
             let hide_top_bar = layout == ToolbarLayout::SingleToolbar;
             if !hide_top_bar {
                 self.top_bar_hover_reveal = false;
@@ -693,9 +716,12 @@ impl BrowserWindow {
                 if zoom_on { 1.0 } else { 0.0 },
                 drag_split,
                 ctrl.data.active_tab_id(),
+                internal_open,
                 internal_open || !active_is_web,
             )
         };
+        // Leaving Settings/Downloads for a web tab also needs the transition.
+        let animate_tab_switch = animate_tab_switch || self.last_was_internal_open;
 
         let rail_hover_expand =
             !sidebar_collapsed && toolbar_layout == ToolbarLayout::CollapsedSidebar && collapsed_hover_expand;
@@ -736,6 +762,7 @@ impl BrowserWindow {
             }
             self.last_active_tab_id = active_tid;
         }
+        self.last_was_internal_open = internal_open;
 
         if !self.dragging_sidebar {
             self.sidebar_width_spring.set_target(sidebar_target);
@@ -750,19 +777,59 @@ impl BrowserWindow {
         self.frame_bg_spring.set_target_hex(frame);
         self.sidebar_bg_spring.set_target_hex(sidebar);
         self.accent_spring.set_target_hex(accent);
+        if self.toolbar_mode_spring.is_settled() && self.toolbar_mode_spring.value() <= 0.01 {
+            self.transitioning_from_rail = false;
+        }
+        if tok(|t| t.reduced_motion) {
+            self.snap_all_springs();
+        }
     }
 
-    /// Points `inline_peek_spring` at open/closed and keeps the closing-fade snapshot in sync.
+    fn snap_all_springs(&mut self) {
+        self.sidebar_width_spring.snap_to_target();
+        self.drawer_width_spring.snap_to_target();
+        self.find_bar_height_spring.snap_to_target();
+        self.top_bar_height_spring.snap_to_target();
+        self.toolbar_mode_spring.snap_to_target();
+        self.multiple_mode_spring.snap_to_target();
+        self.toast_spring.snap_to_target();
+        self.zoom_badge_spring.snap_to_target();
+        self.tab_switch_spring.snap_to_target();
+        self.drag_split_spring.snap_to_target();
+        self.inline_peek_spring.snap_to_target();
+        self.frame_bg_spring.snap_to_target();
+        self.sidebar_bg_spring.snap_to_target();
+        self.accent_spring.snap_to_target();
+        self.transitioning_from_rail = false;
+    }
+
+    /// Points `inline_peek_spring` at open/closed/expand and keeps the closing-fade snapshot in sync.
     fn update_inline_peek_spring(&mut self, cx: &mut Context<Self>) {
         let reduced = tok(|t| t.reduced_motion);
-        let ctrl = self.controller.read(cx);
-        if let Some(peek) = ctrl.inline_peek.as_ref() {
-            let visual = ctrl
-                .peek_sessions
-                .get(&peek.tab_id)
-                .map(|s| crate::inline_peek::ClosingPeekVisual::new(peek, s));
-            let (tab_id, seq) = (peek.tab_id, peek.seq);
-            self.closing_inline_peek = None;
+        let (has_peek, visual, tab_seq, expanded) = {
+            let ctrl = self.controller.read(cx);
+            if let Some(peek) = ctrl.inline_peek.as_ref() {
+                let visual = ctrl
+                    .peek_sessions
+                    .get(&peek.tab_id)
+                    .map(|s| crate::inline_peek::ClosingPeekVisual::new(peek, s));
+                (true, visual, Some((peek.tab_id, peek.seq)), false)
+            } else {
+                let expanded = self
+                    .last_inline_peek
+                    .is_some_and(|(prev_tid, _)| ctrl.data.tabs.contains_key(&prev_tid));
+                (false, None, None, expanded)
+            }
+        };
+
+        if has_peek {
+            if let Some(prev) = self.closing_inline_peek.take()
+                && let Some(img) = prev.backdrop
+            {
+                img.remove_asset(cx);
+            }
+            self.closing_inline_peek_expanding = false;
+            let (tab_id, seq) = tab_seq.unwrap();
             self.cached_inline_peek_visual = visual.or_else(|| self.cached_inline_peek_visual.take());
             if self.last_inline_peek.map(|(_, s)| s) != Some(seq) {
                 self.last_inline_peek = Some((tab_id, seq));
@@ -770,22 +837,34 @@ impl BrowserWindow {
             }
             self.inline_peek_spring.set_target(1.0);
         } else {
-            if let Some((prev_tid, _)) = self.last_inline_peek.take() {
-                // Expanded into a real tab: the page is already there, so skip the fade-out.
-                let expanded = ctrl.data.tabs.contains_key(&prev_tid);
-                if !expanded && !reduced {
+            if self.last_inline_peek.take().is_some() {
+                if !reduced {
                     self.closing_inline_peek = self.cached_inline_peek_visual.take();
-                    self.inline_peek_spring.set_target(0.0);
+                    self.closing_inline_peek_expanding = expanded;
+                    self.inline_peek_spring
+                        .set_target(if expanded { 2.0 } else { 0.0 });
                 } else {
-                    self.cached_inline_peek_visual = None;
-                    self.closing_inline_peek = None;
+                    if let Some(img) = self.cached_inline_peek_visual.take().and_then(|v| v.backdrop) {
+                        img.remove_asset(cx);
+                    }
+                    if let Some(img) = self.closing_inline_peek.take().and_then(|v| v.backdrop) {
+                        img.remove_asset(cx);
+                    }
+                    self.closing_inline_peek_expanding = false;
                     self.inline_peek_spring.snap(0.0);
                 }
             }
-            if self.closing_inline_peek.is_some()
-                && (self.inline_peek_spring.is_settled() || self.inline_peek_spring.value() <= 0.01)
-            {
-                self.closing_inline_peek = None;
+            let done = if self.closing_inline_peek_expanding {
+                self.inline_peek_spring.is_settled() || self.inline_peek_spring.value() >= 1.98
+            } else {
+                self.inline_peek_spring.is_settled() || self.inline_peek_spring.value() <= 0.01
+            };
+            if self.closing_inline_peek.is_some() && done {
+                if let Some(img) = self.closing_inline_peek.take().and_then(|v| v.backdrop) {
+                    img.remove_asset(cx);
+                }
+                self.closing_inline_peek_expanding = false;
+                self.inline_peek_spring.snap(0.0);
             }
         }
     }
@@ -830,6 +909,21 @@ impl BrowserWindow {
         }
         if self.anim_scheduled {
             return;
+        }
+        if self.clock.is_idle() {
+            let smooth = self
+                .controller
+                .read(cx)
+                .data
+                .appearance
+                .smooth_animations
+                .unwrap_or(true);
+            let hz = if smooth {
+                crate::theme_util::window_refresh_hz(window, cx)
+            } else {
+                60.0
+            };
+            self.clock.set_refresh_hz(hz);
         }
         self.anim_scheduled = true;
         let weak = cx.weak_entity();
@@ -1225,6 +1319,13 @@ impl Render for BrowserWindow {
             );
         }
         let collapsed_toast = if show_collapsed_toast {
+            // Settings/Downloads draw a left rail with a footer note in the bottom-left corner;
+            // lift the toast clear of it.
+            let internal_rail_open = {
+                let ctrl = self.controller.read(cx);
+                !compact && (ctrl.settings_page_open || ctrl.downloads_page_open)
+            };
+            let toast_bottom = if internal_rail_open { 56.0 } else { 14.0 };
             let toast_a = toast_alpha.clamp(0.0, 1.0);
             let msg_opt = self.controller.read(cx).toast.as_ref().map(|(m, _)| m.clone());
             msg_opt.map(|msg| {
@@ -1232,7 +1333,7 @@ impl Render for BrowserWindow {
                     div()
                         .absolute()
                         .left(px(sb_w.max(0.0) + 14. + safe_l))
-                        .bottom(px(14. + safe_b + bottom_bar_h))
+                        .bottom(px(toast_bottom + safe_b + bottom_bar_h))
                         .max_w(px(320.))
                         .h(spx(30.))
                         .px(px(12.))
@@ -1266,8 +1367,12 @@ impl Render for BrowserWindow {
             None
         };
 
+        // Keep the full-width top bar above the sidebar until `toolbar_mode_spring` settles,
+        // otherwise switching Multiple -> Single teleports the sidebar (and Essentials) up by
+        // `top_bar_h` on frame 0 before `header::render` starts growing back down.
         let full_width_top_bar = self.controller.read(cx).data.effective_toolbar_layout()
-            != ToolbarLayout::SingleToolbar;
+            != ToolbarLayout::SingleToolbar
+            || self.toolbar_mode_spring.value() > 0.02;
         let main_body = if compact {
             let (top_el, bottom_el) = if bottom_bar_h > 0.0 {
                 (None, Some(div().bg(to_gpui_rgba(frame_bg)).child(top_bar_el)))
@@ -1335,6 +1440,16 @@ impl Render for BrowserWindow {
         root_type(div(), window)
             .id("browser-root")
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                if this.controller.read(cx).sidebar_rename.is_some() {
+                    this.controller.update(cx, |c, cx| c.cancel_sidebar_rename(cx));
+                }
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                if this.controller.read(cx).sidebar_rename.is_some() {
+                    this.controller.update(cx, |c, cx| c.cancel_sidebar_rename(cx));
+                }
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 // The release can be missed (let go over the web page or outside the window):
                 // a move without the button held ends the resize.

@@ -11,6 +11,39 @@ use std::sync::Arc;
 
 use arona_core::{AdblockEngine, TabId};
 
+/// `file://` URL of a saved page snapshot that carries the real URL in its fragment.
+pub fn snapshot_url(path: &std::path::Path, real_url: &str) -> String {
+    let mut enc = String::new();
+    for b in real_url.bytes() {
+        if b.is_ascii_alphanumeric() {
+            enc.push(b as char);
+        } else {
+            enc.push_str(&format!("%{b:02X}"));
+        }
+    }
+    format!(
+        "file:///{}#arona-snap={enc}",
+        path.to_string_lossy().replace('\\', "/")
+    )
+}
+
+/// The real URL behind a `snapshot_url`, or `None` for any other URL.
+pub fn snapshot_target(url: &str) -> Option<String> {
+    let enc = url.strip_prefix("file:///")?.split_once(".mhtml#arona-snap=")?.1;
+    let bytes = enc.as_bytes();
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            out.push(u8::from_str_radix(enc.get(i + 1..i + 3)?, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// Native parent window handle passed by GPUI (`HasWindowHandle`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParentWindowHandle {
@@ -493,6 +526,10 @@ pub trait WebEngine {
     fn clear_find(&self, tab_id: TabId);
 
     fn close_view(&self, tab_id: TabId);
+    /// Saves the page as MHTML at `dest` (best effort), then closes the view.
+    fn snapshot_and_close(&self, tab_id: TabId, _dest: &std::path::Path) {
+        self.close_view(tab_id);
+    }
     fn update_adblock(&self, engine: Arc<AdblockEngine>);
     fn has_view(&self, tab_id: TabId) -> bool;
     fn is_view_live(&self, tab_id: TabId) -> bool;

@@ -1050,25 +1050,35 @@ fn pinned_nodes(
             let mut open_ids = Vec::new();
             collect_open_tabs(children, &is_open, &mut open_ids);
             let collapsed_h = (open_ids.len() as f32) * (s.row_h + ROW_GAP);
-            let (open_h, child_elements) = if is_settled_collapsed {
-                let els = open_ids
-                    .into_iter()
-                    .filter_map(|tid| tab_row(s, win, tid, true, cx))
-                    .collect();
-                (collapsed_h, els)
-            } else {
-                let full_h = calculate_nodes_height(children, &data.tabs, s.row_h)
-                    + collapsed_open_extra_height(children, &is_open, s.row_h);
-                let els = if collapsed && !open_ids.is_empty() {
-                    open_ids
+            let (open_h, child_elements, collapsing_extra_elements): (f32, Vec<AnyElement>, Vec<AnyElement>) =
+                if is_settled_collapsed {
+                    let els = open_ids
                         .into_iter()
                         .filter_map(|tid| tab_row(s, win, tid, true, cx))
-                        .collect()
+                        .collect();
+                    (collapsed_h, els, Vec::new())
                 } else {
-                    pinned_nodes(children, s, win, cx)
+                    let full_h = calculate_nodes_height(children, &data.tabs, s.row_h)
+                        + collapsed_open_extra_height(children, &is_open, s.row_h);
+                    if collapsed && !open_ids.is_empty() {
+                        // Keep open tabs pinned at the top while the remaining children fade out
+                        // inside the shrinking container (no instant blank gap or dangling guide).
+                        let open_set: std::collections::HashSet<TabId> = open_ids.iter().copied().collect();
+                        let open_els = open_ids
+                            .into_iter()
+                            .filter_map(|tid| tab_row(s, win, tid, true, cx))
+                            .collect();
+                        let rest_nodes: Vec<SidebarNode> = children
+                            .iter()
+                            .filter(|n| !matches!(n, SidebarNode::Tab { tab_id: tid } if open_set.contains(tid)))
+                            .cloned()
+                            .collect();
+                        let rest_els = pinned_nodes(&rest_nodes, s, win, cx);
+                        (full_h, open_els, rest_els)
+                    } else {
+                        (full_h, pinned_nodes(children, s, win, cx), Vec::new())
+                    }
                 };
-                (full_h, els)
-            };
 
             let pin_btn = square_btn(
                 SharedString::from(format!("folder-pin-active-{}", folder_id.0)),
@@ -1314,13 +1324,24 @@ fn pinned_nodes(
                             settled_folders.borrow_mut().remove(&folder_id);
                             if collapsed_h > 0.0 {
                                 let h = collapsed_h + (open_h - collapsed_h).max(0.0) * t;
+                                // ROW_GAP is already shown while collapsed, so it stays constant here.
                                 el.pt(px(ROW_GAP))
                                     .h(px(h))
                                     .opacity(1.0)
                                     .overflow_hidden()
                                     .children(child_elements)
+                                    .when(!collapsing_extra_elements.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(ROW_GAP))
+                                                .opacity(t)
+                                                .children(collapsing_extra_elements),
+                                        )
+                                    })
                             } else {
-                                el.pt(px(ROW_GAP))
+                                el.pt(px(ROW_GAP * t))
                                     .h(px(open_h * t))
                                     .opacity(t)
                                     .overflow_hidden()

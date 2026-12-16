@@ -13,7 +13,7 @@ use arona_core::{FolderId, SearchEngine, SidebarNode, Space, SpaceId, SpaceTheme
 use arona_motion::ColorRgba;
 use chrono::{DateTime, Local, Utc};
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Image, InteractiveElement,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Image, InteractiveElement,
     ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     div, img, prelude::*, px,
 };
@@ -626,6 +626,28 @@ pub(super) fn section_heading(title: &str, subtitle: &str, _theme: &SpaceTheme) 
         })
 }
 
+/// Minimum Settings pane width (logical px) that still fits the left rail layout.
+const SETTINGS_RAIL_MIN_PANE_W: f32 = 720.0;
+
+/// Settings uses its compact top-pill layout on phones, and also whenever the pane left of the
+/// sidebar is narrower than `SETTINGS_RAIL_MIN_PANE_W` (e.g. ~900px window + 220px sidebar).
+fn settings_compact(window: &Window, controller: &Entity<BrowserController>, cx: &App) -> bool {
+    if crate::is_compact(window) {
+        return true;
+    }
+    let data = &controller.read(cx).data;
+    let sidebar_w = if data.sidebar_collapsed {
+        0.0
+    } else if data.effective_toolbar_layout() == arona_core::ToolbarLayout::CollapsedSidebar {
+        arona_core::COLLAPSED_SIDEBAR_WIDTH
+    } else if data.sidebar_width.is_nan() {
+        0.0
+    } else {
+        data.sidebar_width.max(160.0)
+    };
+    f32::from(window.viewport_size().width) - sidebar_w < SETTINGS_RAIL_MIN_PANE_W
+}
+
 /// Renders the Linear-styled Settings tab (`arona://settings`) inside the content viewport.
 pub fn render_settings_page(
     win: &mut PagesView,
@@ -774,7 +796,7 @@ pub fn render_settings_page(
         cx,
     );
 
-    let compact = crate::is_compact(window);
+    let compact = settings_compact(window, &win.controller, cx);
     let touch = crate::touch_ui(window);
 
     // Compact (phone) layout: title + search + horizontally scrollable section pills.
@@ -939,6 +961,7 @@ pub fn render_settings_page(
         .flex()
         .when(compact, |d| d.flex_col())
         .flex_1()
+        .min_w_0()
         .h_full()
         .overflow_hidden()
         .bg(hex_rgba(linear_canvas(), 1.0))
@@ -948,6 +971,7 @@ pub fn render_settings_page(
             div()
                 .id("settings-content-scroll")
                 .flex_1()
+                .min_w_0()
                 .when(!compact, |d| d.h_full())
                 .min_h_0()
                 .overflow_y_scroll()

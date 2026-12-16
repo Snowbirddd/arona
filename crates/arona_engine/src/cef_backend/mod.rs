@@ -46,8 +46,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, IsIconic, IsZoomed, PW_RENDERFULLCONTENT, SW_HIDE, SW_MAXIMIZE, SW_RESTORE,
-    SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SetParent, SetWindowPos,
-    ShowWindowAsync, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_TABSTOP,
+    SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER, SetParent,
+    SetWindowPos, ShowWindowAsync, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_TABSTOP,
 };
 
 use self::extensions::{
@@ -106,6 +106,7 @@ const _: () = {
 /// Wrapper for CEF thread-safe ref-counted handles (`Browser`, `RequestContext`).
 /// CEF explicitly documents that `CefBrowser`, `CefBrowserHost`, `CefFrame`, and
 /// `CefRequestContext` methods may be called from any thread.
+#[derive(Clone)]
 struct SendSync<T>(T);
 unsafe impl<T> Send for SendSync<T> {}
 unsafe impl<T> Sync for SendSync<T> {}
@@ -154,6 +155,9 @@ struct LiveView {
     init_script: Arc<RwLock<String>>,
     current_host: Arc<RwLock<String>>,
     last_bounds: Option<(WebRect, bool)>,
+    last_applied_bounds: Option<(WebRect, bool)>,
+    last_resize_at: Option<std::time::Instant>,
+    resize_flush_scheduled: bool,
 }
 
 struct PendingPageContextMenu {
@@ -327,6 +331,84 @@ fn normalize_cookie_host(raw: &str) -> String {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase()
+}
+
+static SNAPSHOT_MSG_ID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+/// DevTools observer registrations must outlive the call; dropped when the result arrives.
+static SNAPSHOT_REGS: OnceLock<Mutex<HashMap<i32, SendSync<Registration>>>> = OnceLock::new();
+
+wrap_dev_tools_message_observer! {
+    struct SnapshotObserver {
+        dest: PathBuf,
+        browser: SendSync<Browser>,
+        msg_id: i32,
+        done: Arc<AtomicBool>,
+    }
+
+    impl DevToolsMessageObserver {
+        fn on_dev_tools_method_result(
+            &self,
+            _browser: Option<&mut Browser>,
+            message_id: i32,
+            success: i32,
+            result: Option<&[u8]>,
+        ) {
+            if message_id != self.msg_id {
+                return;
+            }
+            if success != 0
+                && let Some(bytes) = result
+                && let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes)
+                && let Some(data) = v.get("data").and_then(|d| d.as_str())
+            {
+                let _ = std::fs::write(&self.dest, data);
+            }
+            if !self.done.swap(true, Ordering::SeqCst)
+                && let Some(host) = self.browser.0.host()
+            {
+                host.close_browser(1);
+            }
+            if let Some(regs) = SNAPSHOT_REGS.get() {
+                regs.lock().remove(&message_id);
+            }
+        }
+    }
+}
+
+wrap_task! {
+    struct SnapshotTask {
+        dest: PathBuf,
+        browser: SendSync<Browser>,
+        done: Arc<AtomicBool>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let Some(host) = self.browser.0.host() else {
+                return;
+            };
+            let msg_id = SNAPSHOT_MSG_ID.fetch_add(1, Ordering::SeqCst);
+            let mut observer = SnapshotObserver::new(
+                self.dest.clone(),
+                SendSync(self.browser.0.clone()),
+                msg_id,
+                Arc::clone(&self.done),
+            );
+            let reg = host.add_dev_tools_message_observer(Some(&mut observer));
+            if let Some(reg) = reg {
+                SNAPSHOT_REGS
+                    .get_or_init(|| Mutex::new(HashMap::new()))
+                    .lock()
+                    .insert(msg_id, SendSync(reg));
+            }
+            let method = CefString::from("Page.captureSnapshot");
+            if host.execute_dev_tools_method(msg_id, Some(&method), None) == 0
+                && !self.done.swap(true, Ordering::SeqCst)
+            {
+                host.close_browser(1);
+            }
+        }
+    }
 }
 
 wrap_task! {
@@ -817,26 +899,97 @@ impl WebEngine for CefEngine {
     }
 
     fn set_bounds(&self, tab_id: TabId, rect: WebRect, visible: bool) {
-        let target = {
+        enum Action {
+            ApplyNow {
+                browser: Browser,
+                prev_visible: Option<bool>,
+            },
+            ScheduleFlush,
+            None,
+        }
+        let now = std::time::Instant::now();
+        let action = {
             let mut views = self.shared.views.lock();
             if let Some(live) = views.get_mut(&tab_id) {
                 if live.last_bounds == Some((rect, visible)) {
                     return;
                 }
-                let prev_visible = live
-                    .last_bounds
-                    .map(|(r, vis)| vis && r.width > 0 && r.height > 0);
                 live.last_bounds = Some((rect, visible));
-                Some((live.browser.0.clone(), prev_visible))
+
+                let is_visible = visible && rect.width > 0 && rect.height > 0;
+                let prev_applied = live.last_applied_bounds;
+                let prev_visible = prev_applied.map(|(r, vis)| vis && r.width > 0 && r.height > 0);
+                let visibility_changed = prev_visible != Some(is_visible);
+                let size_changed = prev_applied.is_none_or(|(r, _)| {
+                    r.width != rect.width || r.height != rect.height
+                });
+                let due = live
+                    .last_resize_at
+                    .is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_millis(16));
+
+                if visibility_changed || !size_changed || !is_visible || due {
+                    live.last_applied_bounds = Some((rect, visible));
+                    if size_changed {
+                        live.last_resize_at = Some(now);
+                    }
+                    Action::ApplyNow {
+                        browser: live.browser.0.clone(),
+                        prev_visible,
+                    }
+                } else if !live.resize_flush_scheduled {
+                    live.resize_flush_scheduled = true;
+                    Action::ScheduleFlush
+                } else {
+                    Action::None
+                }
             } else {
-                None
+                Action::None
             }
         };
-        if let Some((browser, prev_visible)) = target {
-            if let Some(host) = browser.host() {
-                apply_browser_bounds(&host, rect, visible, prev_visible);
+
+        match action {
+            Action::ApplyNow {
+                browser,
+                prev_visible,
+            } => {
+                if let Some(host) = browser.host() {
+                    apply_browser_bounds(&host, rect, visible, prev_visible);
+                }
+                return;
             }
-            return;
+            Action::ScheduleFlush => {
+                let shared = Arc::clone(&self.shared);
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(18));
+                    let flush = {
+                        let mut views = shared.views.lock();
+                        views.get_mut(&tab_id).and_then(|live| {
+                            live.resize_flush_scheduled = false;
+                            let target = live.last_bounds?;
+                            if live.last_applied_bounds == Some(target) {
+                                return None;
+                            }
+                            let prev_visible = live
+                                .last_applied_bounds
+                                .map(|(r, vis)| vis && r.width > 0 && r.height > 0);
+                            live.last_applied_bounds = Some(target);
+                            live.last_resize_at = Some(std::time::Instant::now());
+                            Some((live.browser.0.clone(), target, prev_visible))
+                        })
+                    };
+                    if let Some((browser, (r, vis), prev_visible)) = flush
+                        && let Some(host) = browser.host()
+                    {
+                        apply_browser_bounds(&host, r, vis, prev_visible);
+                    }
+                });
+                return;
+            }
+            Action::None => {
+                if self.shared.views.lock().contains_key(&tab_id) {
+                    return;
+                }
+            }
         }
         if let Some(pending) = self.shared.pending.lock().get_mut(&tab_id) {
             pending.latest_bounds = Some((rect, visible));
@@ -1284,6 +1437,40 @@ impl WebEngine for CefEngine {
         }
     }
 
+    fn snapshot_and_close(&self, tab_id: TabId, dest: &Path) {
+        let live_opt = self.shared.views.lock().remove(&tab_id);
+        let Some(live) = live_opt else {
+            return;
+        };
+        let Some(host) = live.browser.0.host() else {
+            return;
+        };
+        apply_browser_bounds(&host, WebRect::default(), false, None);
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::remove_file(dest);
+        let done = Arc::new(AtomicBool::new(false));
+        let browser = live.browser.0.clone();
+        let mut task = SnapshotTask::new(
+            dest.to_path_buf(),
+            SendSync(browser.clone()),
+            Arc::clone(&done),
+        );
+        let _ = post_task(ThreadId::UI, Some(&mut task));
+        // Safety net: never leak a view if the DevTools result never arrives.
+        let browser = SendSync(browser);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(10));
+            if !done.swap(true, Ordering::SeqCst)
+                && let Some(host) = browser.0.host()
+            {
+                host.close_browser(1);
+            }
+        });
+        schedule_working_set_trim();
+    }
+
     fn update_adblock(&self, engine: Arc<AdblockEngine>) {
         *self.shared.adblock.write() = engine;
     }
@@ -1500,7 +1687,7 @@ fn apply_browser_bounds(
                 rect.y,
                 rect.width,
                 rect.height,
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | SWP_NOCOPYBITS,
             );
             if visibility_changed {
                 let _ = ShowWindowAsync(hwnd, SW_SHOWNA);

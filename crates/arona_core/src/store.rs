@@ -94,6 +94,14 @@ pub fn favicon_cache_dir_for_state(store_path: &Path) -> PathBuf {
         .join("favicons")
 }
 
+/// Folder holding per-tab MHTML snapshots of slept tabs.
+pub fn snapshots_dir_for_state(store_path: &Path) -> PathBuf {
+    store_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("snapshots")
+}
+
 /// Returns the sibling DPAPI-encrypted password vault file for a given state file path.
 pub fn password_vault_path_for_state(store_path: &Path) -> PathBuf {
     store_path

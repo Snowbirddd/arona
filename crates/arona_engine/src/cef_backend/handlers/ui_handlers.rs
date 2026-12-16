@@ -185,6 +185,9 @@ wrap_display_handler! {
                 return;
             }
             let url_str = url.map(cef_str_to_string).unwrap_or_default();
+            if crate::snapshot_target(&url_str).is_some() {
+                return;
+            }
             if let Some(host) = extract_host(&url_str) {
                 *self.current_host.write() = host;
             }
@@ -268,6 +271,12 @@ wrap_load_handler! {
             can_go_back: i32,
             can_go_forward: i32,
         ) {
+            if let Some(b) = browser.as_ref()
+                && let Some(f) = b.main_frame()
+                && crate::snapshot_target(&cef_userfree_to_string(&f.url())).is_some()
+            {
+                return;
+            }
             let _ = self.shared.tx.send(WebEvent::HistoryChanged {
                 tab_id: self.tab_id,
                 can_go_back: can_go_back != 0,
@@ -295,6 +304,9 @@ wrap_load_handler! {
                 return;
             }
             let url = cef_userfree_to_string(&frame.url());
+            if crate::snapshot_target(&url).is_some() {
+                return;
+            }
             if let Some(host) = extract_host(&url) {
                 *self.current_host.write() = host;
             }
@@ -355,6 +367,20 @@ wrap_load_handler! {
                 return;
             }
             let url = cef_userfree_to_string(&frame.url());
+
+            // A saved snapshot is only a placeholder: swap in the real page (replacing this
+            // history entry) once it has painted.
+            if let Some(real) = crate::snapshot_target(&url) {
+                if let Ok(real_json) = serde_json::to_string(&real) {
+                    let js = format!("setTimeout(function(){{location.replace({real_json});}},150);");
+                    frame.execute_java_script(
+                        Some(&CefString::from(js.as_str())),
+                        Some(&CefString::from(url.as_str())),
+                        0,
+                    );
+                }
+                return;
+            }
 
             if let Some(b) = browser.as_ref()
                 && let Some(urls) = pending_collapse_urls().lock().remove(&b.identifier())

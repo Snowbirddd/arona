@@ -101,6 +101,7 @@ pub struct TextField {
     placeholder: String,
     multiline: bool,
     borderless: bool,
+    compact: bool,
     content: String,
     selected_range: Range<usize>,
     selection_reversed: bool,
@@ -149,6 +150,7 @@ impl TextField {
             placeholder: placeholder.into(),
             multiline,
             borderless: false,
+            compact: false,
             content: String::new(),
             selected_range: 0..0,
             selection_reversed: false,
@@ -172,6 +174,11 @@ impl TextField {
 
     pub fn borderless(mut self) -> Self {
         self.borderless = true;
+        self
+    }
+
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
         self
     }
 
@@ -1517,14 +1524,15 @@ impl Render for TextField {
             .flex()
             .w_full()
             .min_w_0()
-            .text_sm()
+            .when(self.compact, |d| d.text_xs())
+            .when(!self.compact, |d| d.text_sm())
             .text_color(hex_rgba(self.text_rgb, 0.98))
             .cursor(CursorStyle::IBeam)
             .key_context("TextInput")
             .track_focus(&self.focus_handle)
             .when(!self.borderless, |this| {
-                this.rounded_lg()
-                    .px(px(12.))
+                this.when(self.compact, |d| d.rounded(px(5.)).px(px(6.)))
+                    .when(!self.compact, |d| d.rounded_lg().px(px(12.)))
                     .bg(hex_rgba(self.bg_rgb, 0.92))
                     .border_1()
                     .border_color(border_col)
@@ -1554,7 +1562,8 @@ impl Render for TextField {
                 .py(px(6.))
                 .child(inner)
         } else {
-            container.items_center().h(spx(34.)).child(inner)
+            let h = if self.compact { spx(22.) } else { spx(34.) };
+            container.items_center().h(h).child(inner)
         }
     }
 }

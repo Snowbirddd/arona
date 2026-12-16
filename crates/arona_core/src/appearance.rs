@@ -33,6 +33,9 @@ pub struct Appearance {
     pub duration_scale: Option<f32>,
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub reduced_motion: Option<bool>,
+    /// Adapt spring timing to the active monitor's refresh rate (`None` = true).
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub smooth_animations: Option<bool>,
     #[serde(deserialize_with = "de_ntp", skip_serializing_if = "NewTabPrefs::is_empty")]
     pub ntp: NewTabPrefs,
     #[serde(deserialize_with = "de_cmdbar", skip_serializing_if = "CommandBarPrefs::is_empty")]

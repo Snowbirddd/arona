@@ -75,15 +75,20 @@ impl BrowserController {
                 .unwrap_or_else(|| self.data.active_profile())
                 .clone();
             let mut init_script = self.build_init_script_for_url(&tab_url);
+            let mut initial_url = tab_url;
             if self.slept_tabs.remove(&tab_id) {
                 init_script.insert_str(0, "window.__aronaWake=1;
 ");
+                let snap = self.snapshot_path(tab_id);
+                if snap.exists() {
+                    initial_url = arona_engine::snapshot_url(&snap, &initial_url);
+                }
             }
             let cfg = WebViewConfig {
                 tab_id,
                 profile_name: profile.webview_profile,
                 incognito: profile.incognito,
-                initial_url: tab_url,
+                initial_url,
                 bg_rgb,
                 init_script,
             };
@@ -106,6 +111,9 @@ impl BrowserController {
 
     /// Caps total live Chromium views to keep RAM bounded on heavy multi-tab sessions.
     pub fn enforce_live_tab_cap(&mut self) {
+        if !self.data.tab_sleep_enabled {
+            return;
+        }
         let (_, ceiling) = self.data.tab_sleep_limits();
         let max_live = ceiling.min(ram_tab_budget());
         let live_tabs: Vec<TabId> = self
@@ -129,6 +137,13 @@ impl BrowserController {
             }
         }
         self.enforce_live_tab_cap();
+    }
+
+    pub fn set_tab_sleep_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.data.tab_sleep_enabled = enabled;
+        self.sleep_idle_tabs();
+        self.mark_dirty(cx);
+        cx.notify();
     }
 
     pub fn set_restore_tabs(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -282,7 +297,20 @@ impl BrowserController {
             tab.mark_history_suspended();
         }
         self.slept_tabs.insert(tab_id);
-        self.engine.close_view(tab_id);
+        let snap = self
+            .data
+            .tabs
+            .get(&tab_id)
+            .filter(|t| !t.is_loading && t.url.starts_with("http"))
+            .map(|_| self.snapshot_path(tab_id));
+        match snap {
+            Some(path) => self.engine.snapshot_and_close(tab_id, &path),
+            None => self.engine.close_view(tab_id),
+        }
+    }
+
+    fn snapshot_path(&self, tab_id: TabId) -> std::path::PathBuf {
+        arona_core::store::snapshots_dir_for_state(&self.store_path).join(format!("{}.mhtml", tab_id.0))
     }
 
     /// Navigates back in `tab_id`, seamlessly stepping through preserved pre-suspension history.
@@ -626,6 +654,8 @@ impl BrowserController {
         {
             self.pending_password_save = None;
         }
+        let _ = std::fs::remove_file(self.snapshot_path(tab_id));
+        self.slept_tabs.remove(&tab_id);
         let outcome = if switch_fallback {
             self.data.close_tab(tab_id)
         } else {
@@ -2483,10 +2513,8 @@ impl BrowserController {
             .as_ref()
             .is_some_and(|p| p.tab_id == peek_tab_id)
         {
-            // Release the cached decoded backdrop texture instead of leaving it in GPUI's asset cache.
-            if let Some(img) = self.inline_peek.take().and_then(|p| p.backdrop) {
-                img.remove_asset(cx);
-            }
+            // Backdrop asset cleanup is deferred to BrowserWindow after the closing/expand animation settles.
+            self.inline_peek.take();
         }
         self.engine.close_view(peek_tab_id);
         self.clear_tab_runtime_stats(peek_tab_id);

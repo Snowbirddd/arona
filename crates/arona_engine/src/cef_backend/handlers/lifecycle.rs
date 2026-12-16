@@ -216,6 +216,9 @@ wrap_life_span_handler! {
                     init_script: Arc::clone(&self.init_script),
                     current_host: Arc::clone(&self.current_host),
                     last_bounds: pending.latest_bounds,
+                    last_applied_bounds: pending.latest_bounds,
+                    last_resize_at: None,
+                    resize_flush_scheduled: false,
                 };
                 views_guard.insert(self.tab_id, live);
                 pending

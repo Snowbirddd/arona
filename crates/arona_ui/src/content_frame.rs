@@ -94,15 +94,44 @@ pub fn chrome_top_h(win: &BrowserWindow, window: &Window, cx: &App) -> f32 {
     }
 }
 
-/// The in-window Peek card `(x, y, w, h)` inside the safe area.
+/// The in-window Peek card `(x, y, w, h)` inside the safe area (or expanding out to full tab).
 pub fn inline_peek_card(win: &BrowserWindow, window: &Window) -> (f32, f32, f32, f32) {
     let vp = window.viewport_size();
     let [t, l, r, b] = safe_insets(window);
-    let (x, y, w, h) = crate::peek_window::compute_animated_inline_peek_rect(
-        (f32::from(vp.width) - l - r).max(1.0),
-        (f32::from(vp.height) - t - b).max(1.0),
-        win.inline_peek_spring.value(),
-    );
+    let safe_w = (f32::from(vp.width) - l - r).max(1.0);
+    let safe_h = (f32::from(vp.height) - t - b).max(1.0);
+    let p = win.inline_peek_spring.value();
+    if win.closing_inline_peek_expanding || p > 1.0 {
+        let e = (p - 1.0).clamp(0.0, 1.0);
+        let (sx, sy, sw, sh) = crate::peek_window::compute_inline_peek_rect(safe_w, safe_h);
+        let (sx, sy) = (sx + l, sy + t);
+        let sb_w = if is_compact(window) {
+            0.0
+        } else {
+            win.sidebar_width_spring.value()
+        };
+        let dr_w = if is_compact(window) {
+            0.0
+        } else {
+            win.drawer_width_spring.value()
+        };
+        let tb_h = if is_compact(window) {
+            0.0
+        } else {
+            win.top_bar_height_spring.value()
+        };
+        let tx = sb_w;
+        let ty = tb_h;
+        let tw = (f32::from(vp.width) - sb_w - dr_w).max(1.0);
+        let th = (f32::from(vp.height) - tb_h).max(1.0);
+        return (
+            sx + (tx - sx) * e,
+            sy + (ty - sy) * e,
+            sw + (tw - sw) * e,
+            sh + (th - sh) * e,
+        );
+    }
+    let (x, y, w, h) = crate::peek_window::compute_animated_inline_peek_rect(safe_w, safe_h, p);
     (x + l, y + t, w, h)
 }
 

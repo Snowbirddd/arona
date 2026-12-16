@@ -89,7 +89,7 @@ fn render_rail_header(s: &Sb, cx: &Context<BrowserWindow>) -> [AnyElement; 3] {
     let fav_tiles: Vec<AnyElement> = s
         .favorite_ids()
         .filter_map(|tid| s.entry(tid))
-        .map(|(tab, fav_icon, _is_loaded)| {
+        .map(|(tab, fav_icon, is_loaded)| {
             let tid = tab.id;
             let is_visible = s.visible_ids.contains(&tid);
             let is_focused = active_tab_id == Some(tid);
@@ -101,10 +101,23 @@ fn render_rail_header(s: &Sb, cx: &Context<BrowserWindow>) -> [AnyElement; 3] {
                 fav_icon,
                 is_visible,
                 is_focused,
-                false,
+                !is_loaded,
                 true,
                 cx,
             )
+            .when(!is_visible && (is_loaded || tab.is_playing_audio), |d| {
+                let dot = if tab.is_playing_audio { pal.accent } else { pal.dim };
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom(px(2.))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(div().w(px(4.)).h(px(4.)).rounded_full().bg(dot)),
+                )
+            })
             .drag_over::<DraggedTab>(move |style, _, _, _| {
                 style.border_color(pal.accent).bg(pal.chip)
             })
@@ -177,6 +190,7 @@ pub(super) fn render(
     s: &Sb,
     is_maximized: bool,
     sb_chrome_t: f32,
+    from_rail: bool,
     cx: &Context<BrowserWindow>,
 ) -> [AnyElement; 3] {
     if s.rail_mode {
@@ -378,15 +392,19 @@ pub(super) fn render(
                         }
                     });
                 }))
-                .child(render_site_icon(
-                    SharedString::from(format!("fav-spin-{}", tid.0)),
-                    fav_icon,
-                    &tab.url,
-                    tab.display_title(),
-                    tab.is_loading,
-                    fav_icon_px,
-                    &s.theme,
-                ))
+                .child(
+                    div()
+                        .when(!is_loaded && !is_active, |d| d.opacity(0.45))
+                        .child(render_site_icon(
+                            SharedString::from(format!("fav-spin-{}", tid.0)),
+                            fav_icon,
+                            &tab.url,
+                            tab.display_title(),
+                            tab.is_loading,
+                            fav_icon_px,
+                            &s.theme,
+                        )),
+                )
                 // Loaded (or audible) but not on screen: small dot under the icon.
                 .when(!is_active && (is_loaded || tab.is_playing_audio), |d| {
                     let dot = if tab.is_playing_audio {
@@ -451,16 +469,17 @@ pub(super) fn render(
     // Smoothly animate the sidebar nav row + URL pill collapsing into a crisp 4px top inset
     // below the full-width top bar when switching between SingleToolbar (`1.0`) and MultipleToolbars (`0.0`).
     let t = sb_chrome_t.clamp(0.0, 1.0);
+    let from_h = if from_rail { 40.0 } else { 4.0 };
     if t < 0.02 {
         return [
-            div().h(px(4.)).flex_none().into_any_element(),
+            div().h(px(from_h)).flex_none().into_any_element(),
             div().into_any_element(),
             favorites.into_any_element(),
         ];
     }
     if t < 0.99 {
         let full_h = crate::content_frame::top_chrome_h() + fav_tile_h + 6.0;
-        let anim_h = 4.0 + (full_h - 4.0) * t;
+        let anim_h = from_h + (full_h - from_h) * t;
         let animated_chrome = div()
             .flex()
             .flex_col()

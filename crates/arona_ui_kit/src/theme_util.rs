@@ -284,6 +284,51 @@ fn tooltip_popup_bounds(
     )
 }
 
+/// Returns the refresh rate (Hz, clamped `30.0..=360.0`) of the monitor hosting `window`.
+pub fn window_refresh_hz(window: &Window, cx: &App) -> f32 {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Gdi::{
+            DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW,
+            MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow,
+        };
+        if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(window)
+            && let raw_window_handle::RawWindowHandle::Win32(win32) = handle.as_raw()
+        {
+            let hwnd = HWND(win32.hwnd.get() as *mut core::ffi::c_void);
+            unsafe {
+                let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                if !mon.0.is_null() {
+                    let mut info = MONITORINFOEXW::default();
+                    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+                    if GetMonitorInfoW(mon, (&mut info as *mut MONITORINFOEXW).cast()).as_bool() {
+                        let mut dm = DEVMODEW {
+                            dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+                            ..Default::default()
+                        };
+                        if EnumDisplaySettingsW(
+                            windows::core::PCWSTR(info.szDevice.as_ptr()),
+                            ENUM_CURRENT_SETTINGS,
+                            &mut dm,
+                        )
+                        .as_bool()
+                            && dm.dmDisplayFrequency > 1
+                        {
+                            return (dm.dmDisplayFrequency as f32).clamp(30.0, 360.0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    window
+        .display(cx)
+        .and_then(|d| d.refresh_interval())
+        .map(|d| (1.0 / d.as_secs_f32()).clamp(30.0, 360.0))
+        .unwrap_or(60.0)
+}
+
 fn open_tooltip_popup(
     view: WeakEntity<TooltipView>,
     pill: TooltipPill,

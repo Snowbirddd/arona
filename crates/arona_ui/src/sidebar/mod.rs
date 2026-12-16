@@ -457,6 +457,7 @@ fn label_or_rename(s: &Sb, win: &BrowserWindow, target: SidebarRename, label: Di
         .flex_1()
         .min_w_0()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .child(win.rename_input.clone())
         .into_any_element()
 }
@@ -757,14 +758,38 @@ pub fn render_sidebar(
     let space = data.active_space();
     let accent_gpui = to_gpui_rgba(accent);
     let layout = data.effective_toolbar_layout();
-    let rail_mode =
+    let logical_rail =
         layout == ToolbarLayout::CollapsedSidebar && !win.sidebar_hover_reveal && !win.compact_ui;
+    // While the width spring travels between the icon rail and the full sidebar, switch the
+    // *visual* layout at the midpoint so neither layout is squeezed into / stretched past the
+    // animated container (black void on collapse, clipped 220px layout on expand).
+    let full_w = if logical_rail {
+        tok(|t| t.sidebar_w).max(160.0)
+    } else {
+        win.sidebar_open_w.max(160.0)
+    };
+    let rail_mid = (COLLAPSED_SIDEBAR_WIDTH + full_w) * 0.5;
+    let rail_transition = layout == ToolbarLayout::CollapsedSidebar
+        && !win.compact_ui
+        && !win.dragging_sidebar
+        && win.sidebar_width_spring.target() >= COLLAPSED_SIDEBAR_WIDTH - 0.5
+        && sidebar_width > COLLAPSED_SIDEBAR_WIDTH + 0.5
+        && sidebar_width < full_w - 0.5;
+    let rail_mode = if rail_transition {
+        sidebar_width <= rail_mid
+    } else {
+        logical_rail
+    };
     let s = Sb {
         ctrl,
         space,
         pal: Palette::new(theme, accent_gpui),
         theme,
-        compact: win.sidebar_open_w < 220.0,
+        compact: if rail_mode {
+            win.sidebar_open_w < 220.0
+        } else {
+            full_w < 220.0
+        },
         rail_mode,
         row_h: tok(|t| t.row_h) * ts(),
         visible_ids: data.visible_tab_ids(),
@@ -862,15 +887,22 @@ pub fn render_sidebar(
         });
 
     let target_sidebar_width = win.sidebar_open_w;
-    let content_w = if rail_mode {
-        COLLAPSED_SIDEBAR_WIDTH
+    let (content_w, content_alpha) = if rail_transition {
+        // Content tracks the animated width exactly and dips through the midpoint, so the
+        // rail <-> full swap is a cross-fade rather than a pop.
+        let span = (full_w - COLLAPSED_SIDEBAR_WIDTH).max(1.0);
+        let alpha = ((sidebar_width - rail_mid).abs() / (span * 0.2)).clamp(0.0, 1.0);
+        (sidebar_width, alpha)
+    } else if rail_mode {
+        (
+            COLLAPSED_SIDEBAR_WIDTH,
+            ((sidebar_width - 12.0) / (COLLAPSED_SIDEBAR_WIDTH - 12.0)).clamp(0.0, 1.0),
+        )
     } else {
-        target_sidebar_width.max(160.0)
-    };
-    let content_alpha = if rail_mode {
-        ((sidebar_width - 12.0) / (COLLAPSED_SIDEBAR_WIDTH - 12.0)).clamp(0.0, 1.0)
-    } else {
-        ((sidebar_width - 28.0) / (target_sidebar_width * 0.45).max(40.0)).clamp(0.0, 1.0)
+        (
+            target_sidebar_width.max(160.0),
+            ((sidebar_width - 28.0) / (target_sidebar_width * 0.45).max(40.0)).clamp(0.0, 1.0),
+        )
     };
     let [downloads_flyout, footer] = footer::render(&s, win, cx);
     let show_resize_grip = layout != ToolbarLayout::CollapsedSidebar;
@@ -900,6 +932,7 @@ pub fn render_sidebar(
                     &s,
                     is_maximized,
                     (1.0 - win.toolbar_mode_spring.value()).clamp(0.0, 1.0),
+                    win.transitioning_from_rail,
                     cx,
                 ))
                 .child(tabs::render(&s, win, cx))

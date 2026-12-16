@@ -17,7 +17,7 @@ pub fn scale_duration_ms(base_ms: u64, duration_scale: f32, reduced: bool) -> Du
     Duration::from_millis(scaled)
 }
 
-const MAX_SUBSTEP_SECS: f32 = 1.0 / 240.0;
+const MAX_SUBSTEP_SECS: f32 = 1.0 / 360.0;
 const MAX_FRAME_DT_SECS: f32 = 0.033;
 
 /// Tuning parameters for a damped harmonic oscillator spring.
@@ -390,25 +390,50 @@ impl ColorSpring {
 }
 
 /// Frame delta-time tracker that cleanly resets when animations go idle.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct MotionClock {
     last_tick: Option<Instant>,
+    refresh_hz: f32,
+}
+
+impl Default for MotionClock {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MotionClock {
     pub const fn new() -> Self {
-        Self { last_tick: None }
+        Self {
+            last_tick: None,
+            refresh_hz: 60.0,
+        }
+    }
+
+    /// Updates the active monitor refresh rate (`30.0..=360.0` Hz) for the initial step after idle.
+    pub fn set_refresh_hz(&mut self, hz: f32) {
+        if hz.is_finite() {
+            self.refresh_hz = hz.clamp(30.0, 360.0);
+        }
+    }
+
+    pub const fn refresh_hz(&self) -> f32 {
+        self.refresh_hz
+    }
+
+    pub const fn is_idle(&self) -> bool {
+        self.last_tick.is_none()
     }
 
     /// Returns elapsed seconds since the previous tick, clamped to `MAX_FRAME_DT_SECS`.
-    /// On the first frame after idle (`reset()`), returns `1.0 / 60.0` so motion starts smoothly.
+    /// On the first frame after idle (`reset()`), uses `1.0 / refresh_hz` so motion starts smoothly.
     pub fn tick(&mut self) -> f32 {
         let now = Instant::now();
         let dt = match self.last_tick.replace(now) {
             Some(prev) => now.saturating_duration_since(prev).as_secs_f32(),
-            None => 1.0 / 60.0,
+            None => 1.0 / self.refresh_hz,
         };
-        dt.clamp(0.001, MAX_FRAME_DT_SECS)
+        dt.clamp(0.0005, MAX_FRAME_DT_SECS)
     }
 
     /// Clears the timestamp when all springs settle so the next wake-up doesn't jump.
@@ -544,5 +569,19 @@ mod tests {
         cs.set_target_hex(0xFFFFFF);
         assert!(!cs.step_scaled(1.0 / 60.0, 0.0, false));
         assert_eq!(cs.value().to_u32_rgb(), 0xFFFFFF);
+    }
+
+    #[test]
+    fn motion_clock_first_tick_uses_configured_refresh_hz() {
+        let mut clock = MotionClock::new();
+        assert!(clock.is_idle());
+        clock.set_refresh_hz(240.0);
+        let dt_240 = clock.tick();
+        assert!((dt_240 - (1.0 / 240.0)).abs() < 1e-6);
+
+        clock.reset();
+        clock.set_refresh_hz(235.0);
+        let dt_235 = clock.tick();
+        assert!((dt_235 - (1.0 / 235.0)).abs() < 1e-6);
     }
 }

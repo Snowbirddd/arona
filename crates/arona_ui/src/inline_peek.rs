@@ -82,10 +82,17 @@ pub fn render_inline_peek_overlay(
         }
     };
     let p = win.inline_peek_spring.value();
-    if !interactive && p <= 0.01 {
+    let expanding = win.closing_inline_peek_expanding || p > 1.0;
+    let expand_t = (p - 1.0).clamp(0.0, 1.0);
+    if !interactive && ((expanding && expand_t >= 0.99) || (!expanding && p <= 0.01)) {
         return None;
     }
-    let alpha = p.clamp(0.0, 1.0);
+    let alpha = if expanding {
+        (1.0 - expand_t).clamp(0.0, 1.0)
+    } else {
+        p.clamp(0.0, 1.0)
+    };
+    let card_radius = if expanding { 12.0 * (1.0 - expand_t) } else { 12.0 };
     let ClosingPeekVisual {
         tab_id: peek_tab_id,
         backdrop,
@@ -147,7 +154,7 @@ pub fn render_inline_peek_overlay(
         .h(px(card_h))
         .flex()
         .flex_col()
-        .rounded(px(12.))
+        .rounded(px(card_radius))
         .overflow_hidden()
         .bg(frame_gpui)
         .border_1()

@@ -1448,6 +1448,9 @@ pub struct BrowserData {
     /// Hard cap on total CPU usage percentage across all Arona processes (`0` = Unlimited).
     #[serde(default)]
     pub cpu_usage_cap_pct: u8,
+    /// Master switch for tab sleeping (idle timeout and live-tab cap).
+    #[serde(default = "default_true")]
+    pub tab_sleep_enabled: bool,
     /// Keep open (unpinned) tabs across restarts instead of dropping them on save/load.
     #[serde(default)]
     pub restore_tabs: bool,
@@ -1664,6 +1667,7 @@ impl BrowserData {
             cpu_core_limit: 0,
             cpu_usage_cap_pct: 0,
             restore_tabs: false,
+            tab_sleep_enabled: true,
             game_mode: true,
             slim_cef_mode: true,
             game_running: false,
@@ -2692,7 +2696,9 @@ impl BrowserData {
     /// `(minutes a background tab may idle before it sleeps, most tabs kept loaded)`.
     /// `0` minutes disables timer-based idle sleeping.
     pub fn tab_sleep_limits(&self) -> (i64, usize) {
-        if self.game_running {
+        if !self.tab_sleep_enabled {
+            (0, usize::MAX)
+        } else if self.game_running {
             (1, 3)
         } else {
             (i64::from(self.tab_sleep_timeout_mins), 12)

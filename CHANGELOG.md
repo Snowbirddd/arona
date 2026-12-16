@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.5
+
+### Animations & Motion
+- **Smooth animations (monitor-adaptive):** Added a **Smooth animations** toggle in Settings > Appearance that queries the active monitor's refresh rate (`EnumDisplaySettingsW`) and steps motion springs at display cadence with `360 Hz` sub-stepping.
+- **Peek, Sidebar & Folder Transitions:** Added Peek expand-to-tab (`1.0 -> 2.0`) and close (`1.0 -> 0.0`) animations with deferred backdrop cleanup, fixed Essentials upward jump when switching from Multiple Toolbars to Single Toolbar, added smooth Collapsed Sidebar cross-fade, fixed tab-switch animations when leaving Settings, and animated folder collapse/expand while keeping open tabs pinned smoothly at the top.
+
+### UI, Resizing & Settings Polish
+- **Inline Tab Renaming:** Added a compact `22 px` inline rename field matching tab row height and click-away dismissal on left/right click outside the field.
+- **Faster WebView Resizing:** Added `16 ms` (`18 ms` trailing flush) CEF resize coalescing with `SWP_NOCOPYBITS` to eliminate resize lag and smear.
+- **Settings Layout:** Added responsive compact top-pill navigation below `720 px` width, disabled/dimmed `Tab timeout` when `Sleep background tabs` is off, and raised collapsed-sidebar toasts above the rail footer.
+
 ## 0.3.2.1
 
 - Fix missing Windows 11 taskbar icon when pinning Arona by stamping `System.AppUserModel.ID` (`dev.arona.browser`) onto Start Menu, Desktop, and Taskbar shortcuts and setting `PKEY_AppUserModel_*` relaunch properties on browser windows safely via `PROPVARIANT::from`.

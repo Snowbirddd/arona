@@ -788,6 +788,25 @@ pub(super) fn render_appearance_extra_cards(
                 reduced_ctrl,
                 theme,
             ))
+            .child(setting_row(
+                "Smooth animations",
+                "Adapt spring timing to your monitor's live refresh rate (e.g. 240 Hz, 144 Hz, 60 Hz).",
+                pill_btn(
+                    "set-smooth-anim",
+                    if ap.smooth_animations.unwrap_or(true) { "On" } else { "Off" },
+                    ap.smooth_animations.unwrap_or(true),
+                    theme,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.controller.update(cx, |c, cx| {
+                        let cur = c.data.appearance.smooth_animations.unwrap_or(true);
+                        c.data.appearance.smooth_animations = Some(!cur);
+                        c.save_now();
+                        cx.notify();
+                    });
+                })),
+                theme,
+            ))
             .into_any_element(),
         section_card(theme)
             .child(card_title("New Tab Page and Command Bar", theme))
