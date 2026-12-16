@@ -178,6 +178,17 @@ impl CommandBarWindow {
                     if !still_open {
                         break;
                     }
+                    // Window in the background: nothing visible changes, skip the capture.
+                    let active = cx
+                        .update(|cx| {
+                            win_handle
+                                .update(cx, |_, window, _| window.is_window_active())
+                                .unwrap_or(true)
+                        });
+                    if !active {
+                        poll_ms = MAX_POLL_MS;
+                        continue;
+                    }
                     let cur_page = *crate::PAGE_AREA.lock();
                     let area = cur_page
                         .map(|p| p.page_screen_px)

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0
+
+### New Features
+- **System Usage Sidebar Flyout:** Replaced the sidebar footer's Easels button with a live **System Usage** button (RAM, CPU, and GPU VRAM) that opens an Orbit-glass flyout popup on hover or click-to-pin (polling at `1 s` only while open).
+- **Expanded Pixiv Tweaks Suite:** Added 12 new built-in toggles in Settings > Pixiv Tweaks across **Artworks & Downloads** (Shift+Click current-page download, grid thumbnail quick-download, auto-expand "See all", hover preview lightbox, artwork hotkeys `D`/`B`/`←`/`→`/`F`), **Browsing & Filtering** (throttled `★` bookmark count badges, hide AI works, blur R-18 until hover, direct `jump.php` link unwrapping), and **Declutter** (hide Premium upsells, promos, related works, comments).
+- **Expand Peek to Tab Hotkey (`Ctrl+O`):** Added a rebindable `Expand Peek to Tab` shortcut (`Ctrl+O` by default) that works whether the Peek WebView or main window has focus.
+
+### Fixes & Performance
+- **Peek Closing & Expanding Animation:** Kept native CEF child HWNDs hidden while `closing_inline_peek` animates and kept the frosted backdrop opaque during close so the closing transition renders smoothly without being covered or flashing dark.
+- **Ad Blocker Element Picker → Filter List:** Cleaned generated selectors for Tailwind/CSS-in-JS classes, normalized `www.` hosts, added `Enter` submit in the picker bar, persisted picked rules immediately, and listed picked rules for the active site directly inside the Shield popover with one-click removal.
+- **Zero-thread-spawn CEF resize coalescing:** Replaced per-flush OS thread spawning (`std::thread::spawn` + `18 ms` sleep) in `cef_backend` with a single long-lived coalescing worker.
+- **Minimized spring snap & unfocused polling backoff:** Snapped all springs (including theme color springs and rail-transition state) immediately on window minimize via `snap_all_springs()`, skipped Win32 cursor syscalls while unfocused (backing off auto-hide polling to `350 ms`), and paused Command Bar live-backdrop capture while inactive (`250 ms` backoff).
+- **Downloads & background I/O:** Capped rendered download cards on `arona://downloads` to the newest `150` items, moved Zen import icon disk writes onto a background thread, and added an automatic startup sweep for orphaned `snapshots/*.mhtml` files.
+
 ## 0.3.5
 
 ### Animations & Motion
@@ -10,6 +24,18 @@
 - **Inline Tab Renaming:** Added a compact `22 px` inline rename field matching tab row height and click-away dismissal on left/right click outside the field.
 - **Faster WebView Resizing:** Added `16 ms` (`18 ms` trailing flush) CEF resize coalescing with `SWP_NOCOPYBITS` to eliminate resize lag and smear.
 - **Settings Layout:** Added responsive compact top-pill navigation below `720 px` width, disabled/dimmed `Tab timeout` when `Sleep background tabs` is off, and raised collapsed-sidebar toasts above the rail footer.
+
+## 0.3.4
+
+### Memory & Tab Management
+- **Dynamic live-tab budget & lower RAM usage:** Added RAM-aware live-tab capping (`ram_tab_budget`), CEF renderer process/JS memory tuning, periodic working-set trimming (`trim_working_sets`), favicon cache caps, and Peek backdrop release.
+- **Sleep background tabs & scroll restore:** Added a **Sleep background tabs** On/Off toggle in Settings > Performance > Memory & tabs and preserved scroll position when restoring slept tabs.
+
+## 0.3.3
+
+### Features & Fixes
+- **Pixiv Tweaks download panel:** Added a native Pixiv Tweaks panel to download original images from artwork pages (and ugoira as `.zip`) with a `pximg.net` `Referer` header fix in the engine.
+- **Version reporting fix:** Fixed `APP_VERSION` reporting `0.3.2.1` instead of `0.3.3`.
 
 ## 0.3.2.1
 

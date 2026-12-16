@@ -104,6 +104,12 @@ pub struct BrowserWindow {
     pub downloads_trigger_hovered: bool,
     pub downloads_flyout_hovered: bool,
     pub downloads_flyout_pinned: bool,
+    pub usage_trigger_hovered: bool,
+    pub usage_flyout_hovered: bool,
+    pub usage_flyout_pinned: bool,
+    pub usage: crate::system_usage::SystemUsage,
+    /// True while the 1s sampling loop runs (only while the usage flyout is open).
+    pub usage_sampling: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub top_bar_hover_reveal: bool,
     /// `sidebar_reveal.is_shown()`, mirrored for readers that only need the flag.
     pub sidebar_hover_reveal: bool,
@@ -585,6 +591,11 @@ impl BrowserWindow {
             downloads_trigger_hovered: false,
             downloads_flyout_hovered: false,
             downloads_flyout_pinned: false,
+            usage_trigger_hovered: false,
+            usage_flyout_hovered: false,
+            usage_flyout_pinned: false,
+            usage: Default::default(),
+            usage_sampling: Default::default(),
             top_bar_hover_reveal: false,
             sidebar_hover_reveal: false,
             touch_ui: cfg!(target_os = "android"),
@@ -888,18 +899,9 @@ impl BrowserWindow {
 
     fn ensure_motion_loop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.window_minimized {
-            // Snap any active springs immediately when minimized so GPUI skips D3D11 redraws.
-            self.sidebar_width_spring.snap(self.sidebar_width_spring.target());
-            self.drawer_width_spring.snap(self.drawer_width_spring.target());
-            self.find_bar_height_spring.snap(self.find_bar_height_spring.target());
-            self.top_bar_height_spring.snap(self.top_bar_height_spring.target());
-            self.toolbar_mode_spring.snap(self.toolbar_mode_spring.target());
-            self.multiple_mode_spring.snap(self.multiple_mode_spring.target());
-            self.toast_spring.snap(self.toast_spring.target());
-            self.zoom_badge_spring.snap(self.zoom_badge_spring.target());
-            self.tab_switch_spring.snap(self.tab_switch_spring.target());
-            self.drag_split_spring.snap(self.drag_split_spring.target());
-            self.inline_peek_spring.snap(self.inline_peek_spring.target());
+            // Snap all active springs (including color springs) immediately when minimized so
+            // GPUI skips D3D11 redraws.
+            self.snap_all_springs();
             self.clock.reset();
             return;
         }
@@ -1010,13 +1012,19 @@ impl BrowserWindow {
         let popup_open = popups.into_iter().flatten().any(|h| open.contains(&h));
         let reveal_sidebar = collapsed || rail_hover_expand;
         let keep = !self.window_minimized && (hide_top_bar || reveal_sidebar);
+        let window_active = window.is_window_active();
         // An open popup (e.g. a row's context menu) holds both in place.
-        let probe = if keep && !popup_open { cursor_in_client_win32(window) } else { None };
+        // Skip Win32 cursor syscalls when unfocused (GetForegroundWindow() != hwnd anyway).
+        let probe = if keep && !popup_open && window_active {
+            cursor_in_client_win32(window)
+        } else {
+            None
+        };
         let raw_pos = probe.and_then(|(p, _)| p);
         let cursor_moved = raw_pos != *last_cursor;
         *last_cursor = raw_pos;
         let mut changed = false;
-        if !keep || probe.is_some() {
+        if !keep || probe.is_some() || (!window_active && !popup_open) {
             let (pos, lbutton) = probe.unwrap_or((None, false));
             let top = self.top_bar_hover_reveal;
             let zone = if top { top_chrome_h() + 16.0 } else { 14.0 };
@@ -1037,7 +1045,9 @@ impl BrowserWindow {
         }
         let reveals_active =
             self.top_bar_hover_reveal || !matches!(self.sidebar_reveal, Reveal::Hidden);
-        let interval_ms = if !window.is_window_active() || (!reveals_active && !cursor_moved) {
+        let interval_ms = if !window_active {
+            350
+        } else if !reveals_active && !cursor_moved {
             180
         } else {
             40

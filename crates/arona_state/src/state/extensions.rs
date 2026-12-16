@@ -304,10 +304,23 @@ impl BrowserController {
         if !self.data.adblock_rules.iter().any(|r| r == &trimmed) {
             self.data.adblock_rules.push(trimmed);
         }
+        self.tab_init_script_hashes.clear();
         self.rebuild_adblock_overlay(cx);
         self.apply_boost_live_to_active_tab();
-        self.mark_dirty(cx);
+        self.save_now();
         cx.notify();
+    }
+
+    /// Removes a custom adblock rule by index, rebuilds the engine, and applies live.
+    pub fn remove_adblock_rule(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.data.adblock_rules.len() {
+            self.data.adblock_rules.remove(index);
+            self.tab_init_script_hashes.clear();
+            self.rebuild_adblock_overlay(cx);
+            self.apply_boost_live_to_active_tab();
+            self.save_now();
+            cx.notify();
+        }
     }
 
     pub fn open_site_info_popover(&mut self, anchor: Point<Pixels>, cx: &mut Context<Self>) {

@@ -753,6 +753,7 @@ impl BrowserController {
         {
             match key {
                 ShortcutKey::CloseTab | ShortcutKey::Escape => self.close_peek_session(tid, cx),
+                ShortcutKey::ExpandPeek => self.expand_peek_to_tab(tid, false, cx),
                 ShortcutKey::Reload => self.engine.reload(tid),
                 ShortcutKey::GoBack => self.engine.go_back(tid),
                 ShortcutKey::GoForward => self.engine.go_forward(tid),
@@ -794,6 +795,11 @@ impl BrowserController {
             ShortcutKey::CaptureScreenshot => self.capture_active_tab_screenshot(cx),
             ShortcutKey::ToggleSplitView => self.toggle_split_with_tab(None, cx),
             ShortcutKey::OpenMiniWindow => self.execute_action(BrowserAction::OpenMiniWindow, cx),
+            ShortcutKey::ExpandPeek => {
+                if let Some(tid) = self.inline_peek.as_ref().map(|p| p.tab_id) {
+                    self.expand_peek_to_tab(tid, false, cx);
+                }
+            }
             ShortcutKey::ToggleBoostStudio => self.toggle_drawer(DrawerTab::BoostStudio, cx),
             ShortcutKey::ToggleReaderMode => self.toggle_reader_mode(cx),
             ShortcutKey::OpenDownloads => self.toggle_downloads_page(cx),

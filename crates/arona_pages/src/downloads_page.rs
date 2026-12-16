@@ -395,6 +395,7 @@ pub fn render_downloads_page(
                 .child(clear_btn(cx)),
         );
 
+    const MAX_DOWNLOAD_CARDS: usize = 150;
     let item_cards: Vec<AnyElement> = if filtered.is_empty() {
         vec![
             div()
@@ -428,8 +429,10 @@ pub fn render_downloads_page(
                 .into_any_element(),
         ]
     } else {
+        // ponytail: render only the newest MAX_DOWNLOAD_CARDS; use search to reach older ones.
         filtered
             .into_iter()
+            .take(MAX_DOWNLOAD_CARDS)
             .enumerate()
             .map(|(i, dl)| {
                 let dl_id = dl.id;

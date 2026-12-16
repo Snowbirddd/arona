@@ -21,6 +21,7 @@ pub const BINDINGS: &[(&str, &str, &str)] = &[
     ("copy_url", "Copy Active URL", "Ctrl+Shift+C"),
     ("new_window", "New Window", "Ctrl+N"),
     ("open_little_arc", "Mini Window", "Ctrl+Alt+N"),
+    ("expand_peek", "Expand Peek to Tab", "Ctrl+O"),
     ("toggle_sidebar", "Toggle Sidebar", "Ctrl+S"),
     ("filter_sidebar_tabs", "Filter Sidebar Tabs", "Ctrl+Shift+A"),
     ("move_tab_up", "Move Active Tab Up", "Ctrl+Shift+Up"),

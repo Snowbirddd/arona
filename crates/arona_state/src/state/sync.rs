@@ -536,14 +536,14 @@ impl BrowserController {
         if icons.is_empty() {
             return;
         }
-        let _ = std::fs::create_dir_all(&self.favicon_cache_dir);
+        let mut writes: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(icons.len());
         for (host, fmt, bytes) in icons {
             let path = store::favicon_cache_path_with_ext(
                 &self.favicon_cache_dir,
                 &host,
                 fmt.ext(),
             );
-            let _ = std::fs::write(&path, &bytes);
+            writes.push((path, bytes.clone()));
             let img_fmt = match fmt {
                 ImportedIconFormat::Png => ImageFormat::Png,
                 ImportedIconFormat::Svg => ImageFormat::Svg,
@@ -553,6 +553,14 @@ impl BrowserController {
             self.favicons
                 .insert(host, Arc::new(Image::from_bytes(img_fmt, bytes)));
         }
+        // Disk cache writes happen off the UI thread.
+        let dir = self.favicon_cache_dir.clone();
+        std::thread::spawn(move || {
+            let _ = std::fs::create_dir_all(&dir);
+            for (path, bytes) in writes {
+                let _ = std::fs::write(path, bytes);
+            }
+        });
     }
 
     pub fn refresh_zen_profiles(&mut self, cx: &mut Context<Self>) {

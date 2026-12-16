@@ -268,7 +268,7 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
     let compact = is_compact(window);
     let [safe_t, safe_l, safe_r, safe_b] = safe_insets(window);
     #[cfg(windows)]
-    if win.controller.read(cx).inline_peek.is_none() {
+    if win.controller.read(cx).inline_peek.is_none() && win.closing_inline_peek.is_none() {
         record_page_area(win, sidebar_w, drawer_w, find_h, top_bar_h, window, cx);
     }
     let ctrl = win.controller.read(cx);
@@ -345,6 +345,16 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
             let _ = ctrl.engine.create_view(hwnd, cfg);
         }
         ctrl.engine.set_bounds(peek.tab_id, rect, true);
+        return;
+    }
+    // Keep underlying native WebViews hidden while the Peek close/expand transition plays out
+    // on the GPUI surface, otherwise the Win32 child HWND paints over the animation immediately.
+    if win.closing_inline_peek.is_some() {
+        for &tab_id in data.tabs.keys() {
+            if ctrl.engine.has_view(tab_id) {
+                set_bounds(tab_id, arona_engine::WebRect::default(), false);
+            }
+        }
         return;
     }
     let active_is_easels = data

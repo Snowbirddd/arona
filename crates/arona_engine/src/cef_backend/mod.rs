@@ -61,6 +61,46 @@ use crate::{
     ParentWindowHandle, RuntimeBrowserExtension, WebEngine, WebEvent, WebRect, WebViewConfig,
 };
 
+/// One long-lived worker that applies trailing resize bounds, so drag-resizing
+/// never spawns an OS thread per flush.
+fn resize_flush_tx() -> &'static std::sync::mpsc::Sender<(Arc<CefSharedState>, TabId)> {
+    static TX: OnceLock<std::sync::mpsc::Sender<(Arc<CefSharedState>, TabId)>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<(Arc<CefSharedState>, TabId)>();
+        std::thread::spawn(move || {
+            while let Ok(first) = rx.recv() {
+                std::thread::sleep(std::time::Duration::from_millis(18));
+                let mut jobs = vec![first];
+                jobs.extend(rx.try_iter());
+                for (shared, tab_id) in jobs {
+                    let flush = {
+                        let mut views = shared.views.lock();
+                        views.get_mut(&tab_id).and_then(|live| {
+                            live.resize_flush_scheduled = false;
+                            let target = live.last_bounds?;
+                            if live.last_applied_bounds == Some(target) {
+                                return None;
+                            }
+                            let prev_visible = live
+                                .last_applied_bounds
+                                .map(|(r, vis)| vis && r.width > 0 && r.height > 0);
+                            live.last_applied_bounds = Some(target);
+                            live.last_resize_at = Some(std::time::Instant::now());
+                            Some((live.browser.0.clone(), target, prev_visible))
+                        })
+                    };
+                    if let Some((browser, (r, vis), prev_visible)) = flush
+                        && let Some(host) = browser.host()
+                    {
+                        apply_browser_bounds(&host, r, vis, prev_visible);
+                    }
+                }
+            }
+        });
+        tx
+    })
+}
+
 static CEF_STARTUP_EXT_DIRS: OnceLock<Vec<String>> = OnceLock::new();
 static CEF_STARTUP_EXT_KEYS: OnceLock<HashSet<String>> = OnceLock::new();
 pub(super) static CEF_SLIM_MODE: OnceLock<bool> = OnceLock::new();
@@ -958,31 +998,7 @@ impl WebEngine for CefEngine {
                 return;
             }
             Action::ScheduleFlush => {
-                let shared = Arc::clone(&self.shared);
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(18));
-                    let flush = {
-                        let mut views = shared.views.lock();
-                        views.get_mut(&tab_id).and_then(|live| {
-                            live.resize_flush_scheduled = false;
-                            let target = live.last_bounds?;
-                            if live.last_applied_bounds == Some(target) {
-                                return None;
-                            }
-                            let prev_visible = live
-                                .last_applied_bounds
-                                .map(|(r, vis)| vis && r.width > 0 && r.height > 0);
-                            live.last_applied_bounds = Some(target);
-                            live.last_resize_at = Some(std::time::Instant::now());
-                            Some((live.browser.0.clone(), target, prev_visible))
-                        })
-                    };
-                    if let Some((browser, (r, vis), prev_visible)) = flush
-                        && let Some(host) = browser.host()
-                    {
-                        apply_browser_bounds(&host, r, vis, prev_visible);
-                    }
-                });
+                resize_flush_tx().send((Arc::clone(&self.shared), tab_id)).ok();
                 return;
             }
             Action::None => {

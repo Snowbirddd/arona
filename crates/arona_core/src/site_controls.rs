@@ -230,12 +230,24 @@ impl Default for RedditControlPanelSettings {
     }
 }
 
-/// Built-in Pixiv tweaks (download button on artwork pages).
+/// Built-in Pixiv tweaks (downloads, browsing helpers, declutter).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PixivControlPanelSettings {
     pub enabled: bool,
     pub download_button: bool,
+    pub grid_download_button: bool,
+    pub auto_expand_manga: bool,
+    pub hover_preview: bool,
+    pub keyboard_shortcuts: bool,
+    pub bookmark_badges: bool,
+    pub hide_ai_works: bool,
+    pub blur_nsfw: bool,
+    pub unwrap_jump_links: bool,
+    pub hide_premium_upsells: bool,
+    pub hide_promos: bool,
+    pub hide_related_works: bool,
+    pub hide_comments: bool,
 }
 
 impl Default for PixivControlPanelSettings {
@@ -243,6 +255,18 @@ impl Default for PixivControlPanelSettings {
         Self {
             enabled: true,
             download_button: true,
+            grid_download_button: true,
+            auto_expand_manga: true,
+            hover_preview: false,
+            keyboard_shortcuts: true,
+            bookmark_badges: true,
+            hide_ai_works: false,
+            blur_nsfw: false,
+            unwrap_jump_links: true,
+            hide_premium_upsells: true,
+            hide_promos: true,
+            hide_related_works: false,
+            hide_comments: false,
         }
     }
 }
@@ -929,9 +953,12 @@ pub fn compile_reddit_control_panel_js(
     ))
 }
 
-const PIXIV_RUNTIME: &str = r#"(() => {
+const PIXIV_RUNTIME: &str = r##"(() => {
   if (window.__aronaPxInit) { window.__aronaPxApply && window.__aronaPxApply(); return; }
   window.__aronaPxInit = true;
+  const cfg = () => window.__aronaCpPxCfg || {};
+  const on = (k) => { const c = cfg(); return !!(c.enabled && c[k]); };
+  const idOf = () => { const m = location.pathname.match(/\/artworks\/(\d+)/); return m ? m[1] : null; };
   const toast = (msg) => {
     try {
       let t = document.getElementById('arona-px-toast');
@@ -947,23 +974,65 @@ const PIXIV_RUNTIME: &str = r#"(() => {
       t.__h = setTimeout(() => { t.style.display = 'none'; }, 3500);
     } catch (e) {}
   };
-  const idOf = () => { const m = location.pathname.match(/\/artworks\/(\d+)/); return m ? m[1] : null; };
   const getJson = async (path) => {
     const r = await fetch(path, { credentials: 'include' });
+    if (r.status === 429) { const e = new Error('rate limited'); e.status = 429; throw e; }
     const j = await r.json();
     if (j.error) throw new Error(j.message || 'pixiv error');
     return j.body;
   };
-  const download = async () => {
-    const id = idOf();
+
+  // ---- metadata cache + throttled queue (max 2 in flight, >=250ms apart, pauses on 429) ----
+  const metaP = new Map(), metaDone = new Map(), pagesP = new Map(), queued = new Set(), queue = [];
+  let active = 0, lastStart = 0, pauseUntil = 0, pumpTimer = null;
+  const fetchMeta = (id) => {
+    let p = metaP.get(id);
+    if (!p) {
+      p = getJson('/ajax/illust/' + id).then((b) => { metaDone.set(id, b); paintBadges(id); applyGrid(); return b; })
+        .catch((e) => { metaP.delete(id); if (e.status === 429) pauseUntil = Date.now() + 15000; throw e; });
+      metaP.set(id, p);
+    }
+    return p;
+  };
+  const fetchPages = (id) => {
+    let p = pagesP.get(id);
+    if (!p) { p = getJson('/ajax/illust/' + id + '/pages').catch((e) => { pagesP.delete(id); throw e; }); pagesP.set(id, p); }
+    return p;
+  };
+  const pump = () => {
+    if (pumpTimer || active >= 2 || !queue.length) return;
+    const wait = Math.max(0, lastStart + 250 - Date.now(), pauseUntil - Date.now());
+    pumpTimer = setTimeout(() => {
+      pumpTimer = null;
+      if (active >= 2 || !queue.length) return;
+      const id = queue.shift();
+      active++; lastStart = Date.now();
+      fetchMeta(id).catch((e) => { if (e.status === 429) queue.unshift(id); else queued.delete(id); })
+        .finally(() => { active--; if (metaDone.has(id)) queued.delete(id); pump(); });
+      pump();
+    }, wait);
+  };
+  const enqueue = (id) => { if (metaDone.has(id) || queued.has(id)) return; queued.add(id); queue.push(id); pump(); };
+
+  // ---- download ----
+  const originals = () => [...document.querySelectorAll('a[href*="img-original"]')];
+  // ponytail: "page in view" = original-image link nearest the viewport centre; fragile if Pixiv changes markup.
+  const pageInView = () => {
+    const l = originals(); if (!l.length) return 0;
+    const mid = innerHeight / 2; let best = 0, bd = 1e9;
+    l.forEach((a, i) => { const r = a.getBoundingClientRect(); const d = Math.abs((r.top + r.bottom) / 2 - mid); if (d < bd) { bd = d; best = i; } });
+    return best;
+  };
+  const download = async (id, onlyPage) => {
     if (!id) return;
     try {
-      const info = await getJson('/ajax/illust/' + id);
+      const info = await fetchMeta(id);
       let urls;
       if (info.illustType === 2) {
         urls = [(await getJson('/ajax/illust/' + id + '/ugoira_meta')).originalSrc];
       } else {
-        urls = (await getJson('/ajax/illust/' + id + '/pages')).map((p) => p.urls && p.urls.original);
+        urls = (await fetchPages(id)).map((p) => p.urls && p.urls.original);
+        if (onlyPage != null && urls.length > 1) urls = [urls[Math.min(onlyPage, urls.length - 1)]];
       }
       urls = urls.filter(Boolean);
       if (!urls.length) throw new Error('no image');
@@ -977,28 +1046,229 @@ const PIXIV_RUNTIME: &str = r#"(() => {
       toast('Download failed.');
     }
   };
+
+  // ---- grid helpers ----
+  const thumbs = () => [...document.querySelectorAll('a[href*="/artworks/"]')].filter((a) => a.querySelector('img'));
+  const thumbId = (a) => { const m = (a.getAttribute('href') || '').match(/\/artworks\/(\d+)/); return m ? m[1] : null; };
+  const cardOf = (a) => a.closest('li') || a.parentElement;
+  const fmt = (n) => n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k' : String(n);
+  const paintBadges = (only) => {
+    if (!on('bookmark_badges')) return;
+    for (const a of thumbs()) {
+      const id = thumbId(a); if (!id || (only && id !== only)) continue;
+      const m = metaDone.get(id); const host = a.parentElement; if (!m || !host) continue;
+      let b = host.querySelector(':scope > .arona-px-badge');
+      if (!b) {
+        if (getComputedStyle(host).position === 'static') { host.style.position = 'relative'; host.dataset.aronaPxPos = '1'; }
+        b = document.createElement('span'); b.className = 'arona-px-badge';
+        host.appendChild(b);
+      }
+      b.textContent = '★ ' + fmt(m.bookmarkCount || 0);
+    }
+  };
+  const removeBadges = () => {
+    document.querySelectorAll('.arona-px-badge').forEach((b) => b.remove());
+    document.querySelectorAll('[data-arona-px-pos]').forEach((h) => { h.style.position = ''; delete h.dataset.aronaPxPos; });
+  };
+  const io = new IntersectionObserver((es) => {
+    for (const e of es) if (e.isIntersecting && (on('bookmark_badges') || on('hide_ai_works'))) { const id = thumbId(e.target); if (id) enqueue(id); }
+  }, { rootMargin: '200px' });
+  const applyGrid = () => {
+    const curId = idOf();
+    for (const a of thumbs()) {
+      if (!a.dataset.aronaPxObs) { a.dataset.aronaPxObs = '1'; io.observe(a); }
+      const card = cardOf(a); if (!card) continue;
+      const id = thumbId(a);
+      const txt = card.textContent || '';
+      let ai = false;
+      if (on('hide_ai_works') && id !== curId) {
+        const m = metaDone.get(id);
+        ai = (m && m.aiType === 2) || !!card.querySelector('a[href*="ai_type"], a[href*="/AI"]') || /AI生成|AI-generated/i.test(txt);
+      }
+      ai ? card.setAttribute('data-arona-px-ai', '') : card.removeAttribute('data-arona-px-ai');
+      const nsfw = on('blur_nsfw') && /R-18/.test(txt);
+      nsfw ? card.setAttribute('data-arona-px-nsfw', '') : card.removeAttribute('data-arona-px-nsfw');
+    }
+    on('bookmark_badges') ? paintBadges() : removeBadges();
+  };
+  const clearGrid = () => {
+    document.querySelectorAll('[data-arona-px-ai]').forEach((n) => n.removeAttribute('data-arona-px-ai'));
+    document.querySelectorAll('[data-arona-px-nsfw]').forEach((n) => n.removeAttribute('data-arona-px-nsfw'));
+    removeBadges();
+  };
+
+  // ---- declutter / sections / jump links ----
+  const css = () => {
+    const c = cfg(); const s = [];
+    if (!c.enabled) return '';
+    s.push('[data-arona-px-ai],[data-arona-px-sect]{display:none!important}');
+    s.push('[data-arona-px-nsfw] img{filter:blur(16px)!important;transition:filter .15s}[data-arona-px-nsfw]:hover img{filter:none!important}');
+    s.push('.arona-px-badge{position:absolute;left:4px;bottom:4px;z-index:5;padding:1px 6px;border-radius:999px;background:rgba(0,0,0,.65);color:#fff;font:600 11px system-ui,sans-serif;pointer-events:none}');
+    s.push('html.arona-px-fit a[href*="img-original"] img{width:100%!important;max-width:100%!important;height:auto!important}');
+    if (c.hide_premium_upsells) s.push('a[href*="/premium/"],a[href*="/premium?"],a[href$="/premium"],li:has(> a[href*="/premium"]){display:none!important}');
+    if (c.hide_promos) s.push('ins.adsbygoogle,iframe[src*="doubleclick"],iframe[src*="adservice"],iframe[src*="/ads"],[id^="adsdk"],[class*="gtm-ad"],a[href*="booth.pm"],a[href*="fanbox.cc"],a[href*="pixiv.net/request"]{display:none!important}');
+    return s.join('\n');
+  };
+  const markSections = () => {
+    const want = { rel: on('hide_related_works'), cmt: on('hide_comments') };
+    const art = !!idOf();
+    document.querySelectorAll('h2,h3').forEach((h) => {
+      const t = (h.textContent || '').trim();
+      const kind = /^(関連作品|Related works?)$/i.test(t) ? 'rel' : /^(コメント|Comments?)$/i.test(t) ? 'cmt' : null;
+      if (!kind) return;
+      const sec = h.closest('section') || h.parentElement; if (!sec) return;
+      art && want[kind] ? sec.setAttribute('data-arona-px-sect', kind) : sec.removeAttribute('data-arona-px-sect');
+    });
+  };
+  const unwrapLinks = () => {
+    const enabled = on('unwrap_jump_links');
+    document.querySelectorAll(enabled ? 'a[href*="jump.php"]' : 'a[data-arona-px-jump]').forEach((a) => {
+      try {
+        if (!enabled) { a.href = a.dataset.aronaPxJump; delete a.dataset.aronaPxJump; return; }
+        const u = new URL(a.href, location.href);
+        if (!/\/jump\.php$/.test(u.pathname)) return;
+        const raw = u.searchParams.get('url') || decodeURIComponent(u.search.slice(1));
+        const t = new URL(raw);
+        if (t.protocol !== 'http:' && t.protocol !== 'https:') return; // never inject javascript: etc.
+        a.dataset.aronaPxJump = a.href; a.href = t.href;
+      } catch (e) {}
+    });
+  };
+
+  // ---- artwork page: download button, auto-expand ----
+  let expandedFor = null;
+  const artworkPage = () => {
+    const id = idOf();
+    let btn = document.getElementById('arona-px-dl');
+    const show = !!(on('download_button') && id);
+    if (!show) { if (btn) btn.remove(); }
+    else if (!btn) {
+      btn = document.createElement('button');
+      btn.id = 'arona-px-dl'; btn.type = 'button'; btn.textContent = 'Download';
+      btn.title = 'Download original image(s). Shift+click: only the page in view';
+      btn.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:2147483647;padding:10px 16px;border:0;border-radius:999px;background:#0096fa;color:#fff;font:600 14px system-ui,sans-serif;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.35)';
+      btn.addEventListener('click', (e) => download(idOf(), e.shiftKey ? pageInView() : null));
+      document.documentElement.appendChild(btn);
+    }
+    if (on('auto_expand_manga') && id && expandedFor !== id) {
+      const b = [...document.querySelectorAll('button,div[role="button"]')].find((x) => /^(すべて見る|See all|Show all)/i.test((x.textContent || '').trim()));
+      if (b) { expandedFor = id; b.click(); }
+    }
+  };
+
+  // ---- hover overlay (quick download) + preview card ----
+  let ov = null, pv = null, pvTimer = null, pvId = null, pvPage = 0, pvPages = null;
+  const getOv = () => {
+    if (ov) return ov;
+    ov = document.createElement('button');
+    ov.id = 'arona-px-qdl'; ov.type = 'button'; ov.title = 'Download'; ov.textContent = '⬇';
+    ov.style.cssText = 'position:fixed;display:none;z-index:2147483646;width:26px;height:26px;border:0;border-radius:50%;background:rgba(0,150,250,.92);color:#fff;font:700 14px system-ui,sans-serif;line-height:26px;padding:0;cursor:pointer;box-shadow:0 1px 6px rgba(0,0,0,.4)';
+    ov.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); download(ov.dataset.id, null); });
+    document.documentElement.appendChild(ov);
+    return ov;
+  };
+  const getPv = () => {
+    if (pv) return pv;
+    pv = document.createElement('div');
+    pv.id = 'arona-px-pv';
+    pv.style.cssText = 'position:fixed;display:none;z-index:2147483645;pointer-events:none;background:#111;border-radius:8px;padding:4px;box-shadow:0 6px 24px rgba(0,0,0,.55)';
+    pv.innerHTML = '<img style="display:block;max-width:min(480px,45vw);max-height:80vh;border-radius:6px"><div style="position:absolute;right:8px;bottom:8px;padding:1px 7px;border-radius:999px;background:rgba(0,0,0,.7);color:#fff;font:600 11px system-ui,sans-serif"></div>';
+    document.documentElement.appendChild(pv);
+    return pv;
+  };
+  const placePv = (x, y) => {
+    const p = getPv(); const w = p.offsetWidth, h = p.offsetHeight;
+    let l = x + 20, t = y - h / 2;
+    if (l + w > innerWidth - 8) l = x - w - 20;
+    l = Math.max(8, Math.min(l, innerWidth - w - 8));
+    t = Math.max(8, Math.min(t, innerHeight - h - 8));
+    p.style.left = l + 'px'; p.style.top = t + 'px';
+  };
+  let lastX = 0, lastY = 0;
+  const showPv = async (id) => {
+    try {
+      const m = await fetchMeta(id);
+      if (pvId !== id) return;
+      pvPages = null; pvPage = 0;
+      const p = getPv(); const img = p.firstChild;
+      img.onload = () => placePv(lastX, lastY);
+      img.src = m.urls && m.urls.regular || '';
+      p.lastChild.textContent = m.pageCount > 1 ? '1/' + m.pageCount : '';
+      p.style.display = 'block'; placePv(lastX, lastY);
+    } catch (e) {}
+  };
+  const hidePv = () => { clearTimeout(pvTimer); pvId = null; if (pv) pv.style.display = 'none'; };
+  document.addEventListener('mouseover', (e) => {
+    const t = e.target;
+    lastX = e.clientX; lastY = e.clientY;
+    if (ov && ov.contains(t)) return;
+    const a = t.closest ? t.closest('a[href*="/artworks/"]') : null;
+    const ok = a && a.querySelector('img') && !a.closest('#arona-px-pv');
+    if (ok && on('grid_download_button')) {
+      const o = getOv(), r = a.getBoundingClientRect();
+      o.dataset.id = thumbId(a); o.style.left = Math.max(0, r.left + 4) + 'px'; o.style.top = Math.max(0, r.top + 4) + 'px'; o.style.display = 'block';
+    } else if (ov) ov.style.display = 'none';
+    if (ok && on('hover_preview')) {
+      const id = thumbId(a);
+      if (id !== pvId) { hidePv(); pvId = id; pvTimer = setTimeout(() => showPv(id), 250); }
+    } else hidePv();
+  }, true);
+  document.addEventListener('mousemove', (e) => { lastX = e.clientX; lastY = e.clientY; if (pv && pv.style.display === 'block') placePv(lastX, lastY); }, true);
+  document.addEventListener('wheel', async (e) => {
+    if (!pv || pv.style.display !== 'block' || !pvId || !on('hover_preview')) return;
+    const m = metaDone.get(pvId); if (!m || !(m.pageCount > 1)) return;
+    e.preventDefault();
+    try {
+      pvPages = pvPages || await fetchPages(pvId);
+      pvPage = (pvPage + (e.deltaY > 0 ? 1 : -1) + pvPages.length) % pvPages.length;
+      pv.firstChild.src = pvPages[pvPage].urls.regular;
+      pv.lastChild.textContent = (pvPage + 1) + '/' + pvPages.length;
+    } catch (err) {}
+  }, { passive: false, capture: true });
+
+  // ---- keyboard shortcuts ----
+  document.addEventListener('keydown', (e) => {
+    if (!on('keyboard_shortcuts') || !idOf() || e.ctrlKey || e.altKey || e.metaKey) return;
+    const t = e.target, tag = t && t.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) return;
+    const k = e.key;
+    if (k === 'd' || k === 'D') { e.preventDefault(); download(idOf(), null); }
+    else if (k === 'b' || k === 'B') {
+      const b = document.querySelector('button[aria-label*="ookmark" i],button[aria-label*="ブックマーク"],button[data-gtm-action*="ookmark" i]');
+      if (b) { e.preventDefault(); b.click(); } else toast('Bookmark button not found.');
+    } else if (k === 'ArrowLeft' || k === 'ArrowRight') {
+      const l = originals(); if (l.length < 2) return;
+      e.preventDefault();
+      const i = Math.max(0, Math.min(l.length - 1, pageInView() + (k === 'ArrowRight' ? 1 : -1)));
+      l[i].scrollIntoView({ block: 'center', behavior: 'smooth' });
+    } else if (k === 'f' || k === 'F') { e.preventDefault(); document.documentElement.classList.toggle('arona-px-fit'); }
+  }, true);
+
+  const teardown = () => {
+    clearGrid(); hidePv();
+    document.querySelectorAll('[data-arona-px-sect]').forEach((n) => n.removeAttribute('data-arona-px-sect'));
+    ['arona-px-dl', 'arona-px-qdl', 'arona-px-pv', 'arona-px-style'].forEach((i) => { const n = document.getElementById(i); if (n) n.remove(); });
+    ov = null; pv = null;
+    document.documentElement.classList.remove('arona-px-fit');
+    unwrapLinks();
+  };
   window.__aronaPxApply = () => {
     try {
-      const cfg = window.__aronaCpPxCfg;
-      let btn = document.getElementById('arona-px-dl');
-      const show = !!(cfg && cfg.enabled && cfg.download_button && idOf());
-      if (!show) { if (btn) btn.remove(); return; }
-      if (btn) return;
-      btn = document.createElement('button');
-      btn.id = 'arona-px-dl';
-      btn.type = 'button';
-      btn.textContent = 'Download';
-      btn.title = 'Download original image(s)';
-      btn.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:2147483647;padding:10px 16px;border:0;border-radius:999px;background:#0096fa;color:#fff;font:600 14px system-ui,sans-serif;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.35)';
-      btn.addEventListener('click', download);
-      document.documentElement.appendChild(btn);
-    } catch (e) { console.warn('[arona] pixiv button', e); }
+      const c = cfg();
+      if (!c.enabled) { teardown(); return; }
+      let st = document.getElementById('arona-px-style');
+      if (!st) { st = document.createElement('style'); st.id = 'arona-px-style'; (document.head || document.documentElement).appendChild(st); }
+      const text = css(); if (st.textContent !== text) st.textContent = text;
+      if (!on('grid_download_button') && ov) ov.style.display = 'none';
+      if (!on('hover_preview')) hidePv();
+      artworkPage(); applyGrid(); markSections(); unwrapLinks();
+    } catch (e) { console.warn('[arona] pixiv tweaks', e); }
   };
   // Pixiv is a single-page app: re-check on a slow timer instead of hooking its router.
   setInterval(window.__aronaPxApply, 800);
   window.__aronaPxApply();
 })();
-"#;
+"##;
 
 /// Compiles the Pixiv download-button script (returns `None` on other hosts).
 pub fn compile_pixiv_control_panel_js(cfg: &PixivControlPanelSettings, host: &str) -> Option<String> {
@@ -1013,6 +1283,28 @@ pub fn compile_pixiv_control_panel_js(cfg: &PixivControlPanelSettings, host: &st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pixiv_settings_defaults_and_serde_compat() {
+        let d = PixivControlPanelSettings::default();
+        assert!(d.enabled && d.download_button && d.grid_download_button && d.bookmark_badges);
+        assert!(!d.hover_preview && !d.hide_ai_works && !d.blur_nsfw && !d.hide_comments);
+        assert_eq!(serde_json::from_str::<PixivControlPanelSettings>("{}").unwrap(), d);
+        let old: PixivControlPanelSettings =
+            serde_json::from_str(r#"{"enabled":true,"download_button":false}"#).unwrap();
+        assert!(!old.download_button && old.keyboard_shortcuts);
+    }
+
+    #[test]
+    fn pixiv_js_contains_feature_flags() {
+        let js = compile_pixiv_control_panel_js(&PixivControlPanelSettings::default(), "www.pixiv.net").unwrap();
+        for k in ["grid_download_button", "auto_expand_manga", "hover_preview", "keyboard_shortcuts", "bookmark_badges",
+            "hide_ai_works", "blur_nsfw", "unwrap_jump_links", "hide_premium_upsells", "hide_promos",
+            "hide_related_works", "hide_comments"] {
+            assert!(js.contains(k), "{k}");
+        }
+        assert!(js.contains("http:") && js.contains("https:"));
+    }
 
     #[test]
     fn pixiv_compiler_matches_only_pixiv_hosts() {

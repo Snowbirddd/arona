@@ -745,6 +745,9 @@ pub fn render_sidebar(
         win.downloads_trigger_hovered = false;
         win.downloads_flyout_hovered = false;
         win.downloads_flyout_pinned = false;
+        win.usage_trigger_hovered = false;
+        win.usage_flyout_hovered = false;
+        win.usage_flyout_pinned = false;
         return div()
             .w(px(0.))
             .h_full()

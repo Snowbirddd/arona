@@ -2205,7 +2205,7 @@ pub const ADBLOCK_ELEMENT_PICKER_JS: &str = r#"(() => {
         parts.unshift('#' + CSS.escape(cur.id));
         break;
       }
-      const cls = Array.from(cur.classList || []).filter((c) => c && c.length <= 40 && !/^\d/.test(c)).slice(0, 2);
+      const cls = Array.from(cur.classList || []).filter((c) => /^[A-Za-z_-][A-Za-z0-9_-]{0,39}$/.test(c)).slice(0, 2);
       if (cls.length) seg += '.' + cls.map((c) => CSS.escape(c)).join('.');
       else if (cur.parentElement) {
         const sibs = Array.from(cur.parentElement.children).filter((s) => s.tagName === cur.tagName);
@@ -2250,6 +2250,7 @@ pub const ADBLOCK_ELEMENT_PICKER_JS: &str = r#"(() => {
   };
   const onKey = (e) => {
     if (e.key === 'Escape') { e.preventDefault(); cleanup(); }
+    else if (e.key === 'Enter' && document.activeElement === input) { e.preventDefault(); btnCreate.click(); }
   };
   const cleanup = () => {
     window.removeEventListener('mousemove', onMove, true);
@@ -2296,7 +2297,9 @@ pub fn validate_picked_rule(rule: &str, page_host: &str) -> Option<String> {
     let rule = rule.trim();
     let page_host = page_host.trim().to_ascii_lowercase();
     let page_host = page_host.strip_prefix("www.").unwrap_or(&page_host);
-    let (host, selector) = rule.split_once("##")?;
+    let (raw_host, selector) = rule.split_once("##")?;
+    let host = raw_host.trim().to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
     let selector = selector.trim();
     let bad = ['\n', '\r', '$', '{', '}'];
     if page_host.is_empty()

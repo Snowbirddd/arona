@@ -132,6 +132,9 @@ pub fn render_inline_peek_overlay(
             .child(ctrl_svg(icon, 14.0, color))
     };
 
+    // Keep the frosted backdrop opaque while closing so the underlying dark frame never flashes
+    // before the native CEF WebView reappears on the final frame.
+    let backdrop_alpha = if interactive || !expanding { 1.0 } else { alpha };
     let backdrop_el = backdrop.zip(backdrop_rect).map(|(img_arc, [bx, by, bw, bh])| {
         gpui::img(img_arc)
             .absolute()
@@ -140,7 +143,7 @@ pub fn render_inline_peek_overlay(
             .w(px(bw))
             .h(px(bh))
             .object_fit(gpui::ObjectFit::Fill)
-            .opacity(alpha)
+            .opacity(backdrop_alpha)
     });
 
     let scrim_alpha = if backdrop_el.is_some() { 0.42 } else { 0.64 };
@@ -330,7 +333,7 @@ pub fn render_inline_peek_overlay(
                                 "inline-peek-expand",
                                 Icon::FullScreen,
                                 hex_rgba(theme.text_primary, 0.94),
-                                "Expand to Tab",
+                                "Expand to Tab (Ctrl+O)",
                             )
                             .hover(move |s| s.bg(to_gpui_rgba(accent.with_alpha(0.24))))
                             .when(interactive, |b| {

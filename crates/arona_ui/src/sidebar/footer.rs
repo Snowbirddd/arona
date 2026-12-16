@@ -146,6 +146,108 @@ fn progress_bar(ratio: f32, track: Rgba, fill: Rgba) -> Div {
         .child(div().h_full().w(relative(ratio)).rounded_full().bg(fill))
 }
 
+const USAGE_FLYOUT_H: f32 = 168.0;
+
+fn mb_gb(bytes: u64) -> String {
+    let mb = bytes as f64 / 1_048_576.0;
+    if mb >= 1024.0 {
+        format!("{:.1} GB", mb / 1024.0)
+    } else {
+        format!("{mb:.0} MB")
+    }
+}
+
+/// One labelled meter: title + readout on top, progress bar below.
+fn usage_row(s: &Sb, label: &str, readout: String, ratio: f32) -> Div {
+    let (theme, pal) = (s.theme, s.pal);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .px(px(4.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(spx(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(hex_rgba(theme.text_primary, 0.92))
+                        .child(label.to_owned()),
+                )
+                .child(
+                    div()
+                        .text_size(spx(10.5))
+                        .text_color(hex_rgba(theme.text_muted, 0.9))
+                        .child(readout),
+                ),
+        )
+        .child(progress_bar(ratio.clamp(0.0, 1.0), pal.chip, pal.accent))
+}
+
+fn usage_card(u: &crate::system_usage::SystemUsage, s: &Sb) -> AnyElement {
+    let theme = s.theme;
+    let pct = |used: u64, total: u64| {
+        if total == 0 { 0.0 } else { used as f32 / total as f32 }
+    };
+    let ram_ratio = pct(u.sys_ram_used, u.sys_ram_total);
+    let gpu_ratio = pct(u.gpu_used, u.gpu_budget);
+    let gpu_readout = if u.gpu_budget == 0 {
+        "Unavailable".to_owned()
+    } else {
+        format!("{} / {}", mb_gb(u.gpu_used), mb_gb(u.gpu_budget))
+    };
+    orbit_glass(
+        div()
+            .w_full()
+            .p_2()
+            .rounded(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(8.)),
+    )
+    .bg(hex_rgba(theme.surface_bg, 0.94))
+    .child(
+        div()
+            .px(px(4.))
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hex_rgba(theme.text_primary, 0.96))
+            .child("System Usage"),
+    )
+    .child(usage_row(
+        s,
+        "RAM",
+        format!(
+            "Arona {} · System {} / {} ({:.0}%)",
+            mb_gb(u.app_ram),
+            mb_gb(u.sys_ram_used),
+            mb_gb(u.sys_ram_total),
+            ram_ratio * 100.0
+        ),
+        ram_ratio,
+    ))
+    .child(usage_row(
+        s,
+        "CPU",
+        format!("Arona {:.0}% · System {:.0}%", u.app_cpu, u.sys_cpu),
+        u.sys_cpu / 100.0,
+    ))
+    .child(usage_row(
+        s,
+        &if u.gpu_name.is_empty() {
+            "GPU memory (Arona)".to_owned()
+        } else {
+            format!("GPU · {}", u.gpu_name)
+        },
+        gpu_readout,
+        gpu_ratio,
+    ))
+    .into_any_element()
+}
+
 fn render_rail_footer(s: &Sb, cx: &Context<BrowserWindow>) -> [AnyElement; 2] {
     let (pal, data, theme) = (s.pal, &s.ctrl.data, s.theme);
     let active_space_id = data.active_space_id;
@@ -393,6 +495,62 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
         || {},
     );
 
+    let usage_open =
+        win.usage_flyout_pinned || win.usage_trigger_hovered || win.usage_flyout_hovered;
+    if usage_open
+        && !win
+            .usage_sampling
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
+        // Immediate sample, then every 1s; the loop ends (and clears the flag) once the flyout closes.
+        let flag = win.usage_sampling.clone();
+        cx.spawn(async move |this, cx| {
+            let mut sampler = crate::system_usage::Sampler::default();
+            loop {
+                let (back, u) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let u = sampler.sample();
+                        (sampler, u)
+                    })
+                    .await;
+                sampler = back;
+                let open = this
+                    .update(cx, |w, cx| {
+                        let open = w.usage_flyout_pinned
+                            || w.usage_trigger_hovered
+                            || w.usage_flyout_hovered;
+                        if open {
+                            w.usage = u;
+                            cx.notify();
+                        }
+                        open
+                    })
+                    .unwrap_or(false);
+                if !open {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+            }
+            flag.store(false, std::sync::atomic::Ordering::Relaxed);
+        })
+        .detach();
+    }
+    let usage_flyout = reveal_host(
+        div()
+            .id("sb-usage-flyout-host")
+            .flex_none()
+            .on_hover(hover_flag(cx, |w| &mut w.usage_flyout_hovered)),
+        "sb-usage-flyout-wrap",
+        arona_motion::SpringToken::Reveal,
+        usage_open,
+        USAGE_FLYOUT_H * ts() + 2.0,
+        Some(usage_card(&win.usage, s)),
+        || {},
+    );
+
     // Space switcher strip.
     let active_space_id = data.active_space_id;
     let can_delete_space = data.spaces.len() > 1;
@@ -569,6 +727,7 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
                 .tooltip(pal.tip(downloads_tip))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.downloads_flyout_pinned = !this.downloads_flyout_pinned;
+                    this.usage_flyout_pinned = false;
                     cx.notify();
                 }))
                 .child(icon(
@@ -599,9 +758,6 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
             .when(selected, |d| d.bg(selected_bg))
             .child(icon(glyph, 16.0, pal.icon))
     };
-    let active_is_easels = data
-        .active_tab()
-        .is_some_and(|t| arona_core::url_util::is_easels_url(&t.url));
     let has_profile_btn = data.profiles.len() > 1;
     let footer_row = div()
         .flex()
@@ -620,9 +776,14 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
         })
         .child(downloads_btn)
         .child(
-            tool("dock-easels", Icon::Easels, active_is_easels)
-                .tooltip(pal.tip("Easels (arona://easels)"))
-                .on_click(on_ctrl(cx, move |c, cx| c.open_easels_page(cx))),
+            tool("dock-usage", Icon::Activity, win.usage_flyout_pinned)
+                .on_hover(hover_flag(cx, |w| &mut w.usage_trigger_hovered))
+                .tooltip(pal.tip("System Usage"))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.usage_flyout_pinned = !this.usage_flyout_pinned;
+                    this.downloads_flyout_pinned = false;
+                    cx.notify();
+                })),
         )
         .child(
             tool(
@@ -651,7 +812,13 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
         .when(can_delete_space, |d| d.child(spaces_row))
         .child(footer_row);
     [
-        downloads_flyout.into_any_element(),
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(downloads_flyout)
+            .child(usage_flyout)
+            .into_any_element(),
         footer.into_any_element(),
     ]
 }

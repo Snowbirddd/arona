@@ -305,7 +305,25 @@ impl SiteInfoWindow {
             format!("{blocked_count} blocked on this tab")
         };
 
-        div()
+        let norm_host = host.trim().to_ascii_lowercase();
+        let norm_host = norm_host.strip_prefix("www.").unwrap_or(&norm_host).to_owned();
+        let site_rules: Vec<(usize, String)> = self
+            .controller
+            .read(cx)
+            .data
+            .adblock_rules
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, r)| {
+                let (rh, sel) = r.split_once("##")?;
+                let rh_norm = rh.trim().to_ascii_lowercase();
+                let rh_norm = rh_norm.strip_prefix("www.").unwrap_or(&rh_norm);
+                (rh_norm == norm_host && !sel.trim().is_empty())
+                    .then(|| (idx, sel.trim().to_owned()))
+            })
+            .collect();
+
+        let mut card = div()
             .flex()
             .flex_col()
             .gap(px(8.0))
@@ -399,8 +417,70 @@ impl SiteInfoWindow {
                             }))
                             .child("Element Picker"),
                     ),
-            )
-            .into_any_element()
+            );
+
+        if !site_rules.is_empty() {
+            let mut list = div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .pt(px(2.0))
+                .child(
+                    div()
+                        .text_size(spx(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(hex_rgba(theme.text_muted, 0.85))
+                        .child(SharedString::from(format!(
+                            "Picked filters on this site ({})",
+                            site_rules.len()
+                        ))),
+                );
+            for (rule_idx, sel) in site_rules.into_iter().take(6) {
+                list = list.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .px(px(7.0))
+                        .py(px(3.0))
+                        .rounded_md()
+                        .bg(hex_rgba(linear_ctrl(), 0.72))
+                        .border_1()
+                        .border_color(subtle_white(0.06))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(spx(10.5))
+                                .text_color(hex_rgba(theme.text_primary, 0.88))
+                                .child(SharedString::from(sel)),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("site-info-rm-rule-{rule_idx}")))
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded_sm()
+                                .text_size(spx(10.5))
+                                .text_color(hex_rgba(theme.text_muted, 0.88))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(subtle_white(0.10)).text_color(hex_rgba(theme.text_primary, 0.96)))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.controller.update(cx, |ctrl, cx| {
+                                        ctrl.remove_adblock_rule(rule_idx, cx);
+                                    });
+                                    cx.notify();
+                                }))
+                                .child(ctrl_svg(Icon::Close, 11.0, hex_rgba(theme.text_muted, 0.88))),
+                        ),
+                );
+            }
+            card = card.child(list);
+        }
+
+        card.into_any_element()
     }
 
     fn render_zoom_row(

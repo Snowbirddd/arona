@@ -19,6 +19,7 @@ pub mod drawer;
 pub mod inline_peek;
 pub mod overlays;
 pub mod sidebar;
+pub mod system_usage;
 
 pub use browser_window::BrowserWindow;
 pub use state::{BrowserController, SharedBrowser, hwnd_from_window};

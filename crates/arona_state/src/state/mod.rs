@@ -967,8 +967,24 @@ impl BrowserController {
         let vault_path = self.password_vault_path.clone();
         let sync_path = self.sync_config_path.clone();
         let exts = self.data.extensions.clone();
+        let snap_dir = arona_core::store::snapshots_dir_for_state(&self.store_path);
+        let live_snaps: std::collections::HashSet<String> =
+            self.data.tabs.keys().map(|id| id.0.to_string()).collect();
         let (tx, rx) = flume::bounded(1);
         std::thread::spawn(move || {
+            // Sweep MHTML snapshots whose tab no longer exists (e.g. left by a crash).
+            if let Ok(rd) = std::fs::read_dir(&snap_dir) {
+                for e in rd.flatten() {
+                    let p = e.path();
+                    let orphan = p.extension().is_some_and(|x| x == "mhtml")
+                        && p.file_stem()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(|s| !live_snaps.contains(s));
+                    if orphan {
+                        let _ = std::fs::remove_file(p);
+                    }
+                }
+            }
             let vault = PasswordVault::load_or_default(&vault_path);
             let sync_cfg = SyncConfig::load_or_default(&sync_path);
             let favs = preload_favicons(&cache_dir);

@@ -259,7 +259,25 @@ const REDDIT_BROWSING: &[PanelToggle<RedditControlPanelSettings>] = &[
 ];
 
 const PIXIV_ART: &[PanelToggle<PixivControlPanelSettings>] = &[
-    PanelToggle { id: "cppx-download", label: "Download button on artworks", desc: "Adds a Download button on artwork pages. Saves the original images. Animations save as a zip of frames.", get: |s| s.download_button, toggle: |s| s.download_button = !s.download_button },
+    PanelToggle { id: "cppx-download", label: "Download button on artworks", desc: "Adds a Download button on artwork pages. Shift+click on a multi-page work saves only the page in view. Animations save as a zip of frames.", get: |s| s.download_button, toggle: |s| s.download_button = !s.download_button },
+    PanelToggle { id: "cppx-griddl", label: "Quick download on thumbnails", desc: "Shows a small download icon when you hover a thumbnail on Home, Search, Bookmarks and artist pages.", get: |s| s.grid_download_button, toggle: |s| s.grid_download_button = !s.grid_download_button },
+    PanelToggle { id: "cppx-expand", label: "Expand multi-page works", desc: "Clicks \"See all\" for you on artwork pages.", get: |s| s.auto_expand_manga, toggle: |s| s.auto_expand_manga = !s.auto_expand_manga },
+    PanelToggle { id: "cppx-preview", label: "Hover preview", desc: "Shows a larger preview when you hover a thumbnail. Scroll the mouse wheel to flip pages. Off by default.", get: |s| s.hover_preview, toggle: |s| s.hover_preview = !s.hover_preview },
+    PanelToggle { id: "cppx-keys", label: "Keyboard shortcuts", desc: "On artwork pages: D download, B bookmark, Left/Right previous or next page, F fit to width.", get: |s| s.keyboard_shortcuts, toggle: |s| s.keyboard_shortcuts = !s.keyboard_shortcuts },
+];
+
+const PIXIV_BROWSE: &[PanelToggle<PixivControlPanelSettings>] = &[
+    PanelToggle { id: "cppx-badges", label: "Bookmark counts on thumbnails", desc: "Shows a star with the bookmark count. Loaded slowly in the background to avoid Pixiv limits.", get: |s| s.bookmark_badges, toggle: |s| s.bookmark_badges = !s.bookmark_badges },
+    PanelToggle { id: "cppx-noai", label: "Hide AI-generated works", desc: "Hides thumbnails marked as AI-generated.", get: |s| s.hide_ai_works, toggle: |s| s.hide_ai_works = !s.hide_ai_works },
+    PanelToggle { id: "cppx-nsfw", label: "Blur R-18 thumbnails", desc: "Blurs R-18 and R-18G thumbnails until you hover them.", get: |s| s.blur_nsfw, toggle: |s| s.blur_nsfw = !s.blur_nsfw },
+    PanelToggle { id: "cppx-jump", label: "Open external links directly", desc: "Skips Pixiv's link warning page (http and https links only).", get: |s| s.unwrap_jump_links, toggle: |s| s.unwrap_jump_links = !s.unwrap_jump_links },
+];
+
+const PIXIV_DECLUTTER: &[PanelToggle<PixivControlPanelSettings>] = &[
+    PanelToggle { id: "cppx-premium", label: "Hide Premium promos", desc: "Hides Pixiv Premium banners and links.", get: |s| s.hide_premium_upsells, toggle: |s| s.hide_premium_upsells = !s.hide_premium_upsells },
+    PanelToggle { id: "cppx-promos", label: "Hide ads and shop promos", desc: "Hides ads and BOOTH, FANBOX and Request promos.", get: |s| s.hide_promos, toggle: |s| s.hide_promos = !s.hide_promos },
+    PanelToggle { id: "cppx-related", label: "Hide Related Works", desc: "Hides the Related Works section on artwork pages.", get: |s| s.hide_related_works, toggle: |s| s.hide_related_works = !s.hide_related_works },
+    PanelToggle { id: "cppx-comments", label: "Hide comments", desc: "Hides the comments section on artwork pages.", get: |s| s.hide_comments, toggle: |s| s.hide_comments = !s.hide_comments },
 ];
 
 pub(super) fn render_pixiv_control_panel_section(
@@ -270,7 +288,7 @@ pub(super) fn render_pixiv_control_panel_section(
     let cfg = win.controller.read(cx).data.pixiv_control_panel.clone();
     render_panel_section(
         "Pixiv Tweaks",
-        "Download artworks from Pixiv. Reload open Pixiv tabs after changing. No extension needed.",
+        "Download artworks, browse faster and declutter Pixiv. Reload open Pixiv tabs after changing. No extension needed.",
         "cppx-enabled",
         "Pixiv Tweaks: On",
         "Pixiv Tweaks: Off",
@@ -279,7 +297,11 @@ pub(super) fn render_pixiv_control_panel_section(
         &cfg,
         |s| s.enabled,
         |s| s.enabled = !s.enabled,
-        &[("Artworks", PIXIV_ART)],
+        &[
+            ("Artworks & Downloads", PIXIV_ART),
+            ("Browsing & Filtering", PIXIV_BROWSE),
+            ("Declutter", PIXIV_DECLUTTER),
+        ],
         BrowserController::update_pixiv_control_panel,
         theme,
         cx,
