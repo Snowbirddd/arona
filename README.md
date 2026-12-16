@@ -8,31 +8,43 @@ A fast, zero-AI, zero-telemetry, sidebar-first desktop browser for Windows. Writ
 [GPUI](https://www.gpui.rs/) for the interface and spring-physics animation, and
 [Chromium Embedded Framework (CEF)](https://bitbucket.org/chromiumembedded/cef) for web pages.
 
-> Work in progress (v0.2). Windows only. The Android client is parked on the `android` branch.
+> Active development (**v0.4.0**). Primary target is Windows; an experimental Android client lives in `android/`, `crates/gpui_android`, and `crates/arona_android`.
 >
 > **Download:** grab `AronaSetup.exe` from the [latest release](https://github.com/Snowbirddd/arona/releases/latest). Installed copies update themselves.
 
 ## Features
 
 - **Spaces and profiles**: separate colour themes, cookies and storage per profile; favorites, pinned tabs,
-  nested folders, "Today" tabs with auto-archive, and Reopen Last Closed Tab.
-- **Split view** (2-4 panes), command bar (`Ctrl+T` / `Ctrl+L`), Peek and Mini Window floating windows.
-- **Built-in ad blocker**: network and cosmetic filtering, per-site pause, filter-list subscriptions,
-  your own rules, and a request log. No extension needed.
+  nested folders (keeping open tabs pinned cleanly when collapsed), inline tab renaming, "Today" tabs with
+  auto-archive, session snapshots, and Reopen Last Closed Tab.
+- **Split view, Peek & Command Bar**: 2–4 pane split view, scoped Command Bar (`Ctrl+T` / `Ctrl+L` with
+  `@tabs`, `@pins`, `@history`, `@closed` filters and `Ctrl+Shift+V` Paste & Go), in-window Peek popview
+  (`Ctrl+O` to expand to a full tab), and Mini Window (`Ctrl+Alt+N`).
+- **Built-in ad blocker**: network, video-ad, and cosmetic filtering, per-site pause, preset/regional/custom
+  filter-list subscriptions, a Live Rule Tester, Element Picker (persists picked rules to your list and displays
+  them right inside the Shield popover), and a request log. No extension needed.
+- **Built-in site tweaks**: native control panels for **X** (hide ads/Grok/clutter + video & GIF downloader),
+  **YouTube**, **Reddit**, and **Pixiv** (original-image & ugoira downloader with Shift+Click single-page mode,
+  grid quick-download, auto-expand "See all", hover preview lightbox, artwork hotkeys, bookmark count badges,
+  AI-work filter, R-18 blur, `jump.php` unwrapping, and declutter).
 - **Boosts**: per-site CSS, colour tints, Element Zapper and user JavaScript, plus userscripts.
-- **Passwords**: encrypted local vault (Windows DPAPI) with autofill, password generator, and import from
-  Chromium browsers, Firefox and Zen.
-- **Media**: mini player in the sidebar for tabs playing in the background, picture-in-picture, auto-PiP.
+- **Passwords**: encrypted local vault (Windows DPAPI) with Windows Hello re-auth, autofill, password
+  generator, and import from Chromium browsers, Firefox and Zen.
+- **Media**: mini player in the sidebar for tabs playing in the background, picture-in-picture, auto-PiP, and
+  `Alt+A` to jump to the playing audio tab.
+- **Layout, motion & System Usage**: 3 toolbar layouts (Single Toolbar, Multiple Toolbars, and 52 px Collapsed
+  Sidebar rail with optional hover-expand), floating hover link pill, monitor-adaptive **Smooth animations**
+  (high-Hz display cadence), OS reduced-motion support, custom themes & presets, and a live **System Usage**
+  (RAM, CPU, GPU VRAM) sidebar flyout.
+- **Performance & memory**: Slim CEF mode (on by default), dynamic RAM-aware live-tab budget, Sleep background
+  tabs with scroll-position restore, periodic working-set trimming, CPU limits, Game Mode, and coalesced
+  WebView resizing.
 - **Self-hosted sync**: end-to-end encrypted sync between your devices with your own server
   (`arona_sync_server`).
 - **Extensions**: Chrome Web Store extensions through CEF.
-- **Built-in site tweaks**: native control panels for X and YouTube (hide ads, Grok and other clutter), plus a
-  download button for videos and GIFs on X posts.
-- **Layout**: auto-hiding sidebar; when it is hidden the address bar moves up into the title bar. Custom themes,
-  character theme presets and adjustable favorite sizes.
-- **Performance**: game mode, efficiency mode, and an option to keep your open tabs across restarts.
-- **Self-updating**: signed updates from GitHub Releases, installed and restarted from inside the browser.
-- **First-run setup** and a reorganised Settings page.
+- **Self-updating**: ed25519-signed small updates (`arona.exe.gz` + `latest.json`) from GitHub Releases,
+  installed and restarted from inside the browser.
+- **First-run setup** and a responsive Settings page.
 
 No AI features, no telemetry, and Chromium's background services are switched off.
 
@@ -49,6 +61,7 @@ No AI features, no telemetry, and Chromium's background services are switched of
 | `crates/arona_ui` | Thin GPUI browser shell (`BrowserWindow`, `content_frame`, `sidebar`, `drawer`, inline Peek) |
 | `crates/arona_app` | The `arona` executable and bundled assets (icon, first-run setup page) |
 | `crates/arona_sync_server` | Self-hosted sync server |
+| `crates/gpui_android`, `crates/arona_android`, `android/` | Experimental Android GPUI platform & WebView client |
 | `installer/` | Self-extracting Windows installer scripts |
 | `docs/`, `PLAN.md` | Design notes and the feature plan |
 
@@ -129,13 +142,13 @@ CEF C++ build and the installer refuses an exe that contains your user folder:
 
 ```powershell
 scripts\build-release.ps1                                    # release exe + installer
-scripts\release-update.ps1 -Version 0.2.1 -Tag v0.2.1        # update payload and signed latest.json
-gh release create v0.2.1 dist\update\arona.exe.gz dist\update\latest.json dist\AronaSetup.exe `
+scripts\release-update.ps1 -Version 0.4.0 -Tag v0.4.0        # update payload and signed latest.json
+gh release create v0.4.0 dist\update\arona.exe.gz dist\update\latest.json dist\AronaSetup.exe `
     --repo Snowbirddd/arona --target <full sha> --latest
 ```
 
-Bump the version in `Cargo.toml` and in `$AppVersion` in `installer/install.ps1` first. Installed copies read
-`releases/latest/download/latest.json` to find updates.
+Bump the version in `Cargo.toml`, `APP_VERSION` in `crates/arona_core/src/updater.rs`, and `$AppVersion` in
+`installer/install.ps1` first. Installed copies read `releases/latest/download/latest.json` to find updates.
 
 ## Your data
 
@@ -145,8 +158,8 @@ Everything the browser stores about you lives outside the repository, in `%LOCAL
 
 ## Android
 
-The Android app (`android/`), its JNI bridge crate (`arona_ffi`) and the design notes were moved out of
-`main` for now. They are all still on the `android` branch.
+An experimental Android port lives in `android/`, `crates/gpui_android`, and `crates/arona_android` (using
+Android System WebView + JNI bridge). Windows remains the primary supported platform.
 
 ## Notes
 
