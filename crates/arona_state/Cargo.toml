@@ -10,8 +10,6 @@ arona_core = { path = "../arona_core" }
 arona_engine = { path = "../arona_engine" }
 arona_ui_kit = { path = "../arona_ui_kit" }
 gpui.workspace = true
-unicode-segmentation.workspace = true
-raw-window-handle.workspace = true
 parking_lot.workspace = true
 chrono.workspace = true
 dirs.workspace = true

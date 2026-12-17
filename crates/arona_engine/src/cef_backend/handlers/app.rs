@@ -555,38 +555,28 @@ wrap_app! {
                 Some(&CefString::from("67108864")),
             );
 
-            let slim_mode = super::super::is_slim_cef_mode();
-            let enabled_features: Cow<'static, str> = if slim_mode {
-                Cow::Owned(format!(
-                    "{BASE_ENABLED_FEATURES},RunVideoCaptureServiceInBrowserProcess"
-                ))
-            } else {
-                Cow::Owned(format!(
-                    "{BASE_ENABLED_FEATURES},PictureInPicture,AutoPictureInPictureForVideoPlayback"
-                ))
-            };
+            let enabled_features =
+                format!("{BASE_ENABLED_FEATURES},RunVideoCaptureServiceInBrowserProcess");
             cmd.append_switch_with_value(
                 Some(&CefString::from("enable-features")),
-                Some(&CefString::from(enabled_features.as_ref())),
+                Some(&CefString::from(enabled_features.as_str())),
             );
 
-            if slim_mode {
-                cmd.append_switch(Some(&CefString::from("process-per-site")));
-                cmd.append_switch_with_value(
-                    Some(&CefString::from("renderer-process-limit")),
-                    Some(&CefString::from("4")),
-                );
-                cmd.append_switch_with_value(
-                    Some(&CefString::from("js-flags")),
-                    Some(&CefString::from("--optimize-for-size --max-old-space-size=1024")),
-                );
-                cmd.append_switch_with_value(
-                    Some(&CefString::from("use-angle")),
-                    Some(&CefString::from("d3d11")),
-                );
-                cmd.append_switch(Some(&CefString::from("disable-vulkan")));
-                cmd.append_switch(Some(&CefString::from("disable-unsafe-swiftshader")));
-            }
+            cmd.append_switch(Some(&CefString::from("process-per-site")));
+            cmd.append_switch_with_value(
+                Some(&CefString::from("renderer-process-limit")),
+                Some(&CefString::from("8")),
+            );
+            cmd.append_switch_with_value(
+                Some(&CefString::from("js-flags")),
+                Some(&CefString::from("--max-old-space-size=1024")),
+            );
+            cmd.append_switch_with_value(
+                Some(&CefString::from("use-angle")),
+                Some(&CefString::from("d3d11")),
+            );
+            cmd.append_switch(Some(&CefString::from("disable-vulkan")));
+            cmd.append_switch(Some(&CefString::from("disable-unsafe-swiftshader")));
 
             // Load enabled Arona extensions natively into Chromium's MV3 runtime on browser startup.
             let is_browser_process = _process_type

@@ -5,7 +5,5 @@ chrome_elf.dll
 d3dcompiler_47.dll
 icudtl.dat
 libcef.dll
-libEGL.dll
-libGLESv2.dll
 resources.pak
 v8_context_snapshot.bin

@@ -185,6 +185,15 @@ fn sync_cef_runtime(manifest_dir: &Path, out_dir: &Path) {
         return;
     };
 
+    // Remove obsolete CEF runtime DLLs from older Chromium versions (e.g. CEF 150 separate ANGLE
+    // DLLs that conflict with CEF 158's statically linked ANGLE).
+    for obsolete in ["libEGL.dll", "libGLESv2.dll", "dxil.dll"] {
+        let stale = profile_dir.join(obsolete);
+        if stale.is_file() {
+            let _ = fs::remove_file(&stale);
+        }
+    }
+
     for name in load_manifest_list(manifest_dir, "cef-runtime-files.txt").unwrap_or_default() {
         let src = cef_dir.join(&name);
         if src.is_file() {

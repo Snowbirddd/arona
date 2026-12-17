@@ -101,7 +101,6 @@ fn render_rail_header(s: &Sb, cx: &Context<BrowserWindow>) -> [AnyElement; 3] {
                 fav_icon,
                 is_visible,
                 is_focused,
-                !is_loaded,
                 true,
                 cx,
             )
@@ -353,7 +352,7 @@ pub(super) fn render(
                     })
                 })
                 .cursor_pointer()
-                .tooltip(pal.tip(super::tab_tooltip_for(s, tab, false)));
+                .tooltip(pal.tip(super::tab_tooltip_for(s, tab)));
             tab_drag(tile, tid, tab.display_title().to_owned(), s, cx)
                 .drag_over::<DraggedTab>(move |style, _, _, _| {
                     style.border_color(pal.accent).bg(pal.chip)

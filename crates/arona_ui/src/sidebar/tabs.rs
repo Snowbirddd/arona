@@ -22,11 +22,6 @@ fn build_bulk_tab_context_menu(
             format!("New Folder with {n} Tabs"),
             ContextMenuAction::NewFolderWithTabs(ids.clone()),
         ),
-        ContextMenuItem::new(
-            Icon::Moon,
-            "Sleep Tabs",
-            ContextMenuAction::SleepTabs(ids.clone()),
-        ),
     ];
     for (sid, name) in all_spaces {
         if *sid == current_space_id {
@@ -37,7 +32,7 @@ fn build_bulk_tab_context_menu(
             format!("Move to Space \"{name}\""),
             ContextMenuAction::MoveTabsToSpace(ids.clone(), *sid),
         );
-        items.push(if items.len() == 3 {
+        items.push(if items.len() == 2 {
             item.with_separator()
         } else {
             item
@@ -93,7 +88,6 @@ fn build_tab_context_menu(
     tab: &Tab,
     is_pinned: bool,
     is_fav: bool,
-    (can_sleep, never_hibernate): (bool, bool),
     folders: &[(FolderId, String)],
     current_space_id: SpaceId,
     all_spaces: &[(SpaceId, String)],
@@ -158,24 +152,6 @@ fn build_tab_context_menu(
         ),
     ]);
     items.extend(open_items(tab));
-    if can_sleep {
-        items.push(ContextMenuItem::new(
-            Icon::Moon,
-            "Hibernate Tab",
-            ContextMenuAction::SleepTabs(vec![tid]),
-        ));
-    }
-    if !arona_core::url_util::is_internal_page_url(&tab.url) {
-        items.push(ContextMenuItem::new(
-            Icon::Moon,
-            if never_hibernate {
-                "Allow Hibernating This Site"
-            } else {
-                "Never Hibernate This Site"
-            },
-            ContextMenuAction::ToggleNeverHibernate(tab.url.clone()),
-        ));
-    }
     if tab.is_playing_audio || tab.media_title.is_some() {
         items.push(ContextMenuItem::new(
             Icon::Pip,
@@ -271,12 +247,10 @@ fn render_rail_tab_tile(
     is_pinned: bool,
     cx: &Context<BrowserWindow>,
 ) -> Option<AnyElement> {
-    let (tab, favicon, is_loaded) = s.entry(tid)?;
+    let (tab, favicon, _is_loaded) = s.entry(tid)?;
     let pal = s.pal;
     let is_visible = s.visible_ids.contains(&tid);
     let is_focused = s.ctrl.data.active_tab_id() == Some(tid);
-    let is_sleeping =
-        !is_loaded && (is_pinned || !arona_core::url_util::is_internal_page_url(&tab.url));
     let id_prefix = format!("rail-{}-{}", if is_pinned { "pin" } else { "today" }, tid.0);
 
     Some(
@@ -288,7 +262,6 @@ fn render_rail_tab_tile(
             favicon,
             is_visible,
             is_focused,
-            is_sleeping,
             false,
             cx,
         )
@@ -324,12 +297,8 @@ fn render_rail_tab_tile(
                 let mut folders = Vec::new();
                 collect_folders(&space.pinned, &mut folders);
                 let is_fav = c.data.favorites.iter().any(|f| f.tab_id == tid);
-                let sleep = (
-                    c.can_sleep_tab(tid),
-                    c.data.is_hibernation_excluded(&tab.url),
-                );
                 let items = build_tab_context_menu(
-                    tab, is_pinned, is_fav, sleep, &folders, space.id, &spaces,
+                    tab, is_pinned, is_fav, &folders, space.id, &spaces,
                 );
                 this.controller
                     .update(cx, |c, cx| c.open_context_menu(pos, items, cx));
@@ -1377,21 +1346,18 @@ fn tab_row(
     is_pinned: bool,
     cx: &Context<BrowserWindow>,
 ) -> Option<AnyElement> {
-    let (tab, favicon, is_loaded) = s.entry(tid)?;
+    let (tab, favicon, _is_loaded) = s.entry(tid)?;
     let pal = s.pal;
     let id_prefix = format!("{}-tab-{}", if is_pinned { "pin" } else { "today" }, tid.0);
     let title = tab.display_title();
     let is_visible = s.visible_ids.contains(&tid);
     let is_focused = s.ctrl.data.active_tab_id() == Some(tid);
     let is_selected = win.selected_tabs.contains(&tid);
-    // Sleeping = no live view; internal arona:// pages never have one, so they don't count.
-    let is_sleeping =
-        !is_loaded && (is_pinned || !arona_core::url_util::is_internal_page_url(&tab.url));
     let row_tip = {
         let weak = cx.weak_entity();
         let (bg, border, fg) = pal.tip_rgb;
         text_tooltip_gated(
-            super::tab_tooltip_for(s, tab, is_sleeping),
+            super::tab_tooltip_for(s, tab),
             move |cx| {
                 weak.upgrade()
                     .is_none_or(|w| w.read(cx).row_actions_hovered != Some(tid))
@@ -1413,13 +1379,7 @@ fn tab_row(
         }
     };
 
-    let text_alpha = if is_visible {
-        1.0
-    } else if is_sleeping {
-        0.6
-    } else {
-        0.9
-    };
+    let text_alpha = if is_visible { 1.0 } else { 0.9 };
 
     // Active row: raised surface + 1px accent border. Split partners on screen get the surface
     // only; a multi-selection is an accent tint (bordered only when it is also the active row).
@@ -1516,12 +1476,8 @@ fn tab_row(
                     let mut folders = Vec::new();
                     collect_folders(&space.pinned, &mut folders);
                     let is_fav = c.data.favorites.iter().any(|f| f.tab_id == tid);
-                    let sleep = (
-                        c.can_sleep_tab(tid),
-                        c.data.is_hibernation_excluded(&tab.url),
-                    );
                     build_tab_context_menu(
-                        tab, is_pinned, is_fav, sleep, &folders, space.id, &spaces,
+                        tab, is_pinned, is_fav, &folders, space.id, &spaces,
                     )
                 };
                 this.controller
@@ -1572,7 +1528,6 @@ fn tab_row(
         .child(
             div()
                 .flex_none()
-                .when(is_sleeping, |d| d.opacity(0.4))
                 .child(render_site_icon(
                     SharedString::from(format!("{id_prefix}-spin")),
                     favicon,

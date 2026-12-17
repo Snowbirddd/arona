@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.1
+
+### Engine & Performance
+- **Chromium 158 (CEF 158.0.7) Upgrade:** Upgraded the bundled Chromium engine from `150.0.14` to `158.0.7` (`chromium-158.0.8127.108`) with proprietary media codecs (H.264/AAC/MP3), removed obsolete CEF 150 DLLs (`libEGL.dll`, `libGLESv2.dll`, `dxil.dll`) from the runtime manifests, and added automatic stale-DLL cleanup on upgrade in `installer/install.ps1` and `crates/arona_app/build.rs`. *(Full `AronaSetup.exe` install required for this upgrade due to the new `libcef.dll` runtime.)*
+- **Always-On Slim Chromium & Heavy-Site Tuning:** Made Slim Chromium engine mode unconditional (removing the Settings toggle), dropped `--optimize-for-size` from V8 `--js-flags`, and raised `--renderer-process-limit` from `4` to `8` so heavy JS sites stay responsive while keeping ~900 MB RAM savings.
+
+### Removals & Cleanup
+- **Removed Tab Sleeping & MHTML Snapshots:** Completely removed automatic and manual tab sleeping, dynamic `ram_tab_budget` eviction, MHTML snapshot caching, scroll-restore hooks, and their Settings/context-menu controls.
+- **Dependency & Codebase Diet:** Removed 11 unused crate dependencies across `arona_ui`, `arona_state`, and `arona_pages`, cleaned up dead `slim_cef_mode` and `hibernation_excluded_hosts` state/sync fields, and replaced hand-rolled query percent-encoding with `url::form_urlencoded`.
+
 ## 0.4.0
 
 ### New Features

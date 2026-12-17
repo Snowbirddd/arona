@@ -103,17 +103,6 @@ fn resize_flush_tx() -> &'static std::sync::mpsc::Sender<(Arc<CefSharedState>, T
 
 static CEF_STARTUP_EXT_DIRS: OnceLock<Vec<String>> = OnceLock::new();
 static CEF_STARTUP_EXT_KEYS: OnceLock<HashSet<String>> = OnceLock::new();
-pub(super) static CEF_SLIM_MODE: OnceLock<bool> = OnceLock::new();
-
-/// Configures whether CEF runs in slim memory/process mode (defaults to `true`; call before `initialize()`).
-pub fn set_slim_cef_mode(enabled: bool) {
-    let _ = CEF_SLIM_MODE.set(enabled);
-}
-
-pub(super) fn is_slim_cef_mode() -> bool {
-    CEF_SLIM_MODE.get().copied().unwrap_or(true)
-}
-
 const _: () = {
     assert!(crate::page_menu_cmd::BACK == cef::sys::cef_menu_id_t::MENU_ID_BACK as i32);
     assert!(crate::page_menu_cmd::FORWARD == cef::sys::cef_menu_id_t::MENU_ID_FORWARD as i32);
@@ -373,84 +362,6 @@ fn normalize_cookie_host(raw: &str) -> String {
         .to_ascii_lowercase()
 }
 
-static SNAPSHOT_MSG_ID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
-/// DevTools observer registrations must outlive the call; dropped when the result arrives.
-static SNAPSHOT_REGS: OnceLock<Mutex<HashMap<i32, SendSync<Registration>>>> = OnceLock::new();
-
-wrap_dev_tools_message_observer! {
-    struct SnapshotObserver {
-        dest: PathBuf,
-        browser: SendSync<Browser>,
-        msg_id: i32,
-        done: Arc<AtomicBool>,
-    }
-
-    impl DevToolsMessageObserver {
-        fn on_dev_tools_method_result(
-            &self,
-            _browser: Option<&mut Browser>,
-            message_id: i32,
-            success: i32,
-            result: Option<&[u8]>,
-        ) {
-            if message_id != self.msg_id {
-                return;
-            }
-            if success != 0
-                && let Some(bytes) = result
-                && let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes)
-                && let Some(data) = v.get("data").and_then(|d| d.as_str())
-            {
-                let _ = std::fs::write(&self.dest, data);
-            }
-            if !self.done.swap(true, Ordering::SeqCst)
-                && let Some(host) = self.browser.0.host()
-            {
-                host.close_browser(1);
-            }
-            if let Some(regs) = SNAPSHOT_REGS.get() {
-                regs.lock().remove(&message_id);
-            }
-        }
-    }
-}
-
-wrap_task! {
-    struct SnapshotTask {
-        dest: PathBuf,
-        browser: SendSync<Browser>,
-        done: Arc<AtomicBool>,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            let Some(host) = self.browser.0.host() else {
-                return;
-            };
-            let msg_id = SNAPSHOT_MSG_ID.fetch_add(1, Ordering::SeqCst);
-            let mut observer = SnapshotObserver::new(
-                self.dest.clone(),
-                SendSync(self.browser.0.clone()),
-                msg_id,
-                Arc::clone(&self.done),
-            );
-            let reg = host.add_dev_tools_message_observer(Some(&mut observer));
-            if let Some(reg) = reg {
-                SNAPSHOT_REGS
-                    .get_or_init(|| Mutex::new(HashMap::new()))
-                    .lock()
-                    .insert(msg_id, SendSync(reg));
-            }
-            let method = CefString::from("Page.captureSnapshot");
-            if host.execute_dev_tools_method(msg_id, Some(&method), None) == 0
-                && !self.done.swap(true, Ordering::SeqCst)
-            {
-                host.close_browser(1);
-            }
-        }
-    }
-}
-
 wrap_task! {
     struct ClearSiteCookiesTask {
         host: String,
@@ -552,8 +463,8 @@ fn remove_dir_quietly(path: &Path) {
     let _ = std::fs::remove_dir(path);
 }
 
-/// Quietly removes unused Chromium telemetry/ML directories (and `DawnWebGPUCache` in slim mode).
-fn prune_obsolete_cef_dirs(user_data_dir: &Path, slim_mode: bool) {
+/// Quietly removes unused Chromium telemetry/ML directories (and `DawnWebGPUCache`).
+fn prune_obsolete_cef_dirs(user_data_dir: &Path) {
     for dir_name in OBSOLETE_CEF_TELEMETRY_DIRS {
         remove_dir_quietly(&user_data_dir.join(dir_name));
     }
@@ -573,9 +484,7 @@ fn prune_obsolete_cef_dirs(user_data_dir: &Path, slim_mode: bool) {
         for dir_name in OBSOLETE_CEF_TELEMETRY_DIRS {
             remove_dir_quietly(&profile_dir.join(dir_name));
         }
-        if slim_mode {
-            remove_dir_quietly(&profile_dir.join("DawnWebGPUCache"));
-        }
+        remove_dir_quietly(&profile_dir.join("DawnWebGPUCache"));
     }
 }
 
@@ -704,9 +613,8 @@ impl CefEngine {
                 Some(&mut ext_factory),
             );
             let prune_dir = user_data_dir.clone();
-            let slim_mode = is_slim_cef_mode();
             std::thread::spawn(move || {
-                prune_obsolete_cef_dirs(&prune_dir, slim_mode);
+                prune_obsolete_cef_dirs(&prune_dir);
             });
             let _ = self.shared.tx.send(WebEvent::EnvironmentReady);
         } else {
@@ -1453,40 +1361,6 @@ impl WebEngine for CefEngine {
         }
     }
 
-    fn snapshot_and_close(&self, tab_id: TabId, dest: &Path) {
-        let live_opt = self.shared.views.lock().remove(&tab_id);
-        let Some(live) = live_opt else {
-            return;
-        };
-        let Some(host) = live.browser.0.host() else {
-            return;
-        };
-        apply_browser_bounds(&host, WebRect::default(), false, None);
-        if let Some(parent) = dest.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let _ = std::fs::remove_file(dest);
-        let done = Arc::new(AtomicBool::new(false));
-        let browser = live.browser.0.clone();
-        let mut task = SnapshotTask::new(
-            dest.to_path_buf(),
-            SendSync(browser.clone()),
-            Arc::clone(&done),
-        );
-        let _ = post_task(ThreadId::UI, Some(&mut task));
-        // Safety net: never leak a view if the DevTools result never arrives.
-        let browser = SendSync(browser);
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(10));
-            if !done.swap(true, Ordering::SeqCst)
-                && let Some(host) = browser.0.host()
-            {
-                host.close_browser(1);
-            }
-        });
-        schedule_working_set_trim();
-    }
-
     fn update_adblock(&self, engine: Arc<AdblockEngine>) {
         *self.shared.adblock.write() = engine;
     }
@@ -1942,15 +1816,10 @@ fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{is_slim_cef_mode, prune_obsolete_cef_dirs};
+    use super::prune_obsolete_cef_dirs;
 
     #[test]
-    fn slim_mode_defaults_to_true() {
-        assert!(is_slim_cef_mode());
-    }
-
-    #[test]
-    fn prune_obsolete_cef_dirs_cleans_telemetry_and_respects_slim_mode() {
+    fn prune_obsolete_cef_dirs_cleans_telemetry_and_dawn_cache() {
         let root = std::env::temp_dir().join(format!("arona_cef_prune_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let prof = root.join("profile_Default");
@@ -1962,15 +1831,11 @@ mod tests {
         std::fs::create_dir_all(prof.join("Extensions")).unwrap();
         std::fs::write(prof.join("DawnWebGPUCache").join("index"), b"x").unwrap();
 
-        prune_obsolete_cef_dirs(&root, false);
+        prune_obsolete_cef_dirs(&root);
         assert!(!root.join("Safe Browsing").exists());
         assert!(!prof.join("segmentation_platform").exists());
         assert!(!prof.join("OptimizationGuideModelsManifest").exists());
         assert!(!prof.join("JumpListIconsMostVisited").exists());
-        assert!(prof.join("DawnWebGPUCache").exists());
-        assert!(prof.join("Extensions").exists());
-
-        prune_obsolete_cef_dirs(&root, true);
         assert!(!prof.join("DawnWebGPUCache").exists());
         assert!(prof.join("Extensions").exists());
 

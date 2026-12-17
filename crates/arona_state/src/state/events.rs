@@ -350,13 +350,6 @@ impl BrowserController {
             }
             ContextMenuAction::ReopenClosedTab => self.reopen_last_archived(cx),
             ContextMenuAction::NewFolderWithTabs(ids) => self.new_folder_with_tabs(&ids, cx),
-            ContextMenuAction::SleepTabs(ids) => self.sleep_tabs(&ids, cx),
-            ContextMenuAction::ToggleNeverHibernate(url) => {
-                if !self.data.remove_hibernation_excluded_host(&url) {
-                    self.data.add_hibernation_excluded_host(&url);
-                }
-                self.mark_dirty(cx);
-            }
             ContextMenuAction::CloseTabs(ids) => {
                 for &id in &ids {
                     self.tab_init_script_hashes.remove(&id);
@@ -681,7 +674,6 @@ impl BrowserController {
             BrowserAction::ClearTodayTabs => self.clear_today_tabs(cx),
             BrowserAction::DuplicateTab => self.duplicate_active_tab(cx),
             BrowserAction::CloseDuplicateTabs => self.close_duplicate_tabs(cx),
-            BrowserAction::SleepInactiveTabs => self.sleep_all_inactive_tabs(cx),
             BrowserAction::CopyAllTabUrls => self.copy_all_tab_urls(cx),
             BrowserAction::ReopenClosedTab => self.reopen_last_archived(cx),
             BrowserAction::SaveSessionSnapshot => self.save_session_snapshot(cx),

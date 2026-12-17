@@ -74,21 +74,12 @@ impl BrowserController {
                 .profile(profile_id)
                 .unwrap_or_else(|| self.data.active_profile())
                 .clone();
-            let mut init_script = self.build_init_script_for_url(&tab_url);
-            let mut initial_url = tab_url;
-            if self.slept_tabs.remove(&tab_id) {
-                init_script.insert_str(0, "window.__aronaWake=1;
-");
-                let snap = self.snapshot_path(tab_id);
-                if snap.exists() {
-                    initial_url = arona_engine::snapshot_url(&snap, &initial_url);
-                }
-            }
+            let init_script = self.build_init_script_for_url(&tab_url);
             let cfg = WebViewConfig {
                 tab_id,
                 profile_name: profile.webview_profile,
                 incognito: profile.incognito,
-                initial_url,
+                initial_url: tab_url,
                 bg_rgb,
                 init_script,
             };
@@ -106,44 +97,6 @@ impl BrowserController {
                 }
             }
         }
-        self.enforce_live_tab_cap();
-    }
-
-    /// Caps total live Chromium views to keep RAM bounded on heavy multi-tab sessions.
-    pub fn enforce_live_tab_cap(&mut self) {
-        if !self.data.tab_sleep_enabled {
-            return;
-        }
-        let (_, ceiling) = self.data.tab_sleep_limits();
-        let max_live = ceiling.min(ram_tab_budget());
-        let live_tabs: Vec<TabId> = self
-            .data
-            .tabs
-            .keys()
-            .copied()
-            .filter(|&tid| self.engine.has_view(tid) && !self.is_pip_tab(tid))
-            .collect();
-        for tid in self.data.lru_evict_candidates(&live_tabs, max_live) {
-            self.suspend_tab_view(tid);
-        }
-    }
-
-    /// Puts background tabs that have been idle long enough to sleep, then applies the cap.
-    pub fn sleep_idle_tabs(&mut self) {
-        let (idle_mins, _) = self.data.tab_sleep_limits();
-        for tid in self.data.idle_sleep_candidates(Utc::now(), idle_mins) {
-            if self.engine.has_view(tid) {
-                self.suspend_tab_view(tid);
-            }
-        }
-        self.enforce_live_tab_cap();
-    }
-
-    pub fn set_tab_sleep_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.data.tab_sleep_enabled = enabled;
-        self.sleep_idle_tabs();
-        self.mark_dirty(cx);
-        cx.notify();
     }
 
     pub fn set_restore_tabs(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -209,20 +162,6 @@ impl BrowserController {
         cx.notify();
     }
 
-    pub fn set_slim_cef_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.data.slim_cef_mode = enabled;
-        self.mark_dirty(cx);
-        cx.notify();
-        self.show_toast(
-            if enabled {
-                "Slim Chromium engine enabled (restart Arona to apply)"
-            } else {
-                "Standard Chromium engine enabled (restart Arona to apply)"
-            },
-            cx,
-        );
-    }
-
     /// Watches for games every two seconds (see `game_mode`).
     pub fn start_game_mode_monitor(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
@@ -261,17 +200,9 @@ impl BrowserController {
         }
         if running {
             crate::game_mode::set_yield(true);
-            self.sleep_idle_tabs();
         } else {
             crate::game_mode::set_yield(false);
         }
-    }
-
-    pub fn set_tab_sleep_timeout_mins(&mut self, minutes: u32, cx: &mut Context<Self>) {
-        self.data.tab_sleep_timeout_mins = minutes;
-        self.sleep_idle_tabs();
-        self.mark_dirty(cx);
-        cx.notify();
     }
 
     pub fn set_cpu_core_limit(&mut self, cores: u32, cx: &mut Context<Self>) {
@@ -286,31 +217,6 @@ impl BrowserController {
         crate::game_mode::apply_cpu_limits(self.data.cpu_core_limit, self.data.cpu_usage_cap_pct);
         self.mark_dirty(cx);
         cx.notify();
-    }
-
-    /// Suspends an idle renderer view while preserving the tab's full back/forward stack.
-    pub fn suspend_tab_view(&mut self, tab_id: TabId) {
-        if self.is_pip_tab(tab_id) {
-            return;
-        }
-        if let Some(tab) = self.data.tabs.get_mut(&tab_id) {
-            tab.mark_history_suspended();
-        }
-        self.slept_tabs.insert(tab_id);
-        let snap = self
-            .data
-            .tabs
-            .get(&tab_id)
-            .filter(|t| !t.is_loading && t.url.starts_with("http"))
-            .map(|_| self.snapshot_path(tab_id));
-        match snap {
-            Some(path) => self.engine.snapshot_and_close(tab_id, &path),
-            None => self.engine.close_view(tab_id),
-        }
-    }
-
-    fn snapshot_path(&self, tab_id: TabId) -> std::path::PathBuf {
-        arona_core::store::snapshots_dir_for_state(&self.store_path).join(format!("{}.mhtml", tab_id.0))
     }
 
     /// Navigates back in `tab_id`, seamlessly stepping through preserved pre-suspension history.
@@ -654,8 +560,6 @@ impl BrowserController {
         {
             self.pending_password_save = None;
         }
-        let _ = std::fs::remove_file(self.snapshot_path(tab_id));
-        self.slept_tabs.remove(&tab_id);
         let outcome = if switch_fallback {
             self.data.close_tab(tab_id)
         } else {
@@ -2194,29 +2098,6 @@ impl BrowserController {
         self.show_toast(msg, cx);
     }
 
-    /// Immediately hibernates every eligible live background tab to free RAM.
-    pub fn sleep_all_inactive_tabs(&mut self, cx: &mut Context<Self>) {
-        let candidates: Vec<TabId> = self
-            .data
-            .tabs
-            .keys()
-            .copied()
-            .filter(|&tid| self.engine.has_view(tid) && self.data.can_hibernate(tid))
-            .collect();
-        let count = candidates.len();
-        for tid in candidates {
-            self.suspend_tab_view(tid);
-        }
-        let msg = if count == 0 {
-            "No inactive tabs to sleep".to_owned()
-        } else if count == 1 {
-            "Put 1 background tab to sleep".to_owned()
-        } else {
-            format!("Put {count} background tabs to sleep")
-        };
-        self.show_toast(msg, cx);
-    }
-
     /// Copies the URLs of all open Today tabs in the active Space to the clipboard.
     pub fn copy_all_tab_urls(&mut self, cx: &mut Context<Self>) {
         let Some(space) = self.data.active_space() else {
@@ -2705,22 +2586,6 @@ impl BrowserController {
         self.show_toast(format!("Closed {n} tab{plural} (Ctrl+Shift+T to reopen)"), cx);
     }
 
-    /// A live tab "Hibernate Tab" may suspend: the core hibernation guard plus not PiP.
-    pub fn can_sleep_tab(&self, tab_id: TabId) -> bool {
-        self.engine.has_view(tab_id) && !self.is_pip_tab(tab_id) && self.data.can_hibernate(tab_id)
-    }
-
-    /// Suspends every eligible tab in `ids` (see [`Self::can_sleep_tab`]).
-    pub fn sleep_tabs(&mut self, ids: &[TabId], cx: &mut Context<Self>) {
-        for &id in ids {
-            if self.can_sleep_tab(id) {
-                self.suspend_tab_view(id);
-            }
-        }
-        self.mark_dirty(cx);
-        cx.notify();
-    }
-
     /// Closes each tab through the single-tab close path (pinned/favorite tabs step away and stay),
     /// closing the active tab last so its fallback lands on a tab that survives.
     pub fn close_tabs(&mut self, mut ids: Vec<TabId>, cx: &mut Context<Self>) {
@@ -2790,22 +2655,4 @@ fn first_run_setup_url() -> Option<String> {
     let s = canon.to_string_lossy().replace('\\', "/");
     let s = s.strip_prefix("//?/").unwrap_or(&s).replace(' ', "%20");
     Some(format!("file:///{s}"))
-}
-
-/// How many tabs may stay loaded given free physical RAM: ~350 MB per tab, keeping ~1.5 GB spare,
-/// never below 3. Re-evaluated on every cap pass, so the limit follows memory pressure.
-fn ram_tab_budget() -> usize {
-    #[cfg(windows)]
-    {
-        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-        let mut st = MEMORYSTATUSEX {
-            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
-            ..Default::default()
-        };
-        if unsafe { GlobalMemoryStatusEx(&mut st) }.is_ok() {
-            let free_mb = (st.ullAvailPhys / (1024 * 1024)) as usize;
-            return (free_mb.saturating_sub(1500) / 350).max(3);
-        }
-    }
-    usize::MAX
 }

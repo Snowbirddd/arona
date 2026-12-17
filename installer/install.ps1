@@ -13,7 +13,7 @@
 $ErrorActionPreference = 'Stop'
 
 $AppName = 'Arona'
-$AppVersion = '0.4.0'
+$AppVersion = '0.4.1'
 $Publisher = 'Arona'
 $ExeSource = Join-Path $SourceDir 'arona.exe'
 $IcoSource = Join-Path $SourceDir 'arona.ico'
@@ -61,17 +61,19 @@ $DefaultCefRuntimeFiles = @(
     'd3dcompiler_47.dll',
     'icudtl.dat',
     'libcef.dll',
-    'libEGL.dll',
-    'libGLESv2.dll',
     'resources.pak',
     'v8_context_snapshot.bin'
 )
 $DefaultCefWebGpuFiles = @(
     'dxcompiler.dll',
-    'dxil.dll',
     'vk_swiftshader.dll',
     'vk_swiftshader_icd.json',
     'vulkan-1.dll'
+)
+$ObsoleteCefFiles = @(
+    'libEGL.dll',
+    'libGLESv2.dll',
+    'dxil.dll'
 )
 $DefaultCefLocales = @('en-US.pak')
 
@@ -79,6 +81,15 @@ $DefaultCefLocales = @('en-US.pak')
 $CefRuntimeFiles = Read-ManifestList (Join-Path $SourceDir 'cef-runtime-files.txt') $DefaultCefRuntimeFiles
 $CefWebGpuFiles = Read-ManifestList (Join-Path $SourceDir 'cef-webgpu-files.txt') $DefaultCefWebGpuFiles
 $CefLocales = Read-ManifestList (Join-Path $SourceDir 'cef-locales.txt') $DefaultCefLocales
+
+# Remove obsolete CEF runtime DLLs from prior Chromium versions (e.g. CEF 150 separate ANGLE DLLs
+# that break Chromium 158 renderer/autofill startup if left beside libcef.dll).
+foreach ($obsoleteFile in $ObsoleteCefFiles) {
+    $obsoletePath = Join-Path $InstallDir $obsoleteFile
+    if (Test-Path -LiteralPath $obsoletePath) {
+        Remove-Item -LiteralPath $obsoletePath -Force -ErrorAction SilentlyContinue
+    }
+}
 
 foreach ($cefFile in $CefRuntimeFiles) {
     $srcPath = Join-Path $SourceDir $cefFile

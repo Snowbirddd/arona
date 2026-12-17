@@ -50,8 +50,6 @@ pub enum ContextMenuAction {
     CloseTabsAbove(TabId),
     ReopenClosedTab,
     NewFolderWithTabs(Vec<TabId>),
-    SleepTabs(Vec<TabId>),
-    ToggleNeverHibernate(String),
     CloseTabs(Vec<TabId>),
     SetTabsPinned(Vec<TabId>, bool),
     MoveTabsToSpace(Vec<TabId>, SpaceId),

@@ -440,8 +440,6 @@ impl BrowserWindow {
                     cx.background_executor().timer(Duration::from_secs(60)).await;
                     let res = ctrl_timer.update(cx, |ctrl, _cx| {
                         let now = Utc::now();
-                        // Hibernate idle background non-audio tabs to save RAM/CPU.
-                        ctrl.sleep_idle_tabs();
                         ctrl.auto_check_for_updates_once(_cx);
                         if arona_core::filter_lists::auto_refresh_due(now) {
                             ctrl.refresh_filter_lists(None, false, _cx);

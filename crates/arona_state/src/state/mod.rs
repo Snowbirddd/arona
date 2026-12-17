@@ -560,7 +560,7 @@ pub struct BrowserController {
     pub zap_armed: Option<(TabId, String)>,
     pub peek_sessions: HashMap<TabId, PeekSession>,
     /// Tabs whose view was put to sleep; their next view gets `__aronaWake` so the page restores scroll.
-    pub slept_tabs: std::collections::HashSet<TabId>,
+    /// Live tab view state (no longer sleeps tabs automatically).
     /// Active in-window link Peek popview (never spawns a secondary OS window).
     pub inline_peek: Option<InlinePeekState>,
     pub(super) inline_peek_seq: u64,
@@ -805,7 +805,6 @@ impl BrowserController {
             pending_sync_pairing: None,
             zap_armed: None,
             peek_sessions: HashMap::new(),
-            slept_tabs: std::collections::HashSet::new(),
             inline_peek: None,
             inline_peek_seq: 0,
             inline_overlay: None,
@@ -967,24 +966,8 @@ impl BrowserController {
         let vault_path = self.password_vault_path.clone();
         let sync_path = self.sync_config_path.clone();
         let exts = self.data.extensions.clone();
-        let snap_dir = arona_core::store::snapshots_dir_for_state(&self.store_path);
-        let live_snaps: std::collections::HashSet<String> =
-            self.data.tabs.keys().map(|id| id.0.to_string()).collect();
         let (tx, rx) = flume::bounded(1);
         std::thread::spawn(move || {
-            // Sweep MHTML snapshots whose tab no longer exists (e.g. left by a crash).
-            if let Ok(rd) = std::fs::read_dir(&snap_dir) {
-                for e in rd.flatten() {
-                    let p = e.path();
-                    let orphan = p.extension().is_some_and(|x| x == "mhtml")
-                        && p.file_stem()
-                            .and_then(|s| s.to_str())
-                            .is_some_and(|s| !live_snaps.contains(s));
-                    if orphan {
-                        let _ = std::fs::remove_file(p);
-                    }
-                }
-            }
             let vault = PasswordVault::load_or_default(&vault_path);
             let sync_cfg = SyncConfig::load_or_default(&sync_path);
             let favs = preload_favicons(&cache_dir);
@@ -1337,19 +1320,9 @@ impl BrowserController {
             js.push('\n');
             js.push_str(&panel_js);
         }
-        js.push('\n');
-        js.push_str(SCROLL_RESTORE_JS);
         js
     }
 }
-
-/// Remembers the scroll offset per page and, when `window.__aronaWake` is set (view re-created after
-/// sleeping), scrolls back to it once the page has content. Top frame only.
-// ponytail: localStorage on the site's own origin; retries ~3s then gives up on late-loading pages.
-const SCROLL_RESTORE_JS: &str = r#"(function(){try{if(window.top!==window)return;var K='__aronaSy',t=0;
-addEventListener('scroll',function(){if(t)return;t=setTimeout(function(){t=0;try{localStorage.setItem(K,JSON.stringify({u:location.href,y:scrollY}))}catch(e){}},400)},{passive:true});
-if(!window.__aronaWake)return;window.__aronaWake=0;var s=JSON.parse(localStorage.getItem(K)||'null');
-if(!s||s.u!==location.href||!(s.y>0))return;var n=0,iv=setInterval(function(){scrollTo(0,s.y);if(Math.abs(scrollY-s.y)<4||++n>12)clearInterval(iv)},250)}catch(e){}})();"#;
 
 fn has_folder_in_nodes(nodes: &[SidebarNode], target_id: FolderId) -> bool {
     for node in nodes {

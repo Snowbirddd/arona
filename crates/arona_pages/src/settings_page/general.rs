@@ -401,53 +401,20 @@ pub(super) fn render_performance_section(
     cx: &mut Context<PagesView>,
 ) -> AnyElement {
     let (
-        tab_sleep_timeout_mins,
         restore_on,
-        tab_sleep_on,
         game_mode_on,
         cpu_core_limit,
         cpu_usage_cap_pct,
-        slim_cef_on,
     ) = {
         let d = &win.controller.read(cx).data;
         (
-            d.tab_sleep_timeout_mins,
             d.restore_tabs,
-            d.tab_sleep_enabled,
             d.game_mode,
             d.cpu_core_limit,
             d.cpu_usage_cap_pct,
-            d.slim_cef_mode,
         )
     };
     let available_cores = arona_ui_kit::game_mode::logical_cpu_count();
-
-    let tab_timeout_btns: Vec<_> = [
-        (1, "1m"),
-        (5, "5m"),
-        (15, "15m"),
-        (30, "30m"),
-        (60, "1h"),
-        (0, "Never"),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(i, (mins, label))| {
-        pill_btn(
-            SharedString::from(format!("set-tab-timeout-{i}")),
-            label,
-            tab_sleep_timeout_mins == mins,
-            theme,
-        )
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            if !tab_sleep_on {
-                return;
-            }
-            this.controller
-                .update(cx, |c, cx| c.set_tab_sleep_timeout_mins(mins, cx));
-        }))
-    })
-    .collect();
 
     let cpu_core_btns: Vec<_> = [
         (2, "2"),
@@ -501,38 +468,15 @@ pub(super) fn render_performance_section(
         .child(section_heading(
             "Performance",
             if cfg!(target_os = "android") {
-                "Control memory usage and sleeping tabs."
+                "Control tab restore behaviour."
             } else {
-                "Control memory usage, sleeping tabs, CPU limits, and gaming priority."
+                "Control tab restore, CPU limits, and gaming priority."
             },
             theme,
         ))
         .child(
             section_card(theme)
-                .child(card_title("Memory & tabs", theme))
-                .child(setting_row(
-                    "Sleep background tabs",
-                    "Frees memory by closing tabs you aren't using. A sleeping tab comes back from a saved snapshot. Turn off to keep every tab loaded.",
-                    pill_btn("set-tab-sleep", if tab_sleep_on { "On" } else { "Off" }, tab_sleep_on, theme)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.controller
-                                .update(cx, |c, cx| c.set_tab_sleep_enabled(!tab_sleep_on, cx));
-                        })),
-                    theme,
-                ))
-                .child(
-                    choice_group(
-                        "Tab timeout",
-                        if tab_sleep_on {
-                            "Put idle background tabs to sleep after this long (up to 12 tabs stay loaded, scaled by free RAM; Never keeps only the RAM-budget cap active). A sleeping tab reloads when you open it."
-                        } else {
-                            "Unavailable while Sleep background tabs is off. Turn it on to choose a timeout."
-                        },
-                        tab_timeout_btns,
-                        theme,
-                    )
-                    .when(!tab_sleep_on, |d| d.opacity(0.45)),
-                )
+                .child(card_title("Tabs", theme))
                 .child(setting_row(
                     "Keep open tabs after restart",
                     "Saves your open tabs, pinned or not, and brings them back the next time Arona starts.",
@@ -543,20 +487,6 @@ pub(super) fn render_performance_section(
                         })),
                     theme,
                 ))
-                .when(!cfg!(target_os = "android"), |d| {
-                    d.child(toggle_row(
-                        "set-slim-cef-mode",
-                        "Slim Chromium engine",
-                        "Shares renderers per site, caps renderer processes & V8 heap, disables WebGPU/SwiftShader (restart to apply)",
-                        slim_cef_on,
-                        theme,
-                        |this, _, _, cx| {
-                            this.controller
-                                .update(cx, |c, cx| c.set_slim_cef_mode(!c.data.slim_cef_mode, cx));
-                        },
-                        cx,
-                    ))
-                }),
         )
         .child(
             section_card(theme)

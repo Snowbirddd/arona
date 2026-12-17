@@ -420,21 +420,15 @@ pub struct WorkspaceSyncPayload {
     #[serde(default)]
     pub filter_subscriptions: Vec<FilterSubscription>,
     #[serde(default)]
-    pub hibernation_excluded_hosts: Vec<String>,
-    #[serde(default)]
     pub media_controls_excluded_hosts: Vec<String>,
     #[serde(default)]
     pub site_zoom: HashMap<String, f64>,
-    #[serde(default)]
-    pub tab_sleep_timeout_mins: Option<u32>,
     #[serde(default)]
     pub cpu_core_limit: Option<u32>,
     #[serde(default)]
     pub cpu_usage_cap_pct: Option<u8>,
     #[serde(default)]
     pub game_mode: Option<bool>,
-    #[serde(default)]
-    pub slim_cef_mode: Option<bool>,
     #[serde(default)]
     pub auto_peek_enabled: Option<bool>,
     #[serde(default)]
@@ -477,14 +471,11 @@ impl WorkspaceSyncPayload {
             hidden_top_bar_items: data.hidden_top_bar_items.clone(),
             shortcut_overrides: data.shortcut_overrides.clone(),
             filter_subscriptions: data.filter_subscriptions.clone(),
-            hibernation_excluded_hosts: data.hibernation_excluded_hosts.clone(),
             media_controls_excluded_hosts: data.media_controls_excluded_hosts.clone(),
             site_zoom: data.site_zoom.clone(),
-            tab_sleep_timeout_mins: Some(data.tab_sleep_timeout_mins),
             cpu_core_limit: Some(data.cpu_core_limit),
             cpu_usage_cap_pct: Some(data.cpu_usage_cap_pct),
             game_mode: Some(data.game_mode),
-            slim_cef_mode: Some(data.slim_cef_mode),
             auto_peek_enabled: Some(data.auto_peek_enabled),
             appearance: Some(data.appearance.clone()),
             adblock_extra: Some(data.adblock_extra.clone()),
@@ -534,17 +525,11 @@ impl WorkspaceSyncPayload {
         if !self.filter_subscriptions.is_empty() {
             data.filter_subscriptions = self.filter_subscriptions.clone();
         }
-        if !self.hibernation_excluded_hosts.is_empty() {
-            data.hibernation_excluded_hosts = self.hibernation_excluded_hosts.clone();
-        }
         if !self.media_controls_excluded_hosts.is_empty() {
             data.media_controls_excluded_hosts = self.media_controls_excluded_hosts.clone();
         }
         if !self.site_zoom.is_empty() {
             data.site_zoom = self.site_zoom.clone();
-        }
-        if let Some(mins) = self.tab_sleep_timeout_mins {
-            data.tab_sleep_timeout_mins = mins;
         }
         if let Some(cores) = self.cpu_core_limit {
             data.cpu_core_limit = cores;
@@ -554,9 +539,6 @@ impl WorkspaceSyncPayload {
         }
         if let Some(gm) = self.game_mode {
             data.game_mode = gm;
-        }
-        if let Some(v) = self.slim_cef_mode {
-            data.slim_cef_mode = v;
         }
         if let Some(v) = self.auto_peek_enabled {
             data.auto_peek_enabled = v;
@@ -689,12 +671,6 @@ pub fn merge_workspace_payloads(
     for (host, zoom) in &other.site_zoom {
         base.site_zoom.entry(host.clone()).or_insert(*zoom);
     }
-    let mut hib_set: HashSet<String> = base.hibernation_excluded_hosts.iter().cloned().collect();
-    for h in &other.hibernation_excluded_hosts {
-        if hib_set.insert(h.clone()) {
-            base.hibernation_excluded_hosts.push(h.clone());
-        }
-    }
     let mut med_set: HashSet<String> = base.media_controls_excluded_hosts.iter().cloned().collect();
     for h in &other.media_controls_excluded_hosts {
         if med_set.insert(h.clone()) {
@@ -709,11 +685,9 @@ pub fn merge_workspace_payloads(
     }
     base.toolbar_layout = base.toolbar_layout.or(other.toolbar_layout);
     base.favorite_icon_size = base.favorite_icon_size.or(other.favorite_icon_size);
-    base.tab_sleep_timeout_mins = base.tab_sleep_timeout_mins.or(other.tab_sleep_timeout_mins);
     base.cpu_core_limit = base.cpu_core_limit.or(other.cpu_core_limit);
     base.cpu_usage_cap_pct = base.cpu_usage_cap_pct.or(other.cpu_usage_cap_pct);
     base.game_mode = base.game_mode.or(other.game_mode);
-    base.slim_cef_mode = base.slim_cef_mode.or(other.slim_cef_mode);
     base.auto_peek_enabled = base.auto_peek_enabled.or(other.auto_peek_enabled);
     base.appearance = base.appearance.or_else(|| other.appearance.clone());
     base.adblock_extra = base.adblock_extra.or_else(|| other.adblock_extra.clone());

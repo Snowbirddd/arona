@@ -12,14 +12,7 @@ arona_ui_kit = { path = "../arona_ui_kit" }
 arona_state = { path = "../arona_state" }
 arona_pages = { path = "../arona_pages" }
 gpui.workspace = true
-unicode-segmentation.workspace = true
-raw-window-handle.workspace = true
-parking_lot.workspace = true
 chrono.workspace = true
-dirs.workspace = true
-uuid.workspace = true
-tracing.workspace = true
-flume.workspace = true
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd.workspace = true

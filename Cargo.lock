@@ -277,7 +277,7 @@ dependencies = [
 
 [[package]]
 name = "arona_android"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "aes-gcm",
  "arona_core",
@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "arona_app"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "arona_core",
  "arona_engine",
@@ -312,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "arona_core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "adblock",
  "aes",
@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "arona_engine"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "arona_core",
  "cef",
@@ -359,27 +359,25 @@ dependencies = [
 
 [[package]]
 name = "arona_motion"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "arona_pages"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "arona_core",
- "arona_engine",
  "arona_motion",
  "arona_state",
  "arona_ui_kit",
  "chrono",
  "flume",
  "gpui",
- "tracing",
  "uuid",
 ]
 
 [[package]]
 name = "arona_state"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "arona_core",
  "arona_engine",
@@ -390,10 +388,8 @@ dependencies = [
  "flume",
  "gpui",
  "parking_lot",
- "raw-window-handle",
  "rfd",
  "tracing",
- "unicode-segmentation",
  "uuid",
  "windows 0.62.2",
  "windows-future 0.3.2",
@@ -401,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "arona_sync_server"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "arona_core",
  "chrono",
@@ -413,7 +409,7 @@ dependencies = [
 
 [[package]]
 name = "arona_ui"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "arona_core",
  "arona_engine",
@@ -422,21 +418,14 @@ dependencies = [
  "arona_state",
  "arona_ui_kit",
  "chrono",
- "dirs 7.0.0",
- "flume",
  "gpui",
- "parking_lot",
- "raw-window-handle",
  "rfd",
- "tracing",
- "unicode-segmentation",
- "uuid",
  "windows 0.62.2",
 ]
 
 [[package]]
 name = "arona_ui_kit"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "arona_core",
  "arona_engine",
@@ -952,9 +941,9 @@ dependencies = [
 
 [[package]]
 name = "cef"
-version = "150.2.1+150.0.14"
+version = "158.1.1+158.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b912d9d13dd63b4bffa750f1f3c49271dc96d6c91ca2d1c1f68a0172832170c8"
+checksum = "cda3f0e9aeb51f330a523b065cb3d5cf393e71a8552b3699f4f617c19de3a9b1"
 dependencies = [
  "cef-dll-sys",
  "libloading 0.9.1",
@@ -964,11 +953,12 @@ dependencies = [
 
 [[package]]
 name = "cef-dll-sys"
-version = "150.2.1+150.0.14"
+version = "158.1.1+158.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "31b1059b49a0d5aa3872035f076210a31df6d70e039e12427b41ceba7c650b49"
+checksum = "0d2ef22ff483efebbb5eba85d75c56a5854d0ee75e58a68a37af94afc6a05f33"
 dependencies = [
  "anyhow",
+ "cc",
  "cmake",
  "download-cef",
  "serde_json",
@@ -1518,9 +1508,9 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
 name = "download-cef"
-version = "2.3.2"
+version = "3.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c169adf067a787e1f1c58ed62906a557de85388bee4b54fb878b722ff606b113"
+checksum = "734444ee6a26f89cc9f883e9de0ced6b2afef7d4c561d7c949aeb13119f8f98d"
 dependencies = [
  "bzip2",
  "clap",
@@ -2252,7 +2242,7 @@ dependencies = [
 
 [[package]]
 name = "gpui_android"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "android-activity",
  "anyhow",

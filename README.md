@@ -8,7 +8,7 @@ A fast, zero-AI, zero-telemetry, sidebar-first desktop browser for Windows. Writ
 [GPUI](https://www.gpui.rs/) for the interface and spring-physics animation, and
 [Chromium Embedded Framework (CEF)](https://bitbucket.org/chromiumembedded/cef) for web pages.
 
-> Active development (**v0.4.0**). Primary target is Windows; an experimental Android client lives in `android/`, `crates/gpui_android`, and `crates/arona_android`.
+> Active development (**v0.4.1**). Primary target is Windows; an experimental Android client lives in `android/`, `crates/gpui_android`, and `crates/arona_android`.
 >
 > **Download:** grab `AronaSetup.exe` from the [latest release](https://github.com/Snowbirddd/arona/releases/latest). Installed copies update themselves.
 
@@ -69,8 +69,8 @@ No AI features, no telemetry, and Chromium's background services are switched of
 
 You need the pinned Rust toolchain (`rust-toolchain.toml`, edition 2024), the MSVC build tools (Visual Studio 2022 C++ workload), and CMake plus Ninja on your `PATH` (the CEF wrapper `cef-dll-sys` is built with them; Visual Studio's C++ CMake tools include both).
 
-1. **CEF runtime.** Put the CEF **150.0.14** Windows 64-bit *minimal* distribution
-   (`cef_binary_150.0.14+gabc1ece+chromium-150.0.7871.287_windows64_minimal`) into a `.cef/` folder in the
+1. **CEF runtime.** Put the CEF **158.0.7** Windows 64-bit *minimal* distribution
+   (`cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_windows64_minimal`) into a `.cef/` folder in the
    repository root. It is not committed because of its size (about 400 MB). `.cargo/config.toml` points
    `CEF_PATH` at it.
 2. **Ensure Ninja is on `PATH`** (if you are not in a Visual Studio Developer shell):
@@ -142,8 +142,8 @@ CEF C++ build and the installer refuses an exe that contains your user folder:
 
 ```powershell
 scripts\build-release.ps1                                    # release exe + installer
-scripts\release-update.ps1 -Version 0.4.0 -Tag v0.4.0        # update payload and signed latest.json
-gh release create v0.4.0 dist\update\arona.exe.gz dist\update\latest.json dist\AronaSetup.exe `
+scripts\release-update.ps1 -Version 0.4.1 -Tag v0.4.1        # update payload and signed latest.json
+gh release create v0.4.1 dist\update\arona.exe.gz dist\update\latest.json dist\AronaSetup.exe `
     --repo Snowbirddd/arona --target <full sha> --latest
 ```
 

@@ -160,7 +160,6 @@ fn rail_tab_tile(
     favicon: Option<Arc<Image>>,
     is_visible: bool,
     is_focused: bool,
-    is_sleeping: bool,
     surface_idle: bool,
     cx: &Context<BrowserWindow>,
 ) -> Stateful<Div> {
@@ -194,7 +193,7 @@ fn rail_tab_tile(
             })
         })
         .cursor_pointer()
-        .tooltip(pal.tip(tab_tooltip_for(s, tab, is_sleeping)))
+        .tooltip(pal.tip(tab_tooltip_for(s, tab)))
         .when(is_focused, |d| {
             d.child(
                 div()
@@ -209,7 +208,6 @@ fn rail_tab_tile(
         .child(
             div()
                 .flex_none()
-                .when(is_sleeping, |d| d.opacity(0.45))
                 .child(render_site_icon(
                     spin_id,
                     favicon,
@@ -465,10 +463,10 @@ fn label_or_rename(s: &Sb, win: &BrowserWindow, target: SidebarRename, label: Di
 /// Hover text for a tab row / favorite tile: title, URL (cut to ~90 chars), and status metadata.
 #[cfg(test)]
 pub(crate) fn tab_tooltip_text(title: &str, url: &str) -> String {
-    tab_tooltip_with_meta(title, url, false, false, false, None)
+    tab_tooltip_with_meta(title, url, false, false, None)
 }
 
-fn tab_tooltip_for(s: &Sb, tab: &Tab, is_sleeping: bool) -> String {
+fn tab_tooltip_for(s: &Sb, tab: &Tab) -> String {
     let z = if (tab.zoom - 1.0).abs() > 0.004 {
         tab.zoom
     } else {
@@ -478,7 +476,6 @@ fn tab_tooltip_for(s: &Sb, tab: &Tab, is_sleeping: bool) -> String {
     tab_tooltip_with_meta(
         tab.display_title(),
         &tab.url,
-        is_sleeping,
         tab.is_playing_audio,
         tab.is_muted,
         zoom_pct,
@@ -488,7 +485,6 @@ fn tab_tooltip_for(s: &Sb, tab: &Tab, is_sleeping: bool) -> String {
 pub(crate) fn tab_tooltip_with_meta(
     title: &str,
     url: &str,
-    is_sleeping: bool,
     is_playing_audio: bool,
     is_muted: bool,
     zoom_pct: Option<u32>,
@@ -510,9 +506,6 @@ pub(crate) fn tab_tooltip_with_meta(
     };
 
     let mut status = Vec::new();
-    if is_sleeping {
-        status.push("Sleeping".to_owned());
-    }
     if is_playing_audio {
         status.push("Playing audio".to_owned());
     }
@@ -1004,11 +997,10 @@ mod tests {
             "Docs",
             "https://example.com/guide",
             true,
-            true,
             false,
             Some(125),
         );
-        assert!(meta.contains("example.com · Sleeping · Playing audio · Zoom 125%"));
+        assert!(meta.contains("example.com · Playing audio · Zoom 125%"));
     }
 
     #[test]

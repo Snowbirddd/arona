@@ -8,22 +8,9 @@ use crate::model::SearchEngine;
 pub const EASELS_URL: &str = "arona://easels";
 pub const HISTORY_URL: &str = "arona://history";
 
-/// Encodes a search query component cleanly without requiring an external URL-encoding crate.
+/// Encodes a search query component (spaces become `+`).
 pub fn percent_encode_query(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() * 2);
-    for &b in input.as_bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char);
-            }
-            b' ' => out.push('+'),
-            _ => {
-                out.push('%');
-                out.push_str(&format!("{b:02X}"));
-            }
-        }
-    }
-    out
+    url::form_urlencoded::byte_serialize(input.as_bytes()).collect()
 }
 
 /// Resolves raw Command Bar / address bar input into either a navigable URL or a search URL.

@@ -1290,10 +1290,6 @@ const fn default_game_mode() -> bool {
     true
 }
 
-const fn default_tab_sleep_timeout_mins() -> u32 {
-    5
-}
-
 pub(crate) const fn default_sidebar_width() -> f32 {
     256.0
 }
@@ -1439,27 +1435,18 @@ pub struct BrowserData {
     /// Fetch Command Bar search suggestions from the profile's search engine (off by default).
     #[serde(default)]
     pub search_suggestions: bool,
-    /// Minutes an inactive background tab waits before sleeping (`0` = Never).
-    #[serde(default = "default_tab_sleep_timeout_mins")]
-    pub tab_sleep_timeout_mins: u32,
     /// Maximum logical CPU cores Arona and its subprocesses may use (`0` = Unlimited).
     #[serde(default)]
     pub cpu_core_limit: u32,
     /// Hard cap on total CPU usage percentage across all Arona processes (`0` = Unlimited).
     #[serde(default)]
     pub cpu_usage_cap_pct: u8,
-    /// Master switch for tab sleeping (idle timeout and live-tab cap).
-    #[serde(default = "default_true")]
-    pub tab_sleep_enabled: bool,
     /// Keep open (unpinned) tabs across restarts instead of dropping them on save/load.
     #[serde(default)]
     pub restore_tabs: bool,
     /// Yield GPU and CPU time while a game is on screen.
     #[serde(default = "default_game_mode")]
     pub game_mode: bool,
-    /// Run CEF with memory-saving renderer process/V8 heap caps and disabled WebGPU/SwiftShader.
-    #[serde(default = "default_true")]
-    pub slim_cef_mode: bool,
     /// True while a game is on screen (never saved).
     #[serde(skip)]
     pub game_running: bool,
@@ -1512,9 +1499,6 @@ pub struct BrowserData {
     /// Normalized hostnames excluded from the sidebar Mini Media Player controls.
     #[serde(default)]
     pub media_controls_excluded_hosts: Vec<String>,
-    /// Normalized hostnames whose tabs are never hibernated.
-    #[serde(default)]
-    pub hibernation_excluded_hosts: Vec<String>,
     /// Per-host page zoom (normalized host -> factor in `ZOOM_MIN..=ZOOM_MAX`; 1.0 is never stored).
     #[serde(default)]
     pub site_zoom: HashMap<String, f64>,
@@ -1663,13 +1647,10 @@ impl BrowserData {
             live_folders: Vec::new(),
             site_permissions: HashMap::new(),
             search_suggestions: false,
-            tab_sleep_timeout_mins: default_tab_sleep_timeout_mins(),
             cpu_core_limit: 0,
             cpu_usage_cap_pct: 0,
             restore_tabs: false,
-            tab_sleep_enabled: true,
             game_mode: true,
-            slim_cef_mode: true,
             game_running: false,
             shortcut_overrides: HashMap::new(),
             spellcheck_enabled: true,
@@ -1688,7 +1669,6 @@ impl BrowserData {
             custom_theme: None,
             theme_names: HashMap::new(),
             media_controls_excluded_hosts: Vec::new(),
-            hibernation_excluded_hosts: Vec::new(),
             site_zoom: HashMap::new(),
             appearance: Default::default(),
         }
@@ -1818,19 +1798,6 @@ impl BrowserData {
 
     pub fn is_media_controls_excluded(&self, url: &str) -> bool {
         Self::host_excluded(&self.media_controls_excluded_hosts, url)
-    }
-
-    /// "Never Hibernate This Site" list (same matcher as the media-controls list).
-    pub fn add_hibernation_excluded_host(&mut self, raw: &str) -> Option<String> {
-        Self::add_excluded_host(&mut self.hibernation_excluded_hosts, raw)
-    }
-
-    pub fn remove_hibernation_excluded_host(&mut self, host: &str) -> bool {
-        Self::remove_excluded_host(&mut self.hibernation_excluded_hosts, host)
-    }
-
-    pub fn is_hibernation_excluded(&self, url: &str) -> bool {
-        Self::host_excluded(&self.hibernation_excluded_hosts, url)
     }
 
     /// Returns the normalized selected app icon preset ID (`"default"` fallback).
@@ -2691,73 +2658,6 @@ impl BrowserData {
         }
         self.scrub_tab_refs(&removed, true);
         removed
-    }
-
-    /// `(minutes a background tab may idle before it sleeps, most tabs kept loaded)`.
-    /// `0` minutes disables timer-based idle sleeping.
-    pub fn tab_sleep_limits(&self) -> (i64, usize) {
-        if !self.tab_sleep_enabled {
-            (0, usize::MAX)
-        } else if self.game_running {
-            (1, 3)
-        } else {
-            (i64::from(self.tab_sleep_timeout_mins), 12)
-        }
-    }
-
-    /// Returns non-visible, non-audio-playing tabs inactive for at least `idle_mins` minutes
-    /// so their renderer views can be hibernated to save RAM/CPU while keeping sidebar metadata.
-    pub fn idle_sleep_candidates(&self, now: DateTime<Utc>, idle_mins: i64) -> Vec<TabId> {
-        if idle_mins <= 0 {
-            return Vec::new();
-        }
-        let cutoff = now - Duration::minutes(idle_mins);
-        let may = self.hibernatable();
-        self.tabs
-            .values()
-            .filter(|t| t.last_active_at < cutoff && may(t))
-            .map(|t| t.id)
-            .collect()
-    }
-
-    /// Manual "Hibernate Tab" check: the same guard the idle/LRU sweeps use.
-    pub fn can_hibernate(&self, id: TabId) -> bool {
-        self.tabs.get(&id).is_some_and(self.hibernatable())
-    }
-
-    /// The one hibernation guard: never visible/split/active, audio, internal, excluded-host or
-    /// unknown (Peek) tabs. ponytail: any in-progress download blocks all hibernation because
-    /// downloads carry no tab id; track the source tab to narrow it.
-    fn hibernatable(&self) -> impl Fn(&Tab) -> bool + '_ {
-        let busy = self.downloads.iter().any(|d| d.status == DownloadStatus::InProgress);
-        let shown: HashSet<TabId> = self.visible_tab_ids().into_iter().chain(self.active_tab_id()).collect();
-        move |t| {
-            !busy
-                && !shown.contains(&t.id)
-                && !t.is_playing_audio
-                && !crate::url_util::is_internal_page_url(&t.url)
-                && !self.is_hibernation_excluded(&t.url)
-        }
-    }
-
-    /// Returns the least-recently-used non-visible, non-audio tabs to suspend so total live
-    /// renderer views stay at or below `max_live`.
-    pub fn lru_evict_candidates(&self, live_tabs: &[TabId], max_live: usize) -> Vec<TabId> {
-        if live_tabs.len() <= max_live {
-            return Vec::new();
-        }
-        let excess = live_tabs.len() - max_live;
-        let may = self.hibernatable();
-        let mut candidates: Vec<(DateTime<Utc>, TabId)> = live_tabs
-            .iter()
-            .filter_map(|tid| self.tabs.get(tid).filter(|t| may(t)).map(|t| (t.last_active_at, *tid)))
-            .collect();
-        candidates.sort_by_key(|(ts, _)| *ts);
-        candidates
-            .into_iter()
-            .take(excess)
-            .map(|(_, tid)| tid)
-            .collect()
     }
 
     /// Toggles Split View with `other_tab_id`, or creates a new blank/search pane if `None`.
@@ -3990,25 +3890,6 @@ mod tests {
     }
 
     #[test]
-    fn lru_evict_candidates_evicts_oldest_non_visible_non_audio_tabs() {
-        let mut data = BrowserData::default_workspace();
-        let oldest = data.open_tab_in_active_space("https://a.example".into(), "A".into(), false);
-        let audio = data.open_tab_in_active_space("https://b.example".into(), "B".into(), false);
-        let middle = data.open_tab_in_active_space("https://c.example".into(), "C".into(), false);
-        let active = data.open_tab_in_active_space("https://d.example".into(), "D".into(), true);
-        let now = Utc::now();
-        data.tabs.get_mut(&oldest).unwrap().last_active_at = now - Duration::minutes(10);
-        data.tabs.get_mut(&audio).unwrap().last_active_at = now - Duration::minutes(20);
-        data.tabs.get_mut(&audio).unwrap().is_playing_audio = true;
-        data.tabs.get_mut(&middle).unwrap().last_active_at = now - Duration::minutes(3);
-
-        let live = vec![oldest, audio, middle, active];
-        assert!(data.lru_evict_candidates(&live, 4).is_empty());
-        assert_eq!(data.lru_evict_candidates(&live, 3), vec![oldest]);
-        assert_eq!(data.lru_evict_candidates(&live, 2), vec![oldest, middle]);
-    }
-
-    #[test]
     fn top_bar_items_and_folder_delete_work() {
         let mut data = BrowserData::default_workspace();
         assert!(data.is_top_bar_item_visible(TopBarItem::DevTools));
@@ -4835,20 +4716,6 @@ mod tests {
     }
 
     #[test]
-    fn game_mode_tightens_limits_and_idle_starts_when_a_tab_is_left() {
-        let mut data = BrowserData::default_workspace();
-        assert_eq!(data.tab_sleep_limits(), (5, 12));
-        data.game_running = true;
-        assert_eq!(data.tab_sleep_limits(), (1, 3));
-
-        let first = data.open_tab_in_active_space("https://a.example".into(), "A".into(), true);
-        let second = data.open_tab_in_active_space("https://b.example".into(), "B".into(), false);
-        data.tabs.get_mut(&first).unwrap().last_active_at = Utc::now() - Duration::minutes(30);
-        data.activate_tab(second);
-        assert!(!data.idle_sleep_candidates(Utc::now(), 1).contains(&first));
-    }
-
-    #[test]
     fn media_controls_excluded_host_normalization() {
         assert_eq!(
             BrowserData::normalize_excluded_host("https://www.Twitch.tv/channel?a=1#live")
@@ -4990,18 +4857,6 @@ mod tests {
         out
     }
 
-    fn assert_hibernation_safe(d: &BrowserData, now: DateTime<Utc>, ctx: &str) {
-        let visible: HashSet<TabId> = d.visible_tab_ids().into_iter().chain(d.active_tab_id()).collect();
-        let live = known_tabs(d);
-        let picked = d.idle_sleep_candidates(now, 1).into_iter().chain(d.lru_evict_candidates(&live, 0));
-        for tid in picked {
-            let t = &d.tabs[&tid];
-            assert!(!visible.contains(&tid), "{ctx}: hibernating visible/active/split tab");
-            assert!(!t.is_playing_audio && !d.is_hibernation_excluded(&t.url), "{ctx}: audio/excluded");
-            assert!(!d.downloads.iter().any(|x| x.status == DownloadStatus::InProgress), "{ctx}: downloading");
-        }
-    }
-
     /// 200 fresh workspaces x 50 random ops = 10,000 ops over every split/tab/space/profile/peek path.
     #[test]
     fn randomized_split_layout_invariants_hold() {
@@ -5014,7 +4869,6 @@ mod tests {
         };
         for run in 0..200 {
             let mut d = BrowserData::default_workspace();
-            d.add_hibernation_excluded_host("github.com");
             for step in 0..50 {
                 let r = rng();
                 let ctx = format!("run {run} step {step} op {}", r % 19);
@@ -5097,7 +4951,6 @@ mod tests {
                     }
                 }
                 assert_invariants(&d, &ctx);
-                assert_hibernation_safe(&d, Utc::now() + Duration::days(1), &ctx);
             }
         }
     }
@@ -5115,47 +4968,6 @@ mod tests {
         sp.adjust_divider(0, 0.1);
         sp.adjust_divider(1, f32::INFINITY);
         assert!(sp.ratios.iter().all(|r| r.is_finite()) && (sp.ratios.iter().sum::<f32>() - 1.0).abs() < 1e-4);
-    }
-
-    #[test]
-    fn hibernation_never_picks_protected_tabs() {
-        let mut d = BrowserData::default_workspace();
-        let s = d.active_space_id;
-        let mk = |d: &mut BrowserData, url: &str| d.open_tab(s, url.into(), String::new(), false);
-        let plain = mk(&mut d, "https://plain.example/");
-        let audio = mk(&mut d, "https://audio.example/");
-        let excluded = mk(&mut d, "https://music.excluded.example/");
-        let split_a = mk(&mut d, "https://a.example/");
-        let split_b = mk(&mut d, "https://b.example/");
-        d.tabs.get_mut(&audio).unwrap().is_playing_audio = true;
-        d.add_hibernation_excluded_host("excluded.example");
-        d.active_space_mut().unwrap().split = Some(SplitLayout::new(split_a, split_b));
-        let peek = TabId::new(); // live CEF view never registered in `tabs`
-        let later = Utc::now() + Duration::days(1);
-        let idle = d.idle_sleep_candidates(later, 1);
-        let lru = d.lru_evict_candidates(&[plain, audio, excluded, split_a, split_b, peek], 0);
-        for picked in [&idle, &lru] {
-            assert!(picked.contains(&plain));
-            for id in [audio, excluded, split_a, split_b, peek] {
-                assert!(!picked.contains(&id));
-            }
-        }
-        d.downloads.push(DownloadEntry {
-            id: Uuid::new_v4(),
-            filename: "f".into(),
-            url: "https://dl.example/f".into(),
-            started_at: Utc::now(),
-            save_path: String::new(),
-            received_bytes: 1,
-            total_bytes: 2,
-            status: DownloadStatus::InProgress,
-            speed_bps: 0,
-            cef_download_id: None,
-            paused: false,
-        });
-        assert!(d.idle_sleep_candidates(later, 1).is_empty());
-        assert!(d.remove_hibernation_excluded_host("https://www.Excluded.example/x"));
-        assert!(!d.is_hibernation_excluded("https://music.excluded.example/"));
     }
 
     #[test]
@@ -5179,54 +4991,10 @@ mod tests {
         let mut json = serde_json::to_value(&d).unwrap();
         let obj = json.as_object_mut().unwrap();
         obj.remove("site_zoom");
-        obj.remove("hibernation_excluded_hosts");
         let old: BrowserData = serde_json::from_value(json).unwrap();
-        assert!(old.site_zoom.is_empty() && old.hibernation_excluded_hosts.is_empty());
+        assert!(old.site_zoom.is_empty());
         let back: BrowserData = serde_json::from_value(serde_json::to_value(&d).unwrap()).unwrap();
         assert_eq!(back.site_zoom("https://big.example/"), 3.0);
-    }
-
-    #[test]
-    fn tab_sleep_timeout_controls_idle_limits_and_serde_defaults() {
-        let mut data = BrowserData::default_workspace();
-        assert_eq!(data.tab_sleep_timeout_mins, 5);
-        assert_eq!(data.tab_sleep_limits(), (5, 12));
-
-        let idle_tab = data.open_tab_in_active_space("https://a.example".into(), "A".into(), false);
-        let active_tab = data.open_tab_in_active_space("https://b.example".into(), "B".into(), true);
-        let now = Utc::now();
-        data.tabs.get_mut(&idle_tab).unwrap().last_active_at = now - Duration::minutes(10);
-        data.activate_tab(active_tab);
-
-        // 10m idle sleeps under 5m timeout, stays awake under 15m or Never (0).
-        assert!(data.idle_sleep_candidates(now, data.tab_sleep_limits().0).contains(&idle_tab));
-        data.tab_sleep_timeout_mins = 15;
-        assert_eq!(data.tab_sleep_limits(), (15, 12));
-        assert!(!data.idle_sleep_candidates(now, data.tab_sleep_limits().0).contains(&idle_tab));
-
-        data.tab_sleep_timeout_mins = 0;
-        assert_eq!(data.tab_sleep_limits(), (0, 12));
-        assert!(
-            data.idle_sleep_candidates(now + Duration::hours(24), data.tab_sleep_limits().0)
-                .is_empty()
-        );
-
-        // Game mode still tightens limits while keeping the saved timeout.
-        data.game_running = true;
-        assert_eq!(data.tab_sleep_limits(), (1, 3));
-        data.game_running = false;
-        assert_eq!(data.tab_sleep_limits(), (0, 12));
-
-        // Backward-compatible serde: missing field defaults to 5, explicit value round-trips.
-        let mut json = serde_json::to_value(&data).unwrap();
-        json.as_object_mut().unwrap().remove("tab_sleep_timeout_mins");
-        let legacy: BrowserData = serde_json::from_value(json).unwrap();
-        assert_eq!(legacy.tab_sleep_timeout_mins, 5);
-
-        data.tab_sleep_timeout_mins = 30;
-        let roundtrip: BrowserData =
-            serde_json::from_value(serde_json::to_value(&data).unwrap()).unwrap();
-        assert_eq!(roundtrip.tab_sleep_timeout_mins, 30);
     }
 
     #[test]
@@ -5255,24 +5023,6 @@ mod tests {
             assert_eq!(roundtrip.toolbar_layout, Some(layout));
             assert_eq!(roundtrip.effective_toolbar_layout(), layout);
         }
-    }
-
-    #[test]
-    fn slim_cef_mode_defaults_true_and_roundtrips_false() {
-        let mut data = BrowserData::default_workspace();
-        assert!(data.slim_cef_mode);
-
-        // Legacy workspace without `slim_cef_mode` defaults to `true`.
-        let mut json = serde_json::to_value(&data).unwrap();
-        json.as_object_mut().unwrap().remove("slim_cef_mode");
-        let legacy: BrowserData = serde_json::from_value(json).unwrap();
-        assert!(legacy.slim_cef_mode);
-
-        // Explicit `false` round-trips cleanly.
-        data.slim_cef_mode = false;
-        let roundtrip: BrowserData =
-            serde_json::from_value(serde_json::to_value(&data).unwrap()).unwrap();
-        assert!(!roundtrip.slim_cef_mode);
     }
 
     #[test]

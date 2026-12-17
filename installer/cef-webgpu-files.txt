@@ -1,7 +1,6 @@
 # Optional WebGPU / SwiftShader / Vulkan runtime files (~31 MB).
 # Excluded from slim builds and installers unless CEF_INCLUDE_WEBGPU=1 or -IncludeWebGpu is set.
 dxcompiler.dll
-dxil.dll
 vk_swiftshader.dll
 vk_swiftshader_icd.json
 vulkan-1.dll
