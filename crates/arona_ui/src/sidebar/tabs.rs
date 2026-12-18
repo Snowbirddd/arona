@@ -536,10 +536,11 @@ pub(crate) fn tab_matches_filter(tab: &Tab, query_lower: &str) -> bool {
     if query_lower.is_empty() {
         return true;
     }
-    tab.display_title()
-        .to_ascii_lowercase()
-        .contains(query_lower)
-        || tab.url.to_ascii_lowercase().contains(query_lower)
+    let ci = |h: &str| {
+        let (h, q) = (h.as_bytes(), query_lower.as_bytes());
+        h.windows(q.len()).any(|w| w.eq_ignore_ascii_case(q))
+    };
+    ci(&tab.display_title()) || ci(&tab.url)
 }
 
 /// First tab in the active space (Pinned, then Today, then Favorites) matching `query_lower`.

@@ -404,7 +404,7 @@ pub fn text_tooltip_gated(
             let watch = cx.spawn_in(&*window, async move |this, cx| {
                 loop {
                     cx.background_executor()
-                        .timer(Duration::from_millis(100))
+                        .timer(Duration::from_millis(250))
                         .await;
                     let keep = this
                         .update_in(cx, |view, window, cx| {

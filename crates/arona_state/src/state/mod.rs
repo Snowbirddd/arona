@@ -1192,7 +1192,8 @@ impl BrowserController {
     }
 
     pub fn save_now(&mut self) {
-        self.force_save();
+        self.dirty = true;
+        self.save_if_dirty();
     }
 
     pub fn mark_dirty(&mut self, cx: &mut Context<Self>) {
