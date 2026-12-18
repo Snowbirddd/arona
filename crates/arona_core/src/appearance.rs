@@ -11,10 +11,36 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::model::{BrowserData, SpaceId, SpaceTheme, default_sidebar_width};
 
+/// Browser chrome style preset: bundles frame padding, corner radii and default row height.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiStyle {
+    #[default]
+    Default,
+    Arc,
+}
+
+impl UiStyle {
+    pub const ALL: [Self; 2] = [Self::Default, Self::Arc];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::Arc => "Arc-Like",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::Default
+    }
+}
+
 /// Global appearance. `None` everywhere (the default) is today's look and is not written to disk.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "UiStyle::is_default")]
+    pub ui_style: UiStyle,
     /// Colour pins for every Space; a Space's own `SpaceTheme::overrides` win over these.
     #[serde(deserialize_with = "de_colors", skip_serializing_if = "ColorOverrides::is_empty")]
     pub colors: ColorOverrides,
@@ -135,6 +161,11 @@ pub struct Tokens {
     pub row_h: f32,
     pub top_bar_h: f32,
     pub frame_pad: f32,
+    pub ui_style: UiStyle,
+    /// Viewport corner radius (0 = square, today's look), active-tab row and Favorites tile radii.
+    pub content_radius: f32,
+    pub tab_radius: f32,
+    pub fav_radius: f32,
     pub rem_px: f32,
     pub font_family: Option<String>,
     pub duration_scale: f32,
@@ -439,6 +470,11 @@ pub fn resolve_with_os_motion(data: &BrowserData, space_id: SpaceId, os_reduced:
     let sidebar_min = value(a.sidebar_min, SIDEBAR_MIN);
     let sidebar_max = value(a.sidebar_max, SIDEBAR_MAX).max(sidebar_min);
     let sidebar_w = if data.sidebar_width.is_nan() { default_sidebar_width() } else { data.sidebar_width };
+    // (frame_pad, content_radius, tab_radius, fav_radius, row_h) per style; Default = today's look.
+    let (pad, content_radius, tab_radius, fav_radius, row_h) = match a.ui_style {
+        UiStyle::Default => (FRAME_PAD, 0.0, 8.0, 10.0, ROW_H.1),
+        UiStyle::Arc => (8.0, 10.0, 10.0, 12.0, 34.0),
+    };
     Tokens {
         frame: pick(|c| c.frame, base(theme.frame_bg, shade(0.45, 0.06))),
         sidebar: pick(|c| c.sidebar, base(theme.sidebar_bg, shade(0.3, 0.03))),
@@ -467,9 +503,13 @@ pub fn resolve_with_os_motion(data: &BrowserData, space_id: SpaceId, os_reduced:
         sidebar_w: sidebar_w.clamp(sidebar_min, sidebar_max),
         sidebar_min,
         sidebar_max,
-        row_h: value(a.row_h, ROW_H),
-        top_bar_h: TOP_BAR_H,
-        frame_pad: if data.hide_frame { 0.0 } else { FRAME_PAD },
+        row_h: clamp_opt(a.row_h, ROW_H).unwrap_or(row_h),
+        top_bar_h: if a.ui_style == UiStyle::Arc { 34.0 } else { TOP_BAR_H },
+        frame_pad: if data.hide_frame { 0.0 } else { pad },
+        ui_style: a.ui_style,
+        content_radius,
+        tab_radius,
+        fav_radius,
         rem_px: REM_PX * value(a.text_scale, TEXT_SCALE),
         font_family: a
             .font_family
@@ -792,6 +832,31 @@ mod tests {
         let t = resolve(&data, SpaceId::new());
         assert_eq!((t.font_family.as_deref(), t.frame_pad), (Some("Comic Sans MS"), 0.0));
         assert_eq!(active_theme(&data), data.spaces[0].theme);
+    }
+
+    #[test]
+    fn ui_style_round_trips_falls_back_and_resolves_metrics() {
+        let mut a = Appearance::default();
+        assert_eq!(serde_json::to_string(&a).unwrap(), "{}");
+        a.ui_style = UiStyle::Arc;
+        let json = serde_json::to_string(&a).unwrap();
+        assert_eq!(json, r#"{"ui_style":"arc"}"#);
+        assert_eq!(serde_json::from_str::<Appearance>(&json).unwrap().ui_style, UiStyle::Arc);
+        assert_eq!(serde_json::from_str::<Appearance>(r#"{"ui_style":"zen"}"#).unwrap().ui_style, UiStyle::Default);
+
+        let mut data = BrowserData::default_workspace();
+        let sid = data.active_space_id;
+        // (frame_pad, content_radius, tab_radius, fav_radius, row_h)
+        for (style, want) in [
+            (UiStyle::Default, (6.0, 0.0, 8.0, 10.0, 32.0)),
+            (UiStyle::Arc, (8.0, 10.0, 10.0, 12.0, 34.0)),
+        ] {
+            data.appearance.ui_style = style;
+            let t = resolve(&data, sid);
+            assert_eq!((t.ui_style, (t.frame_pad, t.content_radius, t.tab_radius, t.fav_radius, t.row_h)), (style, want));
+        }
+        data.appearance.row_h = Some(44.0);
+        assert_eq!(resolve(&data, sid).row_h, 44.0);
     }
 
     #[test]

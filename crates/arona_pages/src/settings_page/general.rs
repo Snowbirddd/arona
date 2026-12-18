@@ -637,7 +637,6 @@ pub(super) fn render_appearance_section(
         toolbar_layout,
         hide_frame,
         hide_folder_counts,
-        favorites_per_row,
         app_icon,
     ) = {
         let ctrl = win.controller.read(cx);
@@ -650,7 +649,6 @@ pub(super) fn render_appearance_section(
             ctrl.data.effective_toolbar_layout(),
             ctrl.data.hide_frame,
             ctrl.data.hide_folder_counts,
-            ctrl.data.favorites_per_row,
             ctrl.data.effective_app_icon().to_owned(),
         )
     };
@@ -865,32 +863,6 @@ pub(super) fn render_appearance_section(
         })
         .collect();
 
-    let fav_row_choices: &[(Option<u8>, &str)] = &[
-        (None, "Auto"),
-        (Some(2), "2"),
-        (Some(3), "3"),
-        (Some(4), "4"),
-        (Some(5), "5"),
-        (Some(6), "6"),
-    ];
-    let fav_row_btns: Vec<_> = fav_row_choices
-        .iter()
-        .enumerate()
-        .map(|(i, &(val, label))| {
-            let active = favorites_per_row == val;
-            pill_btn(
-                SharedString::from(format!("set-fav-cols-{i}")),
-                label,
-                active,
-                theme,
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.controller
-                    .update(cx, |c, cx| c.set_favorites_per_row(val, cx));
-            }))
-        })
-        .collect();
-
     let favorite_icon_size = win.controller.read(cx).data.effective_favorite_icon_size();
     let fav_size_btns: Vec<_> = [(Some(14), 14, "Small"), (None, 18, "Medium"), (Some(24), 24, "Large")]
         .into_iter()
@@ -961,6 +933,7 @@ pub(super) fn render_appearance_section(
             "Change how Arona looks: layout, colors, icons, the sidebar, and the top bar.",
             theme,
         ))
+        .child(super::appearance_ui::render_ui_style_card(win, theme, cx))
         .child(super::appearance_ui::render_toolbar_layout_card(win, theme, cx))
         .child(
             section_card(theme)
@@ -1099,12 +1072,6 @@ pub(super) fn render_appearance_section(
                     "Width",
                     "How much room the sidebar takes up.",
                     width_btns,
-                    theme,
-                ))
-                .child(choice_group(
-                    "Favorites per row",
-                    "How many favorite site tiles fit on each row at the top of the sidebar.",
-                    fav_row_btns,
                     theme,
                 ))
                 .child(choice_group(

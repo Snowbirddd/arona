@@ -780,6 +780,8 @@ pub fn render_top_bar(
             }))
     };
 
+    // Arc style: slimmer, borderless bar with a pill-shaped address field.
+    let arc_bar = tok(|t| t.ui_style) == arona_core::appearance::UiStyle::Arc;
     let toolbar_mode_t = win.toolbar_mode_spring.value().clamp(0.0, 1.0);
     let multiple_t = win.multiple_mode_spring.value().clamp(0.0, 1.0);
     let address_in_top_bar = toolbar_layout != ToolbarLayout::SingleToolbar || toolbar_mode_t > 0.02;
@@ -861,13 +863,13 @@ pub fn render_top_bar(
             .w(px(url_pill_w * collapse_t))
             .opacity(collapse_t)
             .overflow_hidden()
-            .h(spx(26.))
+            .h(spx(if arc_bar { 24. } else { 26. }))
             .pl(px(if multiple_t > 0.5 { 6. } else { 10. }))
             .pr(px(10.))
-            .rounded(px(8.))
+            .rounded(px(if arc_bar { 12. } else { 8. }))
             .bg(pill_bg)
             .border_1()
-            .border_color(pill_border)
+            .border_color(if arc_bar { hex_rgba(theme.text_primary, 0.0) } else { pill_border })
             .text_size(spx(12.5))
             .text_color(pill_text_color)
             .cursor_pointer()
@@ -1643,8 +1645,7 @@ pub fn render_top_bar(
         .h(px(top_chrome_h()))
         .px_2p5()
         .gap_2()
-        .border_b_1()
-        .border_color(hex_rgba(theme.border, 0.22))
+        .when(!arc_bar, |d| d.border_b_1().border_color(hex_rgba(theme.border, 0.22)))
         .opacity(top_bar_opacity);
 
     let bar = if let Some(pill) = url_pill {
@@ -2203,7 +2204,15 @@ pub fn render_content_body(
                 .when(left_pad > 0.5, |d| {
                     d.child(div().w(px(left_pad)).h_full().flex_none().bg(frame_gpui))
                 })
-                .child(inner_viewport)
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .h_full()
+                        .overflow_hidden()
+                        .rounded(px(tok(|t| t.content_radius)))
+                        .child(inner_viewport),
+                )
                 .child(div().w(px(bezel_pad())).h_full().flex_none().bg(frame_gpui)),
         )
         .child(div().h(px(bezel_pad())).w_full().flex_none().bg(frame_gpui));

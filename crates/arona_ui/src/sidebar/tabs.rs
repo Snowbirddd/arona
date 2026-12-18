@@ -2,6 +2,7 @@
 //! Today rows, plus the tab context menus.
 
 use super::*;
+use arona_core::appearance::UiStyle;
 
 /// Right-click menu for a multi-row selection (`ids` in sidebar order, 2 or more).
 fn build_bulk_tab_context_menu(
@@ -1384,6 +1385,7 @@ fn tab_row(
     // Active row: raised surface + 1px accent border. Split partners on screen get the surface
     // only; a multi-selection is an accent tint (bordered only when it is also the active row).
     let accent_tint = hex_rgba(s.theme.accent, 0.16);
+    let ui_style = tok(|t| t.ui_style);
     let (row_bg, row_border, row_hover) = if is_selected {
         (
             Some(accent_tint),
@@ -1395,7 +1397,11 @@ fn tab_row(
             accent_tint,
         )
     } else if is_focused {
-        (Some(pal.active), pal.accent, pal.active_hover)
+        match ui_style {
+            // Arc: bright raised card with a hairline (shadow added on the row below).
+            UiStyle::Arc => (Some(hex_rgba(s.theme.text_primary, 0.16)), pal.chip, pal.active_hover),
+            UiStyle::Default => (Some(pal.active), pal.accent, pal.active_hover),
+        }
     } else if is_visible {
         (
             Some(pal.active),
@@ -1416,10 +1422,16 @@ fn tab_row(
         .gap(px(10.))
         .px(px(8.))
         .h(px(s.row_h))
-        .rounded(px(8.))
+        .rounded(px(tok(|t| t.tab_radius)))
         .border_1()
         .border_color(row_border)
         .when_some(row_bg, |d, bg| d.bg(bg))
+        .when(is_focused && !is_selected && ui_style == UiStyle::Arc, |d| {
+            d.shadow(vec![
+                gpui::BoxShadow::new(px(0.), px(2.), gpui::rgba(0x00000040).into())
+                    .blur_radius(px(6.)),
+            ])
+        })
         .cursor_pointer()
         .hover(move |s| s.bg(row_hover))
         .tooltip(row_tip)

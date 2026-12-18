@@ -410,8 +410,6 @@ pub struct WorkspaceSyncPayload {
     #[serde(default)]
     pub hide_folder_counts: bool,
     #[serde(default)]
-    pub favorites_per_row: Option<u8>,
-    #[serde(default)]
     pub favorite_icon_size: Option<u8>,
     #[serde(default)]
     pub hidden_top_bar_items: Vec<TopBarItem>,
@@ -466,7 +464,6 @@ impl WorkspaceSyncPayload {
             collapsed_sidebar_hover_expand: Some(data.collapsed_sidebar_hover_expand),
             hide_frame: data.hide_frame,
             hide_folder_counts: data.hide_folder_counts,
-            favorites_per_row: data.favorites_per_row,
             favorite_icon_size: data.favorite_icon_size,
             hidden_top_bar_items: data.hidden_top_bar_items.clone(),
             shortcut_overrides: data.shortcut_overrides.clone(),
@@ -516,7 +513,6 @@ impl WorkspaceSyncPayload {
         }
         data.hide_frame = self.hide_frame;
         data.hide_folder_counts = self.hide_folder_counts;
-        data.favorites_per_row = self.favorites_per_row;
         data.favorite_icon_size = self.favorite_icon_size;
         data.hidden_top_bar_items = self.hidden_top_bar_items.clone();
         if !self.shortcut_overrides.is_empty() {

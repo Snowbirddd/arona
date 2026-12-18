@@ -198,7 +198,9 @@ pub(super) fn render(
     let (pal, data) = (s.pal, &s.ctrl.data);
     let active_tab = data.active_tab();
     let fav_icon_px = f32::from(data.effective_favorite_icon_size());
-    let fav_tile_h = fav_icon_px + 22.0;
+    let fav_radius = tok(|t| t.fav_radius);
+    // Arc's Favorites tiles are taller.
+    let fav_tile_h = fav_icon_px + if tok(|t| t.ui_style) == arona_core::appearance::UiStyle::Arc { 30.0 } else { 22.0 };
 
     // 1. Top row: sidebar toggle, window drag strip, Back / Forward / Reload.
     let can_back = active_tab.is_some_and(|t| t.can_go_back);
@@ -276,7 +278,7 @@ pub(super) fn render(
         .pl(px(12.))
         .pr(px(8.))
         .mb(px(6.))
-        .rounded(px(10.))
+        .rounded(px(fav_radius))
         .bg(pal.surface)
         .cursor_pointer()
         .hover(move |s| s.bg(pal.surface_hover))
@@ -336,7 +338,7 @@ pub(super) fn render(
                 .w_full()
                 .min_w_0()
                 .h(px(fav_tile_h))
-                .rounded(px(10.))
+                .rounded(px(fav_radius))
                 .border_1()
                 .bg(if is_active { pal.active } else { pal.surface })
                 .border_color(if is_active {
@@ -440,7 +442,7 @@ pub(super) fn render(
             div()
                 .w_full()
                 .h(px(fav_tile_h))
-                .rounded(px(10.))
+                .rounded(px(fav_radius))
                 .border_1()
                 .border_color(pal.chip)
                 .flex()
@@ -454,13 +456,9 @@ pub(super) fn render(
             div()
                 .w_full()
                 .grid()
-                // Design default is 3 columns; an explicit user setting wins.
-                .grid_cols(
-                    data.favorites_per_row
-                        .map_or(3, |n| u16::from(n.clamp(1, 6))),
-                )
+                .grid_cols(3)
                 .gap(px(6.))
-                .rounded(px(10.))
+                .rounded(px(fav_radius))
                 .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface))
                 .children(fav_tiles)
         });

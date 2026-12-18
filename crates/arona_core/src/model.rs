@@ -1415,8 +1415,6 @@ pub struct BrowserData {
     pub hide_frame: bool,
     #[serde(default)]
     pub hide_folder_counts: bool,
-    #[serde(default)]
-    pub favorites_per_row: Option<u8>,
     /// Favourite icon size in pixels; `None` is the standard 18.
     #[serde(default)]
     pub favorite_icon_size: Option<u8>,
@@ -1638,7 +1636,6 @@ impl BrowserData {
             toolbar_layout: None,
             hide_frame: false,
             hide_folder_counts: false,
-            favorites_per_row: None,
             favorite_icon_size: None,
             hidden_top_bar_items: Vec::new(),
             extensions: Vec::new(),
@@ -1912,19 +1909,6 @@ impl BrowserData {
 
     pub fn effective_favorite_icon_size(&self) -> u8 {
         self.favorite_icon_size.unwrap_or(18).clamp(14, 28)
-    }
-
-    pub fn effective_favorites_per_row(&self, sidebar_width: f32) -> u16 {
-        match self.favorites_per_row {
-            Some(n) => u16::from(n.clamp(1, 6)),
-            None => {
-                if sidebar_width >= 270.0 {
-                    3
-                } else {
-                    2
-                }
-            }
-        }
     }
 
     pub fn active_space(&self) -> Option<&Space> {
@@ -4429,21 +4413,6 @@ mod tests {
         assert_eq!(data.theme_label("Shiroko"), "Work");
         data.set_theme_label("Shiroko", "");
         assert_eq!(data.theme_label("Shiroko"), "Shiroko");
-    }
-
-    #[test]
-    fn favorites_per_row_defaults_auto_and_clamps() {
-        let mut data = BrowserData::default_workspace();
-        assert_eq!(data.favorites_per_row, None);
-        assert_eq!(data.effective_favorites_per_row(240.0), 2);
-        assert_eq!(data.effective_favorites_per_row(280.0), 3);
-
-        data.favorites_per_row = Some(4);
-        assert_eq!(data.effective_favorites_per_row(240.0), 4);
-        data.favorites_per_row = Some(0);
-        assert_eq!(data.effective_favorites_per_row(240.0), 1);
-        data.favorites_per_row = Some(99);
-        assert_eq!(data.effective_favorites_per_row(240.0), 6);
     }
 
     #[test]

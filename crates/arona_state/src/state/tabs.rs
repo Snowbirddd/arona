@@ -1509,17 +1509,6 @@ impl BrowserController {
         cx.notify();
     }
 
-    pub fn set_favorites_per_row(&mut self, count: Option<u8>, cx: &mut Context<Self>) {
-        let normalized = count.map(|n| n.clamp(1, 6));
-        self.data.favorites_per_row = normalized;
-        self.mark_dirty(cx);
-        let msg = match normalized {
-            Some(n) => format!("Favorites per row: {n}"),
-            None => "Favorites per row: Auto".to_owned(),
-        };
-        self.show_toast(msg, cx);
-    }
-
     pub fn set_app_icon(&mut self, icon_id: &str, cx: &mut Context<Self>) {
         let Some(&(valid_id, label)) = arona_core::model::APP_ICON_PRESETS
             .iter()

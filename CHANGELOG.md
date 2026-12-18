@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.2
+
+### New Features
+- **Browser style presets (Settings > Appearance):** Added a **Browser style** picker with **Default** and **Arc-Like**. Arc-Like uses viewport corner rounding, an elevated active tab card, taller Favorites tiles, a roomier frame, and also switches the toolbar layout to Multiple toolbars. Styles are stored as a lenient `ui_style` setting that falls back to Default for unknown values.
+- **Arc-style top bar:** Under Arc-Like the top bar is slimmer (`34 px` instead of `38 px`), drops its bottom border, and uses a smaller, fully rounded address pill with no outline until hovered.
+
+### Removals & Cleanup
+- **Favorites per row is always automatic:** Removed the Favorites per row setting, its sync field and setter; the Favorites grid is a fixed 3 columns. Old saved values are ignored.
+- **No Zen-Like style:** The Zen-Like preset was dropped before release; any saved `zen` style loads as Default.
+
 ## 0.4.1
 
 ### Engine & Performance

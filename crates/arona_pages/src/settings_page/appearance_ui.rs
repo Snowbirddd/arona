@@ -1,5 +1,5 @@
 use arona_core::appearance::{
-    ColorOverrides, apply_pack, export_pack, import_pack, reset_all, resolve,
+    ColorOverrides, UiStyle, apply_pack, export_pack, import_pack, reset_all, resolve,
 };
 use arona_core::{SpaceTheme, ToolbarLayout};
 use arona_motion::ColorRgba;
@@ -48,6 +48,7 @@ fn resolved_pin_color(t: &arona_core::appearance::Tokens, idx: usize) -> u32 {
 /// Miniature browser preview thumbnail for a single `ToolbarLayout` option.
 fn render_layout_preview(
     layout: ToolbarLayout,
+    style: UiStyle,
     selected: bool,
     group_name: &'static str,
     theme: &SpaceTheme,
@@ -69,10 +70,15 @@ fn render_layout_preview(
             .with_alpha(0.92),
     );
 
+    // Frame gap / pane corner mirror the style's real metrics (Default = today's look).
+    let (gap, pane_r) = match style {
+        UiStyle::Default => (4., 4.),
+        UiStyle::Arc => (5., 6.),
+    };
     let content_pane = div()
         .flex_1()
         .h_full()
-        .rounded(px(4.))
+        .rounded(px(pane_r))
         .bg(pane_bg)
         .border_1()
         .border_color(subtle_white(0.22));
@@ -157,8 +163,8 @@ fn render_layout_preview(
                 .min_h_0()
                 .flex()
                 .flex_row()
-                .p(px(4.))
-                .gap(px(4.))
+                .p(px(gap))
+                .gap(px(gap))
                 .child(sidebar_el)
                 .child(content_pane),
         );
@@ -192,6 +198,67 @@ fn render_layout_preview(
                 .group_hover(group_name, move |s| s.border_color(hex_rgba(accent_hex, 0.55)))
         })
         .child(mini_window)
+}
+
+/// Visual 3-card browser style picker (Default / Arc-Like) above the toolbar layout.
+pub(super) fn render_ui_style_card(
+    win: &PagesView,
+    theme: &SpaceTheme,
+    cx: &mut Context<PagesView>,
+) -> AnyElement {
+    let active = win.controller.read(cx).data.appearance.ui_style;
+    // Preview layout, whether picking it also sets that toolbar layout (Default keeps the user's).
+    let options: [(UiStyle, ToolbarLayout, bool, &'static str, &'static str); 2] = [
+        (UiStyle::Default, ToolbarLayout::MultipleToolbars, false, "set-ui-style-default", "grp-ui-style-default"),
+        (UiStyle::Arc, ToolbarLayout::MultipleToolbars, true, "set-ui-style-arc", "grp-ui-style-arc"),
+    ];
+    let cards = options.into_iter().map(|(style, layout, set_layout, id, group_name)| {
+        let selected = active == style;
+        div()
+            .id(id)
+            .group(group_name)
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .cursor_pointer()
+            .child(render_layout_preview(layout, style, selected, group_name, theme))
+            .child(
+                div()
+                    .text_xs()
+                    .text_center()
+                    .when(selected, |d| {
+                        d.font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hex_rgba(ink(0xF5F6FA, false), 0.98))
+                    })
+                    .when(!selected, |d| {
+                        d.text_color(hex_rgba(ink(0xA4A9B6, true), 0.92))
+                            .group_hover(group_name, |s| {
+                                s.text_color(hex_rgba(ink(0xE2E5EE, false), 0.96))
+                            })
+                    })
+                    .child(style.label()),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.controller.update(cx, |c, cx| {
+                    c.data.appearance.ui_style = style;
+                    if set_layout {
+                        c.set_toolbar_layout(layout, cx);
+                    }
+                    c.save_now();
+                    cx.notify();
+                });
+            }))
+    });
+
+    section_card(theme)
+        .child(card_title("Browser style", theme))
+        .child(card_note(
+            "Arc-Like also sets the toolbar layout.",
+            theme,
+        ))
+        .child(div().flex().flex_wrap().gap(px(14.)).children(cards))
+        .into_any_element()
 }
 
 /// Visual 3-card toolbar layout picker rendered near the top of Settings > Appearance.
@@ -237,7 +304,7 @@ pub(super) fn render_toolbar_layout_card(
                 .items_center()
                 .gap(px(8.))
                 .cursor_pointer()
-                .child(render_layout_preview(layout, selected, group_name, theme))
+                .child(render_layout_preview(layout, UiStyle::Default, selected, group_name, theme))
                 .child(
                     div()
                         .text_xs()

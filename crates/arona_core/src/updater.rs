@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 /// Canonical application release version (supports 4-part strings like `0.3.2.1`
 /// that Cargo's 3-part SemVer field in `Cargo.toml` cannot hold).
-pub const APP_VERSION: &str = "0.4.1";
+pub const APP_VERSION: &str = "0.4.2";
 
 /// Where the signed manifest lives: an asset of the newest GitHub release. Public repos only;
 /// a private repo answers 404 and the check reports "no update information".
