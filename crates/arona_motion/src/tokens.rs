@@ -73,15 +73,15 @@ impl Tween {
 
     pub const fn base_ms(self) -> u64 {
         match self {
-            Self::Fade => 90,
-            Self::Quick => 130,
-            Self::Enter => 160,
-            Self::Settle => 180,
-            Self::Dim => 180,
-            Self::Pop => 160,
-            Self::Panel => 220,
-            Self::Hero => 260,
-            Self::Slide => 280,
+            Self::Fade => 110,
+            Self::Quick => 170,
+            Self::Enter => 210,
+            Self::Settle => 240,
+            Self::Dim => 240,
+            Self::Pop => 210,
+            Self::Panel => 280,
+            Self::Hero => 340,
+            Self::Slide => 360,
             Self::Spin => 850,
         }
     }
@@ -135,9 +135,9 @@ impl SpringToken {
 
     pub const fn base(self) -> SpringConfig {
         match self {
-            Self::Reveal => SpringConfig::new(300.0, 35.0, 1.0),
-            Self::Dot => SpringConfig::new(340.0, 37.0, 1.0),
-            Self::Edge => SpringConfig::new(360.0, 38.0, 1.0),
+            Self::Reveal => SpringConfig::new(240.0, 31.0, 1.0),
+            Self::Dot => SpringConfig::new(280.0, 33.5, 1.0),
+            Self::Edge => SpringConfig::new(280.0, 33.5, 1.0),
         }
     }
 

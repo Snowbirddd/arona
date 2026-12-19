@@ -8,7 +8,7 @@ A fast, zero-AI, zero-telemetry, sidebar-first desktop browser for Windows. Writ
 [GPUI](https://www.gpui.rs/) for the interface and spring-physics animation, and
 [Chromium Embedded Framework (CEF)](https://bitbucket.org/chromiumembedded/cef) for web pages.
 
-> Active development (**v0.4.2**). Primary target is Windows; an experimental Android client lives in `android/`, `crates/gpui_android`, and `crates/arona_android`.
+> Active development (**v0.4.3**). Primary target is Windows; an experimental Android client lives in `android/`, `crates/gpui_android`, and `crates/arona_android`.
 >
 > **Download:** grab `AronaSetup.exe` from the [latest release](https://github.com/Snowbirddd/arona/releases/latest). Installed copies update themselves.
 

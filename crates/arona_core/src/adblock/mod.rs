@@ -199,6 +199,26 @@ impl AdblockEngine {
         Self::with_lists_cached_in(&cache_dir, enabled, custom_rules, allowlist, filter_lists)
     }
 
+    /// Like [`Self::with_lists_cached`], keyed on a cheap list `fingerprint`; `load` reads the
+    /// list text only when the compiled snapshot is missing or stale.
+    pub fn with_lists_cached_fp(
+        enabled: bool,
+        custom_rules: &[String],
+        allowlist: &[String],
+        fingerprint: &str,
+        load: impl FnOnce() -> Vec<String>,
+    ) -> Self {
+        let cache_dir = crate::store::default_data_dir().join("filter-lists");
+        let base = CompiledBase::load_or_build_cached_fp(&cache_dir, fingerprint, load);
+        let overlay = Arc::new(CompiledOverlay::build(enabled, true, true, custom_rules, allowlist));
+        Self {
+            base,
+            overlay,
+            source_key: 0,
+            blocked_count: AtomicU64::new(0),
+        }
+    }
+
     /// Builds `AdblockEngine` using `cache_dir` for `engine-v1.dat` / `popup-v1.dat` snapshots.
     /// Automatically falls back to full compile and rewrites the cache on miss, hash mismatch, or corruption.
     pub fn with_lists_cached_in(

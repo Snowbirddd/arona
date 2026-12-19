@@ -15,7 +15,7 @@ pub(super) const BRIDGE_MSG_NAME: &str = "arona_bridge";
 pub(super) const SCRIPTLET_MSG_NAME: &str = "arona_scriptlets";
 
 const BASE_ENABLED_FEATURES: &str = "OverlayScrollbar,FluentOverlayScrollbar,\
-    CalculateNativeWinOcclusion,UseEcoQoSForBackgroundProcess,IntensiveWakeUpThrottling,\
+    CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,\
     DocumentPictureInPictureAPI";
 
 const BASE_DISABLED_FEATURES: &str = "AutofillServerCommunication,OptimizationHints,MediaRouter,\
@@ -313,7 +313,14 @@ pub(super) fn build_document_start_bundle(adblock: &AdblockEngine, url: &str) ->
         return String::new();
     }
 
-    let mut bundle = String::new();
+    // Build the wrapper in place (no second copy of the bundle via `format!`).
+    let mut bundle = String::with_capacity(
+        BLOCKED_ELEMENT_COLLAPSER_JS.len() + ON_DEMAND_GENERIC_COSMETICS_JS.len() + 1024,
+    );
+    bundle.push_str(
+        "(() => { if (window.__aronaScriptletsRan === location.href) return; \
+         window.__aronaScriptletsRan = location.href;\n",
+    );
     bundle.push_str(BLOCKED_ELEMENT_COLLAPSER_JS);
     bundle.push('\n');
 
@@ -347,13 +354,8 @@ pub(super) fn build_document_start_bundle(adblock: &AdblockEngine, url: &str) ->
     if !scriptlets.is_empty() {
         bundle.push_str(&scriptlets);
     }
-    if bundle.is_empty() {
-        return String::new();
-    }
-    format!(
-        "(() => {{ if (window.__aronaScriptletsRan === location.href) return; \
-         window.__aronaScriptletsRan = location.href;\n{bundle}\n}})();"
-    )
+    bundle.push_str("\n})();");
+    bundle
 }
 
 wrap_v8_handler! {
@@ -535,6 +537,13 @@ wrap_app! {
             };
             // Strictly disable background networking, telemetry, pings, first-run work, and built-in autofill popups.
             cmd.append_switch(Some(&CefString::from("no-first-run")));
+            // Always-on local gateway: direct when the built-in VPN is off, tunnelled when on.
+            if let Some(port) = arona_vpn::gateway_port_started() {
+                cmd.append_switch_with_value(
+                    Some(&CefString::from("proxy-server")),
+                    Some(&CefString::from(format!("socks5://127.0.0.1:{port}").as_str())),
+                );
+            }
             cmd.append_switch(Some(&CefString::from("no-default-browser-check")));
             cmd.append_switch(Some(&CefString::from("disable-domain-reliability")));
             cmd.append_switch(Some(&CefString::from("metrics-recording-only")));
@@ -571,11 +580,6 @@ wrap_app! {
                 Some(&CefString::from("js-flags")),
                 Some(&CefString::from("--max-old-space-size=1024")),
             );
-            cmd.append_switch_with_value(
-                Some(&CefString::from("use-angle")),
-                Some(&CefString::from("d3d11")),
-            );
-            cmd.append_switch(Some(&CefString::from("disable-vulkan")));
             cmd.append_switch(Some(&CefString::from("disable-unsafe-swiftshader")));
 
             // Load enabled Arona extensions natively into Chromium's MV3 runtime on browser startup.

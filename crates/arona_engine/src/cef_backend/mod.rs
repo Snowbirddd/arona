@@ -181,7 +181,7 @@ struct LiveView {
     parent_hwnd: Arc<AtomicIsize>,
     profile_name: String,
     browser: SendSync<Browser>,
-    init_script: Arc<RwLock<String>>,
+    init_script: Arc<RwLock<Arc<str>>>,
     current_host: Arc<RwLock<String>>,
     last_bounds: Option<(WebRect, bool)>,
     last_applied_bounds: Option<(WebRect, bool)>,
@@ -732,7 +732,7 @@ impl WebEngine for CefEngine {
         let profile_name = config.profile_name.clone();
         let incognito = config.incognito;
         let bg_rgb = config.bg_rgb;
-        let init_script = Arc::new(RwLock::new(config.init_script.clone()));
+        let init_script = Arc::new(RwLock::new(Arc::<str>::from(config.init_script.as_str())));
         let current_host = Arc::new(RwLock::new(
             extract_host(&initial_url).unwrap_or_default(),
         ));
@@ -1122,28 +1122,32 @@ impl WebEngine for CefEngine {
     }
 
     fn set_background_power_mode(&self, background: bool) {
-        let state = PROCESS_POWER_THROTTLING_STATE {
-            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-            StateMask: if background {
-                PROCESS_POWER_THROTTLING_EXECUTION_SPEED
-            } else {
-                0
-            },
-        };
-        unsafe {
-            let proc = GetCurrentProcess();
-            let _ = SetProcessInformation(
-                proc,
-                ProcessPowerThrottling,
-                (&state as *const PROCESS_POWER_THROTTLING_STATE).cast(),
-                std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
-            );
-            // When minimized/backgrounded, ask Windows to trim unused pages from the UI process
-            // and every Chromium child (renderers, GPU, utility).
-            if background {
-                trim_working_sets();
-            }
+        // Windows' automatic Efficiency mode is opted out of (see `apply_efficiency`); we only
+        // trim memory when backgrounded.
+        if background {
+            trim_working_sets();
+        }
+    }
+
+    fn set_efficiency_mode(&self, mode: Option<bool>) {
+        use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+        // 0 = off, 1 = on, 2 = Windows decides.
+        static MODE: AtomicU8 = AtomicU8::new(0);
+        static WATCHER: AtomicBool = AtomicBool::new(false);
+        let enc = |m: Option<bool>| match m { Some(false) => 0, Some(true) => 1, None => 2 };
+        let dec = |v: u8| match v { 0 => Some(false), 1 => Some(true), _ => None };
+        MODE.store(enc(mode), Ordering::Relaxed);
+        apply_efficiency(mode);
+        // New renderers appear as tabs open; re-apply every few seconds (also when turning off,
+        // so Windows never auto-throttles them).
+        if !WATCHER.swap(true, Ordering::AcqRel) {
+            std::thread::spawn(move || loop {
+                // Poll fast only while efficiency is on; when off it just re-opts-out new renderers.
+                let m = dec(MODE.load(Ordering::Relaxed));
+                std::thread::sleep(std::time::Duration::from_secs(if m == Some(true) { 5 } else { 30 }));
+                let m = dec(MODE.load(Ordering::Relaxed));
+                if m.is_some() { apply_efficiency(m); }
+            });
         }
     }
 
@@ -1304,7 +1308,7 @@ impl WebEngine for CefEngine {
 
     fn update_init_script(&self, tab_id: TabId, js: &str) {
         if let Some(live) = self.shared.views.lock().get(&tab_id) {
-            *live.init_script.write() = js.to_owned();
+            *live.init_script.write() = Arc::from(js);
             if let Some(frame) = live.browser.0.main_frame() {
                 let url = cef_userfree_to_string(&frame.url());
                 frame.execute_java_script(
@@ -1514,6 +1518,52 @@ unsafe extern "system" {
 
 /// Ask Windows to trim unused pages from this process and every child it spawned (Chromium
 /// renderers, GPU, utility). The pages fault back in on demand, so it only lowers idle RAM.
+/// `Some(true)`: EcoQoS + idle priority (Windows "Efficiency mode"). `Some(false)`: explicit opt-out so
+/// Windows never throttles Arona or its Chromium children on its own. `None`: hand control back to
+/// Windows (clears our override, normal priority).
+fn apply_efficiency(mode: Option<bool>) {
+    let on = mode == Some(true);
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::Threading::{
+        GetCurrentProcessId, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, OpenProcess,
+        PROCESS_SET_INFORMATION, SetPriorityClass,
+    };
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: if mode.is_some() { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
+        StateMask: if on { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
+    };
+    let prio = if on { IDLE_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS };
+    let apply = |h: windows::Win32::Foundation::HANDLE| unsafe {
+        let _ = SetProcessInformation(
+            h,
+            ProcessPowerThrottling,
+            (&state as *const PROCESS_POWER_THROTTLING_STATE).cast(),
+            std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        );
+        let _ = SetPriorityClass(h, prio);
+    };
+    unsafe {
+        let me = GetCurrentProcessId();
+        apply(GetCurrentProcess());
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return };
+        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut ok = Process32FirstW(snap, &mut entry).is_ok();
+        while ok {
+            if entry.th32ParentProcessID == me
+                && let Ok(h) = OpenProcess(PROCESS_SET_INFORMATION, false, entry.th32ProcessID)
+            {
+                apply(h);
+                let _ = windows::Win32::Foundation::CloseHandle(h);
+            }
+            ok = Process32NextW(snap, &mut entry).is_ok();
+        }
+        let _ = windows::Win32::Foundation::CloseHandle(snap);
+    }
+}
+
 fn trim_working_sets() {
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -1589,6 +1639,11 @@ fn apply_browser_bounds(
     // Notify Chromium's compositor only on visibility transitions so animations skip redundant IPC.
     if visibility_changed {
         host.was_hidden(i32::from(!is_visible));
+        // A tab shown while loading can keep a black, never-repainted surface until clicked;
+        // force the compositor to resize/repaint.
+        if is_visible {
+            host.was_resized();
+        }
     }
 }
 

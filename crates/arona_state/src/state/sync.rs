@@ -3,10 +3,25 @@
 use super::*;
 
 impl BrowserController {
-    pub(super) fn save_sync_config(&self) {
-        if let Err(err) = self.sync_config.save(&self.sync_config_path) {
-            tracing::warn!("failed to save sync vault: {err}");
-        }
+    pub(super) fn save_sync_config(&self, cx: &mut Context<Self>) {
+        // Serialised + sequence-ordered so a slow older write can't overwrite a newer one.
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        static LAST: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let cfg = self.sync_config.clone();
+        let path = self.sync_config_path.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+                if seq < *last {
+                    return;
+                }
+                *last = seq;
+                if let Err(err) = cfg.save(&path) {
+                    tracing::warn!("failed to save sync vault: {err}");
+                }
+            })
+            .detach();
     }
 
     /// Entry point for `arona://sync?...` links, the OS protocol handler and the localhost pairing
@@ -70,7 +85,7 @@ impl BrowserController {
         if self.sync_config.is_configured() {
             self.sync_config.enabled = true;
         }
-        self.save_sync_config();
+        self.save_sync_config(cx);
         self.settings_page_open = true;
         self.settings_section = SettingsSection::Sync;
         self.sync_status_msg = Some(format!("Added sync server {url}"));
@@ -98,7 +113,7 @@ impl BrowserController {
         if self.sync_config.is_configured() {
             self.sync_config.enabled = true;
         }
-        self.save_sync_config();
+        self.save_sync_config(cx);
         self.sync_status_msg = Some("Registering server endpoint...".to_owned());
         self.sync_busy = true;
         cx.notify();
@@ -124,7 +139,7 @@ impl BrowserController {
                         Ok(confirmed) => {
                             ctrl.sync_config.server_url = confirmed.server_url.clone();
                             ctrl.sync_config.enabled = ctrl.sync_config.is_configured();
-                            ctrl.save_sync_config();
+                            ctrl.save_sync_config(cx);
                             ctrl.sync_status_msg =
                                 Some(format!("Registered endpoint at {}", confirmed.server_url));
                             ctrl.show_toast("Sync server endpoint added", cx);
@@ -143,7 +158,7 @@ impl BrowserController {
 
     pub fn generate_sync_recovery_key(&mut self, cx: &mut Context<Self>) -> String {
         let key = self.sync_config.generate_recovery_key();
-        self.save_sync_config();
+        self.save_sync_config(cx);
         self.sync_status_msg = Some("Generated new E2EE recovery passphrase".to_owned());
         self.show_toast("Generated E2EE recovery key", cx);
         key
@@ -197,7 +212,7 @@ impl BrowserController {
 
     pub fn toggle_sync_enabled(&mut self, cx: &mut Context<Self>) {
         self.sync_config.enabled = !self.sync_config.enabled;
-        self.save_sync_config();
+        self.save_sync_config(cx);
         cx.notify();
     }
 
@@ -211,7 +226,7 @@ impl BrowserController {
                 self.sync_config.sync_history = !self.sync_config.sync_history
             }
         }
-        self.save_sync_config();
+        self.save_sync_config(cx);
         cx.notify();
     }
 
@@ -297,13 +312,13 @@ impl BrowserController {
                             }
                             if let Some(v) = outcome.vault {
                                 v.apply_into(&mut ctrl.password_vault);
-                                ctrl.save_password_vault();
+                                ctrl.save_password_vault(cx);
                             }
                             if let Some(h) = outcome.history {
                                 h.apply_into(&mut ctrl.data);
                             }
                             ctrl.sync_config = new_cfg;
-                            ctrl.save_sync_config();
+                            ctrl.save_sync_config(cx);
                             ctrl.sync_adblock_to_engine(cx);
                             ctrl.ensure_visible_views_created();
                             ctrl.mark_dirty(cx);
@@ -686,7 +701,7 @@ impl BrowserController {
         };
         match import_passwords_from_profile(&profile, primary_pw, &mut self.password_vault) {
             Ok(rep) => {
-                self.save_password_vault();
+                self.save_password_vault(cx);
                 self.push_autofill_candidates_all_visible();
                 let mut msg = format!(
                     "Passwords imported from {}: +{} new, {} updated",
@@ -728,7 +743,7 @@ impl BrowserController {
         if profile.has_passwords {
             match import_passwords_from_profile(&profile, primary_pw, &mut self.password_vault) {
                 Ok(p) => {
-                    self.save_password_vault();
+                    self.save_password_vault(cx);
                     self.push_autofill_candidates_all_visible();
                     parts.push(format!("Passwords +{} / {} upd", p.added, p.updated));
                     if let Some(note) = p.error_note {
@@ -787,7 +802,7 @@ impl BrowserController {
         }
         match result {
             Ok(rep) => {
-                self.save_password_vault();
+                self.save_password_vault(cx);
                 self.push_autofill_candidates_all_visible();
                 let msg = format!(
                     "Imported {} CSV/JSON: +{} new, {} updated ({} skipped)",

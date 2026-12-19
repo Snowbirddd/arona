@@ -19,7 +19,7 @@ pub mod site_info_popover;
 pub mod state;
 pub mod tab_switcher;
 
-pub use state::{BrowserController, InlineOverlay, SharedBrowser, UpdateStatus};
+pub use state::{BrowserController, InlineOverlay, SharedBrowser, UpdateStatus, VpnStatus};
 
 /// Filter category in the left rail of `arona://downloads`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

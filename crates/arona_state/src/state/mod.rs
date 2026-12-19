@@ -525,6 +525,11 @@ pub struct BrowserController {
     pub toast: Option<(String, Instant)>,
     toast_seq: u64,
     pub update_status: UpdateStatus,
+    pub vpn: Option<arona_vpn::Vpn>,
+    pub vpn_status: VpnStatus,
+    pub vpn_relays: Vec<arona_core::mullvad::Relay>,
+    pub vpn_loading: bool,
+    pub vpn_has_login: bool,
     update_auto_checked: bool,
     pub main_window_handle: Option<AnyWindowHandle>,
     pub main_hwnd: Option<ParentWindowHandle>,
@@ -705,6 +710,8 @@ mod extensions;
 mod sync;
 mod tabs;
 mod update;
+mod vpn;
+pub use vpn::VpnStatus;
 pub use update::UpdateStatus;
 
 impl BrowserController {
@@ -718,6 +725,7 @@ impl BrowserController {
         engine.set_spellcheck(data.spellcheck_enabled, data.spellcheck_languages.clone());
         arona_core::shortcuts::set_overrides(&data.shortcut_overrides);
         crate::game_mode::apply_cpu_limits(data.cpu_core_limit, data.cpu_usage_cap_pct);
+        engine.set_efficiency_mode(data.efficiency_setting());
         let favicon_cache_dir = store::favicon_cache_dir_for_state(&store_path);
         let favicons = HashMap::new();
         let extensions_dir = store::extensions_dir_for_state(&store_path);
@@ -775,6 +783,11 @@ impl BrowserController {
             toast: None,
             toast_seq: 0,
             update_status: UpdateStatus::Idle,
+            vpn: None,
+            vpn_status: VpnStatus::Off,
+            vpn_relays: Vec::new(),
+            vpn_loading: false,
+            vpn_has_login: arona_core::mullvad::load_login().is_some(),
             update_auto_checked: false,
             main_window_handle: None,
             main_hwnd: None,
@@ -1191,6 +1204,7 @@ impl BrowserController {
             .flush_sync(self.store_path.clone(), snapshot);
     }
 
+    /// Queue a save on the writer thread (non-blocking); `force_save` is the synchronous exit path.
     pub fn save_now(&mut self) {
         self.dirty = true;
         self.save_if_dirty();

@@ -21,6 +21,7 @@ pub mod extensions;
 pub mod filter_lists;
 pub mod live_folders;
 pub mod model;
+pub mod mullvad;
 pub mod password_vault;
 pub mod search_suggest;
 pub mod shortcuts;

@@ -981,6 +981,7 @@ impl BrowserController {
                 if let Some(peek) = self.peek_sessions.get_mut(&tab_id) {
                     peek.url = url;
                 } else if let Some(tab) = self.data.tabs.get_mut(&tab_id) {
+                    let url_changed = tab.url != url;
                     tab.url = url.clone();
                     self.sync_site_zoom(tab_id);
                     let script_key = self.init_script_source_key(&url);
@@ -993,7 +994,9 @@ impl BrowserController {
                         self.tab_init_script_hashes
                             .retain(|id, _| self.data.tabs.contains_key(id));
                     }
-                    self.mark_dirty(cx);
+                    if url_changed {
+                        self.mark_dirty(cx);
+                    }
                 }
                 self.push_autofill_candidates(tab_id);
                 cx.notify();
@@ -1008,11 +1011,13 @@ impl BrowserController {
                 if let Some(peek) = self.peek_sessions.get_mut(&tab_id) {
                     peek.title = title;
                 } else if let Some(tab) = self.data.tabs.get_mut(&tab_id) {
-                    tab.title = title.clone();
-                    tab.update_current_nav_title(&title);
-                    let u = tab.url.clone();
-                    self.data.record_history(&u, &title);
-                    self.mark_dirty(cx);
+                    if tab.title != title {
+                        tab.title = title.clone();
+                        tab.update_current_nav_title(&title);
+                        let u = tab.url.clone();
+                        self.data.update_history_title(&u, &title);
+                        self.mark_dirty(cx);
+                    }
                 }
                 cx.notify();
             }
@@ -1046,8 +1051,10 @@ impl BrowserController {
                     let bytes_for_disk = bytes.clone();
                     cx.background_executor()
                         .spawn(async move {
-                            let _ = std::fs::create_dir_all(&cache_dir);
-                            let _ = std::fs::write(&path, &bytes_for_disk);
+                            if !path.exists() {
+                                let _ = std::fs::create_dir_all(&cache_dir);
+                                let _ = std::fs::write(&path, &bytes_for_disk);
+                            }
                         })
                         .detach();
                     self.favicons
@@ -1150,7 +1157,7 @@ impl BrowserController {
                     if self.data.auto_peek_enabled
                         && activate
                         && self.inline_peek.is_none()
-                        && self.data.visible_tab_ids().contains(&tab_id)
+                        && self.data.is_tab_visible(tab_id)
                         && arona_core::url_util::should_auto_peek_link(&opener, &url)
                     {
                         self.open_peek_window(url, PeekMode::Peek, cx);
@@ -1175,7 +1182,7 @@ impl BrowserController {
                         .should_block_popup(&url, &page_host, true, false);
                 let is_inline_peek_tab = self.inline_peek.as_ref().is_some_and(|p| p.tab_id == tab_id);
                 let can_peek = !blocked
-                    && self.data.visible_tab_ids().contains(&tab_id)
+                    && self.data.is_tab_visible(tab_id)
                     && self.inline_peek.is_none();
                 if !auto {
                     if is_http_url(&url) && can_peek {

@@ -95,8 +95,8 @@ fn render_rail_header(s: &Sb, cx: &Context<BrowserWindow>) -> [AnyElement; 3] {
             let is_focused = active_tab_id == Some(tid);
             rail_tab_tile(
                 s,
-                SharedString::from(format!("rail-fav-{}", tid.0)),
-                SharedString::from(format!("rail-fav-spin-{}", tid.0)),
+                ("rail-fav", tid.0.as_u64_pair().0),
+                ("rail-fav-spin", tid.0.as_u64_pair().0),
                 tab,
                 fav_icon,
                 is_visible,
@@ -267,14 +267,17 @@ pub(super) fn render(
         host
     };
     let (addr_icon, addr_badge) = active_tab.map_or((Icon::Search, None), |t| address_kind(&t.url));
+    let arc = tok(|t| t.ui_style) == arona_core::appearance::UiStyle::Arc;
+    let pill_h = if arc { 32. } else { fav_tile_h };
     let url_pill = div()
         .id("sb-url-pill")
         .flex()
         .flex_none()
         .items_center()
         .gap(px(10.))
-        // Same height as a favorite tile, so both follow the favorite icon size.
-        .h(px(fav_tile_h))
+        // Same height as a favorite tile, so both follow the favorite icon size; Arc keeps the
+        // top-bar pill height (32px, between the 26px top-bar pill and a tile) from multiple-toolbar mode.
+        .h(px(pill_h))
         .pl(px(12.))
         .pr(px(8.))
         .mb(px(6.))
@@ -291,11 +294,13 @@ pub(super) fn render(
                 .unwrap_or_default();
             c.open_command_bar(cur, CommandBarMode::EditCurrentUrl, cx);
         }))
-        .child(icon(addr_icon, 16.0, pal.accent))
+        // Arc: no leading icon, bare domain centred in the field.
+        .when(!arc, |d| d.child(icon(addr_icon, 16.0, pal.accent)))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
+                .when(arc, |d| d.text_center().font_weight(gpui::FontWeight::MEDIUM))
                 .text_size(spx(14.))
                 .text_color(pal.text)
                 .truncate()
@@ -397,7 +402,7 @@ pub(super) fn render(
                     div()
                         .when(!is_loaded && !is_active, |d| d.opacity(0.45))
                         .child(render_site_icon(
-                            SharedString::from(format!("fav-spin-{}", tid.0)),
+                            ("fav-spin", tid.0.as_u64_pair().0),
                             fav_icon,
                             &tab.url,
                             tab.display_title(),
@@ -475,7 +480,7 @@ pub(super) fn render(
         ];
     }
     if t < 0.99 {
-        let full_h = crate::content_frame::top_chrome_h() + fav_tile_h + 6.0;
+        let full_h = crate::content_frame::top_chrome_h() + pill_h + 6.0;
         let anim_h = from_h + (full_h - from_h) * t;
         let animated_chrome = div()
             .flex()
@@ -498,4 +503,61 @@ pub(super) fn render(
         url_pill.into_any_element(),
         favorites.into_any_element(),
     ]
+}
+
+/// Rail <-> full sidebar morph: every favorite tile glides between its rail slot (one 34px column)
+/// and its grid slot (3 columns), `t` = 0 at the rail and 1 at the full sidebar. Drawn on top of the
+/// (invisible) real favorites, which only reserve the layout space; it is non-interactive.
+pub(super) fn render_fav_morph(s: &Sb, t: f32, full_w: f32, chrome_t: f32, from_rail: bool) -> AnyElement {
+    let t = t.clamp(0.0, 1.0);
+    let lerp = |a: f32, b: f32| a + (b - a) * t;
+    let pal = s.pal;
+    let data = &s.ctrl.data;
+    let fav_icon_px = f32::from(data.effective_favorite_icon_size());
+    let arc = tok(|t| t.ui_style) == arona_core::appearance::UiStyle::Arc;
+    let fav_tile_h = fav_icon_px + if arc { 30.0 } else { 22.0 };
+    let fav_radius = tok(|t| t.fav_radius);
+    let gw = ((full_w - 2.0 * BLOCK_GAP - 12.0) / 3.0).max(20.0);
+    let rail_x = (COLLAPSED_SIDEBAR_WIDTH - 34.0) * 0.5;
+    // Where the real grid starts: below the same animated chrome the header draws (see `render`).
+    let pill_h = if arc { 32.0 } else { fav_tile_h };
+    let from_h = if from_rail { 40.0 } else { 4.0 };
+    let full_h = crate::content_frame::top_chrome_h() + pill_h + 6.0;
+    let grid_y = from_h + (full_h - from_h) * chrome_t.clamp(0.0, 1.0);
+    let tiles: Vec<AnyElement> = s
+        .favorite_ids()
+        .filter_map(|tid| s.entry(tid))
+        .take(9)
+        .enumerate()
+        .map(|(i, (tab, fav_icon, _))| {
+            let (col, row) = ((i % 3) as f32, (i / 3) as f32);
+            let visible = s.visible_ids.contains(&tab.id);
+            div()
+                .absolute()
+                .left(px(lerp(rail_x, BLOCK_GAP + col * (gw + 6.0))))
+                .top(px(lerp(48.0 + i as f32 * 40.0, grid_y + row * (fav_tile_h + 6.0))))
+                .w(px(lerp(34.0, gw)))
+                .h(px(lerp(34.0, fav_tile_h)))
+                .rounded(px(lerp(9.0, fav_radius)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_1()
+                .bg(if visible { pal.active } else { pal.surface })
+                .border_color(if visible { pal.accent } else { transparent_black().into() })
+                // Rail shows only 4 favorites; the rest fade in with the grid.
+                .opacity(if i < 4 { 1.0 } else { t })
+                .child(render_site_icon(
+                    ("morph-fav-spin", tab.id.0.as_u64_pair().0),
+                    fav_icon,
+                    &tab.url,
+                    tab.display_title(),
+                    tab.is_loading,
+                    lerp(18.0, fav_icon_px),
+                    &s.theme,
+                ))
+                .into_any_element()
+        })
+        .collect();
+    div().absolute().top_0().left_0().size_full().children(tiles).into_any_element()
 }

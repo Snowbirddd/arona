@@ -176,7 +176,7 @@ wrap_life_span_handler! {
         initial_parent_hwnd: isize,
         parent_hwnd: Arc<AtomicIsize>,
         profile_name: String,
-        init_script: Arc<RwLock<String>>,
+        init_script: Arc<RwLock<Arc<str>>>,
         current_host: Arc<RwLock<String>>,
         shared: Arc<CefSharedState>,
     }
@@ -205,8 +205,8 @@ wrap_life_span_handler! {
                 };
                 {
                     let mut script_guard = self.init_script.write();
-                    if *script_guard != pending.config.init_script {
-                        *script_guard = pending.config.init_script.clone();
+                    if &**script_guard != pending.config.init_script.as_str() {
+                        *script_guard = Arc::from(pending.config.init_script.as_str());
                     }
                 }
                 let live = LiveView {

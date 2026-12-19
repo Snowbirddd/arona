@@ -77,12 +77,12 @@ impl SpringPreset {
     /// Returns the physical `SpringConfig` for this preset.
     pub const fn config(self) -> SpringConfig {
         match self {
-            Self::Snappy => SpringConfig::new(420.0, 34.0, 1.0),
+            Self::Snappy => SpringConfig::new(320.0, 36.0, 1.0),
             Self::Poured => SpringConfig::new(438.65, 31.83, 1.0),
-            Self::Sidebar => SpringConfig::new(300.0, 34.6, 1.0).with_epsilon(0.05, 0.2),
-            Self::SpaceSwipe => SpringConfig::new(240.0, 29.0, 1.0),
-            Self::SplitDivider => SpringConfig::new(380.0, 32.0, 1.0),
-            Self::Toast => SpringConfig::new(350.0, 37.5, 1.0),
+            Self::Sidebar => SpringConfig::new(240.0, 31.0, 1.0).with_epsilon(0.05, 0.2),
+            Self::SpaceSwipe => SpringConfig::new(200.0, 28.3, 1.0),
+            Self::SplitDivider => SpringConfig::new(300.0, 34.6, 1.0),
+            Self::Toast => SpringConfig::new(280.0, 33.0, 1.0),
         }
     }
 }

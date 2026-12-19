@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 arona_core = { path = "../arona_core" }
+arona_vpn = { path = "../arona_vpn" }
 dirs.workspace = true
 flate2.workspace = true
 flume.workspace = true

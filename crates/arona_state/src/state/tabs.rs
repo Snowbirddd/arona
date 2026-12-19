@@ -104,6 +104,22 @@ impl BrowserController {
         self.mark_dirty(cx);
         cx.notify();
     }
+    pub fn set_vpn_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.data.vpn_enabled = enabled;
+        self.mark_dirty(cx);
+        self.show_toast("VPN module ".to_owned() + if enabled { "enabled" } else { "disabled" } + " - restart Arona to apply", cx);
+        cx.notify();
+    }
+    /// `Some(bool)` forces Efficiency mode on/off; `None` lets Windows decide.
+    pub fn set_efficiency_mode(&mut self, mode: Option<bool>, cx: &mut Context<Self>) {
+        self.data.efficiency_system = mode.is_none();
+        if let Some(on) = mode {
+            self.data.efficiency_mode = on;
+        }
+        self.engine.set_efficiency_mode(mode);
+        self.mark_dirty(cx);
+        cx.notify();
+    }
     /// Android: moves the address bar to the bottom of the screen (device-local setting).
     pub fn set_android_bottom_address_bar(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.data.android_bottom_address_bar = enabled;
@@ -1273,8 +1289,9 @@ impl BrowserController {
                 let tab = self.data.tabs.get(&tid)?;
                 let space = self
                     .data
-                    .spaces
-                    .iter()
+                    .active_space()
+                    .into_iter()
+                    .chain(self.data.spaces.iter())
                     .find(|s| s.today.contains(&tid) || s.contains_pinned_tab(tid))
                     .or_else(|| {
                         self.data
@@ -1366,8 +1383,9 @@ impl BrowserController {
         };
         let target_space = self
             .data
-            .spaces
-            .iter()
+            .active_space()
+            .into_iter()
+            .chain(self.data.spaces.iter())
             .find(|s| s.today.contains(&tab_id) || s.contains_pinned_tab(tab_id))
             .map(|s| s.id)
             .or_else(|| {

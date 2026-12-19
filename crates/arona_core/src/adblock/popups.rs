@@ -45,7 +45,7 @@ fn is_trusted_popup_host(lower: &str) -> bool {
         let norm = normalize_host(&host);
         TRUSTED_POPUP_HOSTS
             .iter()
-            .any(|&h| norm == h || norm.ends_with(&format!(".{h}")))
+            .any(|&h| norm.strip_suffix(h).is_some_and(|p| p.is_empty() || p.ends_with('.')))
     })
 }
 

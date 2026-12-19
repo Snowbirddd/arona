@@ -384,7 +384,7 @@ impl BrowserController {
         };
         if self.data.auto_pip
             && self.pip.is_none()
-            && !self.data.visible_tab_ids().contains(&prev)
+            && !self.data.is_tab_visible(prev)
             && self.data.tabs.get(&prev).is_some_and(|t| t.is_playing_audio)
             && self.engine.is_view_live(prev)
         {

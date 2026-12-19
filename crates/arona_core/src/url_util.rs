@@ -267,8 +267,8 @@ pub fn is_internal_page_url(raw_url: &str) -> bool {
 
 /// Returns true for standard web protocols eligible for Boosts/Adblock cosmetic injection.
 pub fn is_web_url(raw_url: &str) -> bool {
-    let lower = raw_url.to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://")
+    let starts = |p: &str| raw_url.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p));
+    starts("http://") || starts("https://")
 }
 
 /// Registrable domain (eTLD+1) from the Public Suffix List, private suffixes (`github.io`) included.

@@ -1442,6 +1442,18 @@ pub struct BrowserData {
     /// Keep open (unpinned) tabs across restarts instead of dropping them on save/load.
     #[serde(default)]
     pub restore_tabs: bool,
+    /// Put Arona and all its processes into Windows Efficiency mode (EcoQoS + idle priority).
+    #[serde(default)]
+    pub efficiency_mode: bool,
+    /// Third efficiency state: leave power throttling to Windows (overrides `efficiency_mode`).
+    #[serde(default)]
+    pub efficiency_system: bool,
+    /// Built-in Mullvad VPN module; off by default and needs a restart (proxy gateway is set up at launch).
+    #[serde(default)]
+    pub vpn_enabled: bool,
+    /// Last chosen Mullvad location, e.g. "Sweden, Gothenburg".
+    #[serde(default)]
+    pub vpn_city: String,
     /// Yield GPU and CPU time while a game is on screen.
     #[serde(default = "default_game_mode")]
     pub game_mode: bool,
@@ -1647,6 +1659,10 @@ impl BrowserData {
             cpu_core_limit: 0,
             cpu_usage_cap_pct: 0,
             restore_tabs: false,
+            efficiency_mode: false,
+            efficiency_system: false,
+            vpn_enabled: false,
+            vpn_city: String::new(),
             game_mode: true,
             game_running: false,
             shortcut_overrides: HashMap::new(),
@@ -1966,6 +1982,24 @@ impl BrowserData {
             return split.panes.clone();
         }
         space.active_tab.into_iter().collect()
+    }
+
+    /// Alloc-free `visible_tab_ids().contains(&id)`.
+    /// Engine efficiency setting: `None` = Windows decides, else forced on/off.
+    pub fn efficiency_setting(&self) -> Option<bool> {
+        (!self.efficiency_system).then_some(self.efficiency_mode)
+    }
+
+    pub fn is_tab_visible(&self, id: TabId) -> bool {
+        let Some(space) = self.active_space() else {
+            return false;
+        };
+        if let Some(split) = &space.split
+            && split.panes.len() >= 2
+        {
+            return split.panes.contains(&id);
+        }
+        space.active_tab == Some(id)
     }
 
     pub fn is_favorite(&self, tab_id: TabId) -> bool {
@@ -2922,6 +2956,20 @@ impl BrowserData {
         }
     }
 
+    /// Title-only update (no real navigation): refreshes the last entry's title without
+    /// counting another visit; falls back to [`Self::record_history`] if it is a different URL.
+    pub fn update_history_title(&mut self, url: &str, title: &str) {
+        let incognito = self.active_profile().incognito;
+        match self.history.last_mut() {
+            Some(last) if last.url == url && !incognito => {
+                if !title.trim().is_empty() {
+                    last.title = title.to_owned();
+                }
+            }
+            _ => self.record_history(url, title),
+        }
+    }
+
     /// Merges imported browser history entries, deduplicating by URL and capping at 5000 items.
     pub fn merge_imported_history(&mut self, incoming: Vec<HistoryEntry>) -> (usize, usize) {
         let mut by_url: HashMap<String, usize> = HashMap::new();
@@ -3120,11 +3168,13 @@ impl BrowserData {
         let (block_popups, cosmetic) =
             (self.adblock_extra.block_popups, self.adblock_extra.cosmetic_filtering);
         move || {
-            let lists: Vec<String> = subs.iter().filter_map(|s| s.load_cached()).collect();
-            let mut engine = if with_lists && !lists.is_empty() {
-                AdblockEngine::with_lists_cached(enabled, &rules, &allowlist, &lists)
+            let load = || -> Vec<String> { subs.iter().filter_map(|s| s.load_cached()).collect() };
+            let prints: Vec<String> = subs.iter().filter_map(|s| s.cache_fingerprint()).collect();
+            let mut engine = if with_lists && !prints.is_empty() {
+                AdblockEngine::with_lists_cached_fp(enabled, &rules, &allowlist, &prints.join("
+"), load)
             } else {
-                AdblockEngine::with_lists_debug(enabled, &rules, &allowlist, &lists, false)
+                AdblockEngine::with_lists_debug(enabled, &rules, &allowlist, &[], false)
             }
             .with_source_key(key);
             engine.set_options(block_popups, cosmetic);

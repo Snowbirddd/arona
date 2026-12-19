@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 arona_core = { path = "../arona_core" }
 arona_engine = { path = "../arona_engine" }
+arona_vpn = { path = "../arona_vpn" }
 arona_ui = { path = "../arona_ui" }
 gpui.workspace = true
 gpui_platform.workspace = true
@@ -21,6 +22,7 @@ parking_lot.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
+mimalloc = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

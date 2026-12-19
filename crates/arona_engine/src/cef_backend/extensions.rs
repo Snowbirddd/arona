@@ -458,6 +458,22 @@ pub(super) fn is_native_cef_extension(ext: &StoredExtension) -> bool {
         || key.contains("/cef/default/extensions/")
 }
 
+/// Content-script file text cached by path + mtime, so page loads don't re-read from disk.
+fn read_asset_cached(path: &Path) -> Option<Arc<String>> {
+    static CACHE: std::sync::OnceLock<Mutex<HashMap<PathBuf, (std::time::SystemTime, Arc<String>)>>> =
+        std::sync::OnceLock::new();
+    let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some((t, text)) = cache.lock().get(path)
+        && *t == mtime
+    {
+        return Some(Arc::clone(text));
+    }
+    let text = Arc::new(std::fs::read_to_string(path).ok()?);
+    cache.lock().insert(path.to_path_buf(), (mtime, Arc::clone(&text)));
+    Some(text)
+}
+
 fn inject_extension_content_scripts_with_parsed_url(
     frame: &Frame,
     url: &str,
@@ -488,9 +504,9 @@ fn inject_extension_content_scripts_with_parsed_url(
             });
             for css_rel in &cs.css_files {
                 if let Some(path) = resolve_ext_asset_path_with_canon(&canon_base, base, css_rel)
-                    && let Ok(css) = std::fs::read_to_string(&path)
+                    && let Some(css) = read_asset_cached(&path)
                 {
-                    let encoded_css = serde_json::to_string(&css).unwrap_or_else(|_| "\"\"".into());
+                    let encoded_css = serde_json::to_string(&*css).unwrap_or_else(|_| "\"\"".into());
                     let encoded_file = serde_json::to_string(css_rel).unwrap_or_else(|_| "\"\"".into());
                     let js = format!(
                         "(() => {{ const root = document.head || document.documentElement; if (!root) return; const id = {encoded_id}; const file = {encoded_file}; root.querySelectorAll('style[data-arona-ext]').forEach(el => {{ if (el.getAttribute('data-arona-ext') === id && el.getAttribute('data-arona-ext-file') === file) el.remove(); }}); const s = document.createElement('style'); s.setAttribute('data-arona-ext', id); s.setAttribute('data-arona-ext-file', file); s.textContent = {encoded_css}; root.appendChild(s); }})()"
@@ -510,7 +526,7 @@ fn inject_extension_content_scripts_with_parsed_url(
         }
         for js_rel in &cs.js_files {
             if let Some(path) = resolve_ext_asset_path_with_canon(&canon_base, base, js_rel)
-                && let Ok(js) = std::fs::read_to_string(&path)
+                && let Some(js) = read_asset_cached(&path)
             {
                 frame.execute_java_script(
                     Some(&CefString::from(js.as_str())),

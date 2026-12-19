@@ -5,6 +5,7 @@ members = [
     "crates/arona_core",
     "crates/arona_engine",
     "crates/arona_ui_kit",
+    "crates/arona_vpn",
     "crates/arona_state",
     "crates/arona_pages",
     "crates/arona_ui",
@@ -15,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.2"
+version = "0.4.3"
 edition = "2024"
 license = "MIT"
 
@@ -80,6 +81,8 @@ chrono = { version = "0.4", features = ["serde"] }
 dirs = "7"
 parking_lot = "0.12"
 flume = "0.12"
+boringtun = { version = "0.7", default-features = false }
+smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-dns", "socket-tcp", "socket-dns"] }
 tracing = "0.1"
 
 [profile.dev]

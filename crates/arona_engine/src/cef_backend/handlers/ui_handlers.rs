@@ -172,6 +172,8 @@ wrap_display_handler! {
         tab_id: TabId,
         current_host: Arc<RwLock<String>>,
         tx: flume::Sender<WebEvent>,
+        last_status: Arc<Mutex<String>>,
+        last_favicon: Arc<Mutex<String>>,
     }
 
     impl DisplayHandler {
@@ -211,6 +213,13 @@ wrap_display_handler! {
 
         fn on_status_message(&self, _browser: Option<&mut Browser>, value: Option<&CefString>) {
             let text = value.map(cef_str_to_string).unwrap_or_default();
+            {
+                let mut last = self.last_status.lock();
+                if *last == text {
+                    return;
+                }
+                last.clone_from(&text);
+            }
             let _ = self.tx.send(WebEvent::StatusMessage {
                 tab_id: self.tab_id,
                 text,
@@ -225,10 +234,16 @@ wrap_display_handler! {
             let Some(list) = icon_urls else {
                 return;
             };
-            let urls: Vec<String> = list.clone().into_iter().collect();
-            let Some(first_url) = urls.into_iter().find(|u| !u.is_empty()) else {
+            let Some(first_url) = list.clone().into_iter().find(|u: &String| !u.is_empty()) else {
                 return;
             };
+            {
+                let mut last = self.last_favicon.lock();
+                if *last == first_url {
+                    return;
+                }
+                last.clone_from(&first_url);
+            }
 
             if let Some(host) = browser.and_then(|b| b.host()) {
                 let mut cb = AronaFaviconCallback::new(self.tab_id, self.tx.clone());
@@ -254,10 +269,11 @@ wrap_load_handler! {
     struct AronaLoadHandler {
         tab_id: TabId,
         profile_name: String,
-        init_script: Arc<RwLock<String>>,
+        init_script: Arc<RwLock<Arc<str>>>,
         current_host: Arc<RwLock<String>>,
         doc_start_bundle_cache: Arc<Mutex<Option<(String, u64, String)>>>,
         shared: Arc<CefSharedState>,
+        last_history: Arc<Mutex<Option<(bool, bool)>>>,
     }
 
     impl LoadHandler {
@@ -268,11 +284,14 @@ wrap_load_handler! {
             can_go_back: i32,
             can_go_forward: i32,
         ) {
-            let _ = self.shared.tx.send(WebEvent::HistoryChanged {
-                tab_id: self.tab_id,
-                can_go_back: can_go_back != 0,
-                can_go_forward: can_go_forward != 0,
-            });
+            let history = (can_go_back != 0, can_go_forward != 0);
+            if self.last_history.lock().replace(history) != Some(history) {
+                let _ = self.shared.tx.send(WebEvent::HistoryChanged {
+                    tab_id: self.tab_id,
+                    can_go_back: history.0,
+                    can_go_forward: history.1,
+                });
+            }
             if is_loading == 0 {
                 send_navigation_entries_snapshot(self.tab_id, browser, &self.shared.tx);
                 let _ = self.shared.tx.send(WebEvent::NavigationCompleted {
@@ -332,10 +351,10 @@ wrap_load_handler! {
             }
 
             // Inject Arona's page bridge / Boosts / Autofill init script.
-            let script = self.init_script.read().clone();
+            let script = Arc::clone(&*self.init_script.read());
             if !script.is_empty() {
                 frame.execute_java_script(
-                    Some(&CefString::from(script.as_str())),
+                    Some(&CefString::from(&*script)),
                     Some(&CefString::from(url.as_str())),
                     0,
                 );
@@ -373,10 +392,10 @@ wrap_load_handler! {
             }
 
             // Re-run init script after DOM ready so fast local pages & forms always receive listeners.
-            let script = self.init_script.read().clone();
+            let script = Arc::clone(&*self.init_script.read());
             if !script.is_empty() {
                 frame.execute_java_script(
-                    Some(&CefString::from(script.as_str())),
+                    Some(&CefString::from(&*script)),
                     Some(&CefString::from(url.as_str())),
                     0,
                 );
@@ -816,7 +835,7 @@ wrap_client! {
         initial_parent_hwnd: isize,
         parent_hwnd: Arc<AtomicIsize>,
         profile_name: String,
-        init_script: Arc<RwLock<String>>,
+        init_script: Arc<RwLock<Arc<str>>>,
         current_host: Arc<RwLock<String>>,
         doc_start_bundle_cache: Arc<Mutex<Option<(String, u64, String)>>>,
         shared: Arc<CefSharedState>,
@@ -847,6 +866,8 @@ wrap_client! {
                 self.tab_id,
                 Arc::clone(&self.current_host),
                 self.shared.tx.clone(),
+                Arc::default(),
+                Arc::default(),
             ))
         }
 
@@ -858,6 +879,7 @@ wrap_client! {
                 Arc::clone(&self.current_host),
                 Arc::clone(&self.doc_start_bundle_cache),
                 Arc::clone(&self.shared),
+                Arc::default(),
             ))
         }
 

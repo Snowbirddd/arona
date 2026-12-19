@@ -402,6 +402,8 @@ pub(super) fn render_performance_section(
 ) -> AnyElement {
     let (
         restore_on,
+        efficiency,
+        vpn_on,
         game_mode_on,
         cpu_core_limit,
         cpu_usage_cap_pct,
@@ -409,6 +411,8 @@ pub(super) fn render_performance_section(
         let d = &win.controller.read(cx).data;
         (
             d.restore_tabs,
+            d.efficiency_setting(),
+            d.vpn_enabled,
             d.game_mode,
             d.cpu_core_limit,
             d.cpu_usage_cap_pct,
@@ -435,6 +439,27 @@ pub(super) fn render_performance_section(
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.controller
                 .update(cx, |c, cx| c.set_cpu_core_limit(cores, cx));
+        }))
+    })
+    .collect();
+
+    let efficiency_btns: Vec<_> = [
+        (Some(true), "On"),
+        (Some(false), "Off"),
+        (None, "Windows"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (mode, label))| {
+        pill_btn(
+            SharedString::from(format!("set-efficiency-{i}")),
+            label,
+            efficiency == mode,
+            theme,
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.controller
+                .update(cx, |c, cx| c.set_efficiency_mode(mode, cx));
         }))
     })
     .collect();
@@ -492,6 +517,22 @@ pub(super) fn render_performance_section(
             section_card(theme)
                 .when(cfg!(target_os = "android"), |d| d.hidden())
                 .child(card_title("Processor & gaming", theme))
+                .child(setting_row(
+                    "VPN module",
+                    "Built-in Mullvad VPN (sidebar shield). Off by default; changing this needs a restart of Arona.",
+                    pill_btn("set-vpn-enabled", if vpn_on { "On" } else { "Off" }, vpn_on, theme)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.controller
+                                .update(cx, |c, cx| c.set_vpn_enabled(!vpn_on, cx));
+                        })),
+                    theme,
+                ))
+                .child(choice_group(
+                    "Efficiency mode",
+                    "On: Arona and all its processes run at low priority with Windows Efficiency mode (EcoQoS) to save power. Off: Windows never throttles Arona. Windows: leave it to Windows' own decision.",
+                    efficiency_btns,
+                    theme,
+                ))
                 .child(choice_group(
                     "Core count limit",
                     &format!(

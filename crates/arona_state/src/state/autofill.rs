@@ -3,10 +3,25 @@
 use super::*;
 
 impl BrowserController {
-    pub(super) fn save_password_vault(&self) {
-        if let Err(err) = self.password_vault.save(&self.password_vault_path) {
-            tracing::warn!("failed to save encrypted password vault: {err}");
-        }
+    pub(super) fn save_password_vault(&self, cx: &mut Context<Self>) {
+        // Serialised + sequence-ordered so a slow older write can't overwrite a newer one.
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        static LAST: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let vault = self.password_vault.clone();
+        let path = self.password_vault_path.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+                if seq < *last {
+                    return;
+                }
+                *last = seq;
+                if let Err(err) = vault.save(&path) {
+                    tracing::warn!("failed to save encrypted password vault: {err}");
+                }
+            })
+            .detach();
     }
 
     pub fn generate_password_to_clipboard(&mut self, cx: &mut Context<Self>) {
@@ -31,14 +46,14 @@ impl BrowserController {
             Some(existing) => *existing = addr,
             None => self.password_vault.addresses.push(addr),
         }
-        self.save_password_vault();
+        self.save_password_vault(cx);
         self.push_autofill_candidates_all_visible();
         self.show_toast("Saved address to the encrypted vault", cx);
     }
 
     pub fn delete_address(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.password_vault.addresses.retain(|a| a.id != id);
-        self.save_password_vault();
+        self.save_password_vault(cx);
         self.push_autofill_candidates_all_visible();
         self.show_toast("Removed address", cx);
     }
@@ -61,14 +76,14 @@ impl BrowserController {
             Some(existing) => *existing = card,
             None => self.password_vault.cards.push(card),
         }
-        self.save_password_vault();
+        self.save_password_vault(cx);
         self.push_autofill_candidates_all_visible();
         self.show_toast("Card saved (stored encrypted on this computer)", cx);
     }
 
     pub fn delete_card(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.password_vault.cards.retain(|c| c.id != id);
-        self.save_password_vault();
+        self.save_password_vault(cx);
         self.push_autofill_candidates_all_visible();
         self.show_toast("Removed card", cx);
     }
@@ -92,7 +107,7 @@ impl BrowserController {
         };
         let entry = PasswordEntry::new(resolved_url, username.trim().to_owned(), password, "Manual");
         let inserted = self.password_vault.upsert(entry);
-        self.save_password_vault();
+        self.save_password_vault(cx);
         self.push_autofill_candidates_all_visible();
         self.show_toast(
             if inserted {
@@ -107,7 +122,7 @@ impl BrowserController {
     pub fn delete_password_entry(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.revealed_password_ids.remove(&id);
         if self.password_vault.remove(id) {
-            self.save_password_vault();
+            self.save_password_vault(cx);
             self.push_autofill_candidates_all_visible();
             self.show_toast("Removed saved login", cx);
         }
@@ -248,7 +263,7 @@ impl BrowserController {
         self.confirm_clear_passwords = false;
         self.revealed_password_ids.clear();
         self.password_vault.clear();
-        self.save_password_vault();
+        self.save_password_vault(cx);
         self.push_autofill_candidates_all_visible();
         self.show_toast("Cleared all saved passwords", cx);
     }
@@ -450,7 +465,7 @@ impl BrowserController {
             "Saved",
         );
         let inserted = self.password_vault.upsert(entry);
-        self.save_password_vault();
+        self.save_password_vault(cx);
         self.push_autofill_candidates_all_visible();
         self.show_toast(
             if inserted {

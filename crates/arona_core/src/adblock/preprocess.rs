@@ -612,8 +612,20 @@ pub(crate) fn normalize_host(raw: &str) -> String {
 /// cover subdomains) against a raw user allowlist.
 pub fn host_in_allowlist(host: &str, allowlist: &[String]) -> bool {
     let norm = normalize_host(host);
-    let set: HashSet<String> = allowlist.iter().map(|h| normalize_host(h)).collect();
-    !norm.is_empty() && host_matches_set(&norm, &set)
+    if norm.is_empty() {
+        return false;
+    }
+    let entries: Vec<String> = allowlist.iter().map(|h| normalize_host(h)).collect();
+    let mut candidate = norm.as_str();
+    loop {
+        if entries.iter().any(|e| e == candidate) {
+            return true;
+        }
+        match candidate.find('.') {
+            Some(dot) => candidate = &candidate[dot + 1..],
+            None => return false,
+        }
+    }
 }
 
 pub(crate) fn host_matches_set(host: &str, set: &HashSet<String>) -> bool {

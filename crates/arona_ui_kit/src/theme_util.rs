@@ -286,6 +286,24 @@ fn tooltip_popup_bounds(
 
 /// Returns the refresh rate (Hz, clamped `30.0..=360.0`) of the monitor hosting `window`.
 pub fn window_refresh_hz(window: &Window, cx: &App) -> f32 {
+    // Cached ~5s per window: this does 3 Win32 calls and runs on every animation start.
+    thread_local! {
+        static CACHE: std::cell::Cell<Option<(gpui::WindowId, std::time::Instant, f32)>> =
+            const { std::cell::Cell::new(None) };
+    }
+    let id = window.window_handle().window_id();
+    if let Some((cid, at, hz)) = CACHE.with(|c| c.get())
+        && cid == id
+        && at.elapsed() < std::time::Duration::from_secs(5)
+    {
+        return hz;
+    }
+    let hz = window_refresh_hz_uncached(window, cx);
+    CACHE.with(|c| c.set(Some((id, std::time::Instant::now(), hz))));
+    hz
+}
+
+fn window_refresh_hz_uncached(window: &Window, cx: &App) -> f32 {
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::HWND;

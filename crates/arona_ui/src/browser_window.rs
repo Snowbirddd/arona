@@ -107,6 +107,10 @@ pub struct BrowserWindow {
     pub usage_trigger_hovered: bool,
     pub usage_flyout_hovered: bool,
     pub usage_flyout_pinned: bool,
+    pub vpn_trigger_hovered: bool,
+    pub vpn_flyout_hovered: bool,
+    pub vpn_flyout_pinned: bool,
+    pub vpn_input: Entity<TextField>,
     pub usage: crate::system_usage::SystemUsage,
     /// True while the 1s sampling loop runs (only while the usage flyout is open).
     pub usage_sampling: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -484,6 +488,16 @@ impl BrowserWindow {
             this.controller.update(cx, |c, cx| c.cancel_sidebar_rename(cx));
         });
 
+        let vpn_input = cx.new(|cx| {
+            TextField::new("Mullvad account number", false, window, cx).compact().with_colors(
+                theme.surface_bg,
+                theme.border,
+                theme.accent,
+                theme.text_primary,
+                theme.text_muted,
+            )
+        });
+
         let sidebar_filter_input = cx.new(|cx| {
             TextField::new("Filter tabs...", false, window, cx).with_colors(
                 theme.surface_bg,
@@ -592,6 +606,10 @@ impl BrowserWindow {
             usage_trigger_hovered: false,
             usage_flyout_hovered: false,
             usage_flyout_pinned: false,
+            vpn_trigger_hovered: false,
+            vpn_flyout_hovered: false,
+            vpn_flyout_pinned: false,
+            vpn_input,
             usage: Default::default(),
             usage_sampling: Default::default(),
             top_bar_hover_reveal: false,
@@ -1006,8 +1024,10 @@ impl BrowserWindow {
             )
         };
         // Only windows that still exist hold the bar in place: a stale handle must not freeze it.
-        let open: Vec<gpui::AnyWindowHandle> = cx.windows();
-        let popup_open = popups.into_iter().flatten().any(|h| open.contains(&h));
+        let popup_open = popups.iter().any(Option::is_some) && {
+            let open = cx.windows();
+            popups.into_iter().flatten().any(|h| open.contains(&h))
+        };
         let reveal_sidebar = collapsed || rail_hover_expand;
         let keep = !self.window_minimized && (hide_top_bar || reveal_sidebar);
         let window_active = window.is_window_active();
@@ -1044,9 +1064,9 @@ impl BrowserWindow {
         let reveals_active =
             self.top_bar_hover_reveal || !matches!(self.sidebar_reveal, Reveal::Hidden);
         let interval_ms = if !window_active {
-            350
+            500
         } else if !reveals_active && !cursor_moved {
-            180
+            250
         } else {
             40
         };

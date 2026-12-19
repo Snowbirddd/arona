@@ -8,7 +8,7 @@ use windows::Win32::Networking::WinHttp::{
     INTERNET_DEFAULT_HTTP_PORT, INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE,
     WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_REDIRECT_POLICY,
-    WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_ETAG, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_OPTION_CLIENT_CERT_CONTEXT, WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_ETAG, WINHTTP_QUERY_FLAG_NUMBER,
     WINHTTP_QUERY_LAST_MODIFIED, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
     WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
     WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
@@ -461,6 +461,8 @@ fn perform_hop(
     }
     .map_err(|e| format!("WinHttpSetOption(redirect policy) failed: {e}"))?;
 
+    // Servers that ask for an optional client cert (Mullvad) otherwise abort with 0x80072F0C.
+    unsafe { WinHttpSetOption(Some(req.0.cast_const()), WINHTTP_OPTION_CLIENT_CERT_CONTEXT, None) }.ok();
     unsafe {
         WinHttpSendRequest(
             req.0,

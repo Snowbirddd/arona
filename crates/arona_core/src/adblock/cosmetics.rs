@@ -245,8 +245,8 @@ fn compile_procedural_cosmetics_js(actions: &HashSet<String>) -> String {
     let mut items: Vec<String> = actions
         .iter()
         .filter_map(|raw| {
-            let val = serde_json::from_str::<serde_json::Value>(raw).ok()?;
-            serde_json::to_string(&val).ok()
+            serde_json::from_str::<serde::de::IgnoredAny>(raw).ok()?;
+            Some(raw.clone())
         })
         .collect();
     if items.is_empty() {

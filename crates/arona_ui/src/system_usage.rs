@@ -135,10 +135,11 @@ mod win {
                 }
                 let _ = CloseHandle(snap);
                 // Grow the set until no new children appear.
+                let mut seen: std::collections::HashSet<u32> = pids.iter().copied().collect();
                 loop {
                     let before = pids.len();
                     for &(pid, parent) in &all {
-                        if pids.contains(&parent) && !pids.contains(&pid) {
+                        if seen.contains(&parent) && seen.insert(pid) {
                             pids.push(pid);
                         }
                     }

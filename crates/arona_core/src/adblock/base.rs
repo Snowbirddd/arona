@@ -260,6 +260,36 @@ impl CompiledBase {
         Arc::new(compiled)
     }
 
+    /// Like [`Self::load_or_build_cached`], but keyed on `fingerprint` (cheap file metadata) so
+    /// the list text is only read via `load` on a cache miss.
+    pub(crate) fn load_or_build_cached_fp(
+        cache_dir: &Path,
+        fingerprint: &str,
+        load: impl FnOnce() -> Vec<String>,
+    ) -> Arc<Self> {
+        let mut hasher = Sha256::new();
+        hasher.update(BASE_CACHE_SCHEMA_VERSION.to_le_bytes());
+        hasher.update(b"fp:");
+        hasher.update(fingerprint.as_bytes());
+        let lists_hash = hex_digest(&hasher.finalize());
+        let engine_path = cache_dir.join("engine-v1.dat");
+        let popup_path = cache_dir.join("popup-v1.dat");
+        let meta_path = cache_dir.join("engine-v1.meta.json");
+
+        if let Some(loaded) =
+            Self::try_load_cached(&meta_path, &engine_path, &popup_path, &lists_hash)
+        {
+            return Arc::new(loaded);
+        }
+        let lists = load();
+        if lists.is_empty() {
+            return Self::default_shared();
+        }
+        let compiled = Self::build(&lists, false);
+        Self::write_cache(&compiled, &meta_path, &engine_path, &popup_path, lists_hash);
+        Arc::new(compiled)
+    }
+
     fn try_load_cached(
         meta_path: &Path,
         engine_path: &Path,

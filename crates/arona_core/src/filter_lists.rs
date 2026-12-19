@@ -66,6 +66,15 @@ impl FilterSubscription {
             .join(format!("{name}.txt"))
     }
 
+    /// `(path, mtime, len)` of the cached `.txt`; changes whenever the list is rewritten, so
+    /// callers can key the compiled-engine cache on it without reading the text.
+    pub fn cache_fingerprint(&self) -> Option<String> {
+        let path = self.cache_path();
+        let m = std::fs::metadata(&path).ok()?;
+        let mtime = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+        Some(format!("{}|{mtime}|{}", path.display(), m.len()))
+    }
+
     pub fn load_cached(&self) -> Option<String> {
         std::fs::read_to_string(self.cache_path()).ok()
     }

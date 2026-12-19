@@ -147,6 +147,128 @@ fn progress_bar(ratio: f32, track: Rgba, fill: Rgba) -> Div {
 }
 
 const USAGE_FLYOUT_H: f32 = 168.0;
+const VPN_FLYOUT_H: f32 = 132.0;
+const VPN_FLYOUT_LIST_H: f32 = 250.0;
+
+fn vpn_card(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -> AnyElement {
+    use arona_state::VpnStatus;
+    let (theme, pal, c) = (s.theme, s.pal, s.ctrl);
+    let on = matches!(c.vpn_status, VpnStatus::Connected | VpnStatus::Connecting);
+    let (label, dot) = match &c.vpn_status {
+        VpnStatus::Off => ("Off".to_owned(), hex_rgba(theme.text_muted, 0.6)),
+        VpnStatus::Connecting => ("Connecting…".to_owned(), pal.accent),
+        VpnStatus::Connected => ("Protected".to_owned(), hex_rgba(0x4ade80, 1.0)),
+        VpnStatus::Error(e) => (e.clone(), hex_rgba(tok(|t| t.danger), 0.95)),
+    };
+    let btn = |id: &'static str, text: &'static str| {
+        div()
+            .id(id)
+            .px(px(8.))
+            .h(spx(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .bg(pal.chip)
+            .text_size(spx(11.))
+            .text_color(hex_rgba(theme.text_primary, 0.95))
+            .cursor_pointer()
+            .hover(|s| s.bg(subtle_white(0.14)))
+            .child(text)
+    };
+    let mut card = orbit_glass(
+        div().w_full().p_2().rounded(px(10.)).flex().flex_col().gap(px(8.)),
+    )
+    .bg(hex_rgba(theme.surface_bg, 0.94))
+    .child(
+        div()
+            .px(px(4.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(div().size(px(6.)).rounded_full().bg(dot))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(hex_rgba(theme.text_primary, 0.96))
+                    .child("Mullvad VPN"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(spx(10.5))
+                    .text_color(hex_rgba(theme.text_muted, 0.9))
+                    .child(label),
+            ),
+    );
+    if !c.vpn_has_login {
+        card = card
+            .child(div().px(px(2.)).child(win.vpn_input.clone()))
+            .child(
+                btn("sb-vpn-login", "Log in & connect").on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        let acc = this.vpn_input.read(cx).text().to_owned();
+                        this.controller.update(cx, |c, cx| c.vpn_connect(Some(acc), cx));
+                    },
+                )),
+            );
+    } else {
+        let cities = c.vpn_cities();
+        let list = div()
+            .id("sb-vpn-list")
+            .h(px(112.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .when(cities.is_empty(), |d| {
+                d.child(
+                    div()
+                        .p_2()
+                        .text_size(spx(10.5))
+                        .text_color(hex_rgba(theme.text_muted, 0.9))
+                        .child("Loading locations…"),
+                )
+            })
+            .children(cities.into_iter().enumerate().map(|(i, name)| {
+                let sel = name == c.data.vpn_city;
+                let pick = name.clone();
+                div()
+                    .id(("sb-vpn-city", i))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .flex_none()
+                    .text_size(spx(11.))
+                    .text_color(hex_rgba(theme.text_primary, if sel { 1.0 } else { 0.8 }))
+                    .when(sel, |d| d.bg(pal.chip).font_weight(FontWeight::SEMIBOLD))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(subtle_white(0.1)))
+                    .child(name)
+                    .on_click(on_ctrl(cx, move |c, cx| c.vpn_set_city(pick.clone(), cx)))
+            }));
+        card = card.child(list)
+            .child(
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .child(if on {
+                        btn("sb-vpn-toggle", "Disconnect")
+                            .flex_1()
+                            .on_click(on_ctrl(cx, |c, cx| c.vpn_disconnect(cx)))
+                    } else {
+                        btn("sb-vpn-toggle", "Connect")
+                            .flex_1()
+                            .on_click(on_ctrl(cx, |c, cx| c.vpn_connect(None, cx)))
+                    })
+                    .child(btn("sb-vpn-logout", "Log out").on_click(on_ctrl(cx, |c, cx| c.vpn_logout(cx)))),
+            );
+    }
+    card.into_any_element()
+}
 
 fn mb_gb(bytes: u64) -> String {
     let mb = bytes as f64 / 1_048_576.0;
@@ -551,6 +673,20 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
         || {},
     );
 
+    let vpn_open = win.vpn_flyout_pinned || win.vpn_trigger_hovered || win.vpn_flyout_hovered;
+    let vpn_flyout = reveal_host(
+        div()
+            .id("sb-vpn-flyout-host")
+            .flex_none()
+            .on_hover(hover_flag(cx, |w| &mut w.vpn_flyout_hovered)),
+        "sb-vpn-flyout-wrap",
+        arona_motion::SpringToken::Reveal,
+        vpn_open,
+        (if s.ctrl.vpn_has_login { VPN_FLYOUT_LIST_H } else { VPN_FLYOUT_H }) * ts() + 2.0,
+        Some(vpn_card(s, win, cx)),
+        || {},
+    );
+
     // Space switcher strip.
     let active_space_id = data.active_space_id;
     let can_delete_space = data.spaces.len() > 1;
@@ -775,6 +911,18 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
             )
         })
         .child(downloads_btn)
+        .when(data.vpn_enabled, |d| d.child(
+            tool("dock-vpn", Icon::Shield, win.vpn_flyout_pinned || s.ctrl.vpn_status == arona_state::VpnStatus::Connected)
+                .on_hover(hover_flag(cx, |w| &mut w.vpn_trigger_hovered))
+                .tooltip(pal.tip("Mullvad VPN"))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.vpn_flyout_pinned = !this.vpn_flyout_pinned;
+                    this.controller.update(cx, |c, cx| c.vpn_load_relays(cx));
+                    this.downloads_flyout_pinned = false;
+                    this.usage_flyout_pinned = false;
+                    cx.notify();
+                })),
+        ))
         .child(
             tool("dock-usage", Icon::Activity, win.usage_flyout_pinned)
                 .on_hover(hover_flag(cx, |w| &mut w.usage_trigger_hovered))
@@ -782,6 +930,7 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.usage_flyout_pinned = !this.usage_flyout_pinned;
                     this.downloads_flyout_pinned = false;
+                    this.vpn_flyout_pinned = false;
                     cx.notify();
                 })),
         )
@@ -818,6 +967,7 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
             .flex_none()
             .child(downloads_flyout)
             .child(usage_flyout)
+            .child(vpn_flyout)
             .into_any_element(),
         footer.into_any_element(),
     ]

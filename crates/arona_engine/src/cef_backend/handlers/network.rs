@@ -32,6 +32,14 @@ pub(super) fn skip_adblock_url(url: &str) -> bool {
     .any(|p| url.starts_with(p))
 }
 
+/// Engine only evaluates http(s); anything else is always allowed.
+fn is_web_scheme(url: &str) -> bool {
+    let b = url.trim_start().as_bytes();
+    b.len() >= 7
+        && (b[..7].eq_ignore_ascii_case(b"http://")
+            || (b.len() >= 8 && b[..8].eq_ignore_ascii_case(b"https://")))
+}
+
 // Filters requests that belong to no tab (service and shared workers). CEF also asks this
 // handler when a tab's handler returned `None` on purpose, so tab requests are left alone.
 wrap_request_context_handler! {
@@ -615,18 +623,23 @@ wrap_resource_request_handler! {
             };
             let url = cef_userfree_to_string(&req.url());
             // pximg.net rejects requests without a pixiv.net Referer (Pixiv Tweaks downloads).
-            if extract_host(&url).is_some_and(|h| h == "pximg.net" || h.ends_with(".pximg.net")) {
+            if url.contains("pximg.net")
+                && extract_host(&url).is_some_and(|h| h == "pximg.net" || h.ends_with(".pximg.net"))
+            {
                 req.set_referrer(
                     Some(&CefString::from("https://www.pixiv.net/")),
                     ReferrerPolicy::default(),
                 );
                 return ReturnValue::CONTINUE;
             }
-            if skip_adblock_url(&url) {
+            if skip_adblock_url(&url) || !is_web_scheme(&url) {
+                return ReturnValue::CONTINUE;
+            }
+            let engine = Arc::clone(&*self.adblock.read());
+            if !engine.is_enabled() {
                 return ReturnValue::CONTINUE;
             }
             let page_host = self.current_host.read().clone();
-            let engine = Arc::clone(&*self.adblock.read());
             use cef::sys::cef_resource_type_t as Rt;
             let rt = cef::sys::cef_resource_type_t::from(req.resource_type());
             let kind = match rt {
@@ -723,12 +736,12 @@ wrap_resource_request_handler! {
             let Some(req) = request else {
                 return 0;
             };
-            let url = cef_userfree_to_string(&req.url());
-            if skip_adblock_url(&url) {
-                return 0;
-            }
             let engine = Arc::clone(&*self.adblock.read());
             if !engine.is_enabled() {
+                return 0;
+            }
+            let url = cef_userfree_to_string(&req.url());
+            if skip_adblock_url(&url) || !is_web_scheme(&url) {
                 return 0;
             }
             let page_host = resolve_page_host(&self.current_host, frame.as_deref(), req);
@@ -772,6 +785,9 @@ wrap_resource_request_handler! {
             {
                 return None;
             }
+            // Classify first: >95% of responses need no filtering, so skip engine/host work.
+            let mime = cef_userfree_to_string(&resp.mime_type());
+            let mode = classify_prune_mode(&mime, &url)?;
             let engine = Arc::clone(&*self.adblock.read());
             if !engine.is_enabled() {
                 return None;
@@ -780,8 +796,6 @@ wrap_resource_request_handler! {
             if !page_host.is_empty() && engine.is_host_allowlisted(&page_host) {
                 return None;
             }
-            let mime = cef_userfree_to_string(&resp.mime_type());
-            let mode = classify_prune_mode(&mime, &url)?;
             Some(create_body_prune_filter(mode))
         }
     }

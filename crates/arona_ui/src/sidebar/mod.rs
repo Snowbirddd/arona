@@ -154,8 +154,8 @@ fn square_btn(id: impl Into<ElementId>, size: f32, pal: Palette) -> Stateful<Div
 #[allow(clippy::too_many_arguments)]
 fn rail_tab_tile(
     s: &Sb,
-    id: SharedString,
-    spin_id: SharedString,
+    id: impl Into<ElementId>,
+    spin_id: impl Into<ElementId>,
     tab: &Tab,
     favicon: Option<Arc<Image>>,
     is_visible: bool,
@@ -408,7 +408,7 @@ fn reveal_host(
 /// `shown`. `base` carries the caller's id, padding and gap.
 fn hover_actions(
     base: Stateful<Div>,
-    anim_id: SharedString,
+    anim_id: impl Into<ElementId>,
     s: &Sb,
     fade_stop: f32,
     slide: f32,
@@ -559,7 +559,7 @@ fn select_range(list: &[TabId], anchor: Option<TabId>, target: TabId) -> Vec<Tab
 }
 
 fn render_site_icon(
-    anim_id: SharedString,
+    anim_id: impl Into<ElementId>,
     favicon: Option<Arc<Image>>,
     url: &str,
     title: &str,
@@ -741,6 +741,9 @@ pub fn render_sidebar(
         win.usage_trigger_hovered = false;
         win.usage_flyout_hovered = false;
         win.usage_flyout_pinned = false;
+        win.vpn_trigger_hovered = false;
+        win.vpn_flyout_hovered = false;
+        win.vpn_flyout_pinned = false;
         return div()
             .w(px(0.))
             .h_full()
@@ -924,13 +927,22 @@ pub fn render_sidebar(
                 .text_color(s.pal.text)
                 .opacity(content_alpha)
                 .when(content_alpha < 0.02, |d| d.invisible())
-                .children(header::render(
-                    &s,
-                    is_maximized,
-                    (1.0 - win.toolbar_mode_spring.value()).clamp(0.0, 1.0),
-                    win.transitioning_from_rail,
-                    cx,
-                ))
+                .children({
+                    let mut hdr = header::render(
+                        &s,
+                        is_maximized,
+                        (1.0 - win.toolbar_mode_spring.value()).clamp(0.0, 1.0),
+                        win.transitioning_from_rail,
+                        cx,
+                    );
+                    if rail_transition {
+                        // The morph layer below draws the favorites; keep their space.
+                        let i = if rail_mode { 1 } else { 2 };
+                        let real = std::mem::replace(&mut hdr[i], div().into_any_element());
+                        hdr[i] = div().w_full().invisible().child(real).into_any_element();
+                    }
+                    hdr
+                })
                 .child(tabs::render(&s, win, cx))
                 .when(!rail_mode, |d| {
                     d.children(status_toast)
@@ -939,6 +951,16 @@ pub fn render_sidebar(
                 })
                 .child(footer),
         )
+        .when(rail_transition, |d| {
+            let t = (sidebar_width - COLLAPSED_SIDEBAR_WIDTH) / (full_w - COLLAPSED_SIDEBAR_WIDTH).max(1.0);
+            d.child(header::render_fav_morph(
+                &s,
+                t,
+                full_w,
+                (1.0 - win.toolbar_mode_spring.value()).clamp(0.0, 1.0),
+                win.transitioning_from_rail,
+            ))
+        })
         .when(show_resize_grip, |d| {
             d.child(
                 div()

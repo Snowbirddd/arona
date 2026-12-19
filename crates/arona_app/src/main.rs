@@ -27,6 +27,9 @@ use gpui::{
 use gpui_platform::application;
 use parking_lot::RwLock;
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct PersistedWindowBounds {
@@ -699,6 +702,10 @@ fn main() {
     } else {
         store::load_or_default(&store_path).persisted()
     };
+    // VPN module is opt-in: only then does the local proxy gateway exist (and get passed to CEF).
+    if data.vpn_enabled {
+        let _ = arona_vpn::gateway_port();
+    }
     if reset_appearance {
         arona_core::appearance::reset_all(&mut data);
         let _ = store::save(&store_path, &data);

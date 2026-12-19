@@ -349,11 +349,29 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
     }
     // Keep underlying native WebViews hidden while the Peek close/expand transition plays out
     // on the GPUI surface, otherwise the Win32 child HWND paints over the animation immediately.
-    if win.closing_inline_peek.is_some() {
+    if let Some(closing) = win.closing_inline_peek.as_ref() {
+        // Expanding into a tab: the adopted live page rides the growing card instead of hiding.
+        let grow = win.closing_inline_peek_expanding && ctrl.engine.has_view(closing.tab_id);
         for &tab_id in data.tabs.keys() {
-            if ctrl.engine.has_view(tab_id) {
+            if ctrl.engine.has_view(tab_id) && !(grow && tab_id == closing.tab_id) {
                 set_bounds(tab_id, arona_engine::WebRect::default(), false);
             }
+        }
+        if grow {
+            let (x, y, w, h) = inline_peek_card(win, window);
+            let e = (1.0 - (win.inline_peek_spring.value() - 1.0).clamp(0.0, 1.0)).max(0.0);
+            let (hdr, inset) = (
+                arona_state::peek_window::INLINE_PEEK_HEADER_HEIGHT * e,
+                arona_state::peek_window::INLINE_PEEK_INSET * e,
+            );
+            let s = window.scale_factor().max(0.1);
+            let rect = arona_engine::WebRect {
+                x: ((x + inset) * s).round() as i32,
+                y: ((y + hdr) * s).round() as i32,
+                width: ((w - inset * 2.0).max(1.0) * s).round() as i32,
+                height: ((h - hdr - inset).max(1.0) * s).round() as i32,
+            };
+            set_bounds(closing.tab_id, rect, true);
         }
         return;
     }
@@ -539,6 +557,23 @@ fn open_address_bar_on_click(
     });
 }
 
+/// The per-frame slice of the active tab the top bar reads (avoids cloning the whole `Tab`).
+struct TopBarTab {
+    id: arona_core::TabId,
+    url: String,
+    title: String,
+    zoom: f64,
+    can_go_back: bool,
+    can_go_forward: bool,
+    is_playing_audio: bool,
+}
+
+impl TopBarTab {
+    fn display_title(&self) -> &str {
+        &self.title
+    }
+}
+
 /// Renders the frameless top window chrome bar with smooth spring height collapse.
 pub fn render_top_bar(
     win: &BrowserWindow,
@@ -579,7 +614,15 @@ pub fn render_top_bar(
     ) = {
         let ctrl = win.controller.read(cx);
         let data = &ctrl.data;
-        let active_tab = data.active_tab().cloned();
+        let active_tab = data.active_tab().map(|t| TopBarTab {
+            id: t.id,
+            url: t.url.clone(),
+            title: t.display_title().to_owned(),
+            zoom: t.zoom,
+            can_go_back: t.can_go_back,
+            can_go_forward: t.can_go_forward,
+            is_playing_audio: t.is_playing_audio,
+        });
         let active_is_fav = active_tab.as_ref().is_some_and(|t| data.is_favorite(t.id));
         let active_profile_id = data.active_profile().id;
         let enabled_extensions: Vec<(
@@ -805,14 +848,15 @@ pub fn render_top_bar(
         let sidebar_collapse_t =
             (1.0 - win.sidebar_width_spring.value() / win.sidebar_open_w.max(1.0)).clamp(0.0, 1.0);
         let collapse_t = toolbar_mode_t.max(sidebar_collapse_t);
-        let pill_bg = hex_rgba(theme.text_primary, 0.055);
-        let pill_hover_bg = hex_rgba(theme.text_primary, 0.095);
+        // Arc: soft borderless field, a touch stronger at rest, no accent ring on hover.
+        let pill_bg = hex_rgba(theme.text_primary, if arc_bar { 0.075 } else { 0.055 });
+        let pill_hover_bg = hex_rgba(theme.text_primary, if arc_bar { 0.115 } else { 0.095 });
         let pill_border = hex_rgba(theme.text_primary, 0.085);
-        let pill_hover_border = hex_rgba(theme.accent, 0.42);
+        let pill_hover_border = if arc_bar { hex_rgba(theme.text_primary, 0.0) } else { hex_rgba(theme.accent, 0.42) };
         let pill_text_color = if is_placeholder {
             hex_rgba(theme.text_muted, 0.85)
         } else {
-            hex_rgba(theme.text_primary, 0.94)
+            hex_rgba(theme.text_primary, if arc_bar { 0.88 } else { 0.94 })
         };
         let in_pill_icons = (multiple_t > 0.02).then(|| {
             let lock_btn = div()
@@ -863,10 +907,10 @@ pub fn render_top_bar(
             .w(px(url_pill_w * collapse_t))
             .opacity(collapse_t)
             .overflow_hidden()
-            .h(spx(if arc_bar { 24. } else { 26. }))
+            .h(spx(if arc_bar { 26. } else { 26. }))
             .pl(px(if multiple_t > 0.5 { 6. } else { 10. }))
             .pr(px(10.))
-            .rounded(px(if arc_bar { 12. } else { 8. }))
+            .rounded(px(if arc_bar { 13. } else { 8. }))
             .bg(pill_bg)
             .border_1()
             .border_color(if arc_bar { hex_rgba(theme.text_primary, 0.0) } else { pill_border })
@@ -878,7 +922,7 @@ pub fn render_top_bar(
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(open_address_bar_on_click))
             .when_some(in_pill_icons, |d, icons| d.child(icons))
-            .when(multiple_t < 0.98, |d| {
+            .when(multiple_t < 0.98 && !arc_bar, |d| {
                 d.child(
                     div()
                         .flex()
@@ -901,6 +945,8 @@ pub fn render_top_bar(
                     .flex_1()
                     .min_w_0()
                     .truncate()
+                    // Arc centres the bare domain in the field.
+                    .when(arc_bar, |d| d.text_center().font_weight(FontWeight::MEDIUM))
                     .child(SharedString::from(url_text)),
             )
             .when_some(url_badge, |d, b| {
@@ -1700,7 +1746,9 @@ pub fn render_content_body(
     cx: &mut Context<BrowserWindow>,
 ) -> AnyElement {
     let (
-        active_tab,
+        has_active_tab,
+        active_is_history,
+        active_is_easels,
         show_new_tab_page,
         split,
         split_hosts,
@@ -1714,7 +1762,11 @@ pub fn render_content_body(
         let ctrl = win.controller.read(cx);
         let data = &ctrl.data;
         let space = data.active_space();
-        let active_tab = data.active_tab().cloned();
+        let active_tab = data.active_tab();
+        let (active_is_history, active_is_easels) = active_tab.map_or((false, false), |t| {
+            (is_history_url(&t.url), is_easels_url(&t.url))
+        });
+        let has_active_tab = active_tab.is_some();
         let visible_ids = data.visible_tab_ids();
         let show_new_tab_page = visible_ids.is_empty()
             || (visible_ids.len() == 1
@@ -1737,15 +1789,15 @@ pub fn render_content_body(
                     .collect()
             })
             .unwrap_or_default();
-        let active_view_live = active_tab
-            .as_ref()
-            .is_some_and(|t| ctrl.engine.is_view_live(t.id));
+        let active_view_live = active_tab.is_some_and(|t| ctrl.engine.is_view_live(t.id));
         let split_view_live: Vec<bool> = split
             .as_ref()
             .map(|sp| sp.panes.iter().map(|id| ctrl.engine.is_view_live(*id)).collect())
             .unwrap_or_default();
         (
-            active_tab,
+            has_active_tab,
+            active_is_history,
+            active_is_easels,
             show_new_tab_page,
             split,
             split_hosts,
@@ -1767,12 +1819,6 @@ pub fn render_content_body(
     let avail_w = live_page_w(win, f32::from(window.viewport_size().width) - safe_l - safe_r);
     let (find_full_h, split_h) = (42.0 * ts(), SPLIT_PANE_HEADER_HEIGHT * ts());
 
-    let active_is_history = active_tab
-        .as_ref()
-        .is_some_and(|t| is_history_url(&t.url));
-    let active_is_easels = active_tab
-        .as_ref()
-        .is_some_and(|t| is_easels_url(&t.url));
     let full_internal_open =
         settings_page_open || downloads_page_open || active_is_easels || active_is_history;
 
@@ -2159,7 +2205,7 @@ pub fn render_content_body(
             .overflow_hidden()
             .children(pane_els)
             .into_any_element()
-    } else if active_tab.is_some() {
+    } else if has_active_tab {
         div()
             .flex_1()
             .h_full()

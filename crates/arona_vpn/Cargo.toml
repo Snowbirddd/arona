@@ -1,0 +1,10 @@
+[package]
+name = "arona_vpn"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+boringtun.workspace = true
+smoltcp.workspace = true
+flume.workspace = true

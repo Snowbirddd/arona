@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.3
+
+### Animations & Motion
+- **Calmer motion:** Retuned every spring preset (Snappy, Sidebar, SpaceSwipe, SplitDivider, Toast, Reveal, Dot, Edge) and lengthened tween durations for a smoother, calmer feel. The Poured entrance is unchanged.
+- **Pinned tiles glide into the rail:** Switching to or from the collapsed sidebar now morphs Favorites between the icon rail and the 3-column grid, tracking the animated header so there is no bounce.
+- **Peek expand-to-tab:** The live page now grows with the Peek card into the full frame instead of appearing on the last frame.
+- **Toolbar switch fix:** The sidebar header animation targets the real address pill height (32 px in Arc-Like), removing the bounce when switching toolbar modes.
+- **Arc-like address bar:** Softer, centred address pill in both Multiple and Single toolbar layouts.
+
+### Performance
+- **Non-blocking settings saves:** Settings changes now use the async debounced writer instead of blocking the UI on disk.
+- **Faster cold start:** The compiled ad-block engine is cached by filter-list fingerprint (path, mtime, size) instead of re-reading and hashing ~36 MB of lists.
+- **Fewer allocations and wakeups:** Alloc-free tab filtering and element ids, de-duplicated title/URL/status events, init script shared as `Arc<str>`, early-outs in network handlers, favicon writes only when missing, async vault/sync saves, slower tooltip, cursor and VPN polling, cached refresh-rate lookups, and `mimalloc` as the global allocator.
+- **Efficiency mode has a third state:** On / Off / Windows decides (clears the process power-throttling override).
+
+### New Features
+- **Mullvad VPN module (opt-in):** Local SOCKS5 gateway with city selection in the sidebar footer flyout. Off by default (Settings > General > VPN module, restart required) because an always-on local proxy caused click freezes.
+
+### Fixes & Cleanup
+- Saved `ui_style` values stay lenient; unknown values fall back to Default.
+
 ## 0.4.2
 
 ### New Features

@@ -465,6 +465,9 @@ pub trait WebEngine {
     }
     fn hot_inject_extension(&self, _profile_name: &str, _extension_id: &str) {}
     fn set_background_power_mode(&self, _background: bool) {}
+    /// Windows Efficiency mode for Arona and its child processes: `Some(true)` on, `Some(false)` off
+    /// (explicit opt-out), `None` leaves it to Windows.
+    fn set_efficiency_mode(&self, _mode: Option<bool>) {}
     fn cancel_download(&self, _cef_id: u32) {}
     fn pause_download(&self, _cef_id: u32) {}
     fn resume_download(&self, _cef_id: u32) {}

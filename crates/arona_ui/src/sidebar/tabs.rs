@@ -4,6 +4,14 @@
 use super::*;
 use arona_core::appearance::UiStyle;
 
+/// Alloc-free element-id keys: the high 64 bits of a v4 UUID are unique in practice.
+fn tab_key(id: TabId) -> u64 {
+    id.0.as_u64_pair().0
+}
+fn folder_key(id: FolderId) -> u64 {
+    id.0.as_u64_pair().0
+}
+
 /// Right-click menu for a multi-row selection (`ids` in sidebar order, 2 or more).
 fn build_bulk_tab_context_menu(
     ids: Vec<TabId>,
@@ -252,13 +260,13 @@ fn render_rail_tab_tile(
     let pal = s.pal;
     let is_visible = s.visible_ids.contains(&tid);
     let is_focused = s.ctrl.data.active_tab_id() == Some(tid);
-    let id_prefix = format!("rail-{}-{}", if is_pinned { "pin" } else { "today" }, tid.0);
+    let key = tab_key(tid);
 
     Some(
         rail_tab_tile(
             s,
-            SharedString::from(id_prefix.clone()),
-            SharedString::from(format!("{id_prefix}-spin")),
+            ("rail-tab", key),
+            ("rail-tab-spin", key),
             tab,
             favicon,
             is_visible,
@@ -343,7 +351,7 @@ fn render_rail_pinned_nodes(
                 let has_visible_child = open_ids.iter().any(|tid| s.visible_ids.contains(tid));
 
                 let folder_tile = div()
-                    .id(SharedString::from(format!("rail-folder-{}", folder_id.0)))
+                    .id(("rail-folder", folder_key(folder_id)))
                     .relative()
                     .flex()
                     .flex_none()
@@ -521,7 +529,7 @@ fn render_rail_tabs(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow>
         .min_h_0()
         .overflow_hidden()
         .child(tabs_scroll.relative().with_animation(
-            SharedString::from(format!("sb-space-fade-{}", win.space_switch_seq)),
+            ("sb-space-fade", win.space_switch_seq),
             tween(arona_motion::Tween::Slide),
             move |el, delta| {
                 let t = delta.clamp(0.0, 1.0);
@@ -900,7 +908,7 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
         .min_h_0()
         .overflow_hidden()
         .child(tabs_body.relative().with_animation(
-            SharedString::from(format!("sb-space-fade-{}", win.space_switch_seq)),
+            ("sb-space-fade", win.space_switch_seq),
             tween(arona_motion::Tween::Slide),
             move |el, delta| {
                 let t = delta.clamp(0.0, 1.0);
@@ -1052,7 +1060,7 @@ fn pinned_nodes(
                 };
 
             let pin_btn = square_btn(
-                SharedString::from(format!("folder-pin-active-{}", folder_id.0)),
+                ("folder-pin-active", folder_key(folder_id)),
                 24.0,
                 pal,
             )
@@ -1064,7 +1072,7 @@ fn pinned_nodes(
                     .map(|id| c.pin_tab(id, Some(folder_id), cx))
             }));
             let folder_header = div()
-                .id(SharedString::from(format!("pin-folder-{}", folder_id.0)))
+                .id(("pin-folder", folder_key(folder_id)))
                 .relative()
                 .overflow_hidden()
                 .flex()
@@ -1181,7 +1189,7 @@ fn pinned_nodes(
                     });
                 }))
                 .child(icon(Icon::ChevronRight, 14.0, pal.icon).with_spring(
-                    SharedString::from(format!("folder-chev-{}", folder_id.0)),
+                    ("folder-chev", folder_key(folder_id)),
                     SpringAnimation::new(crate::theme_util::spring(arona_motion::SpringToken::Reveal)).to(!collapsed),
                     |el, phase| {
                         let t = phase.0.clamp(0.0, 1.0);
@@ -1248,13 +1256,10 @@ fn pinned_nodes(
                 })
                 .child(hover_actions(
                     div()
-                        .id(SharedString::from(format!(
-                            "folder-act-wrap-{}",
-                            folder_id.0
-                        )))
+                        .id(("folder-act-wrap", folder_key(folder_id)))
                         .pl(px(14.))
                         .pr(px(4.)),
-                    SharedString::from(format!("folder-act-{}", folder_id.0)),
+                    ("folder-act", folder_key(folder_id)),
                     s,
                     0.42,
                     8.0,
@@ -1274,7 +1279,7 @@ fn pinned_nodes(
                 .border_l_1()
                 .border_color(pal.guide)
                 .with_spring(
-                    SharedString::from(format!("folder-children-{}", folder_id.0)),
+                    ("folder-children", folder_key(folder_id)),
                     SpringAnimation::new(crate::theme_util::spring(arona_motion::SpringToken::Reveal)).to(!collapsed),
                     move |el, phase| {
                         let t = phase.0.clamp(0.0, 1.0);
@@ -1325,10 +1330,7 @@ fn pinned_nodes(
 
             Some(
                 div()
-                    .id(SharedString::from(format!(
-                        "pin-folder-wrap-{}",
-                        folder_id.0
-                    )))
+                    .id(("pin-folder-wrap", folder_key(folder_id)))
                     .flex()
                     .flex_col()
                     .flex_none()
@@ -1350,7 +1352,7 @@ fn tab_row(
 ) -> Option<AnyElement> {
     let (tab, favicon, _is_loaded) = s.entry(tid)?;
     let pal = s.pal;
-    let id_prefix = format!("{}-tab-{}", if is_pinned { "pin" } else { "today" }, tid.0);
+    let key = tab_key(tid);
     let title = tab.display_title();
     let is_visible = s.visible_ids.contains(&tid);
     let is_focused = s.ctrl.data.active_tab_id() == Some(tid);
@@ -1414,7 +1416,7 @@ fn tab_row(
     };
 
     let row = div()
-        .id(SharedString::from(id_prefix.clone()))
+        .id(("tab-row", key))
         .relative()
         .overflow_hidden()
         .flex()
@@ -1542,7 +1544,7 @@ fn tab_row(
             div()
                 .flex_none()
                 .child(render_site_icon(
-                    SharedString::from(format!("{id_prefix}-spin")),
+                    ("tab-row-spin", key),
                     favicon,
                     &tab.url,
                     title,
@@ -1555,7 +1557,7 @@ fn tab_row(
         .when(tab.is_playing_audio || tab.is_muted, |d| {
             let muted = tab.is_muted;
             d.child(
-                square_btn(SharedString::from(format!("{id_prefix}-mute")), s.hit(24.0), pal)
+                square_btn(("tab-row-mute", key), s.hit(24.0), pal)
                     .on_hover(cx.listener(track_actions_hover))
                     .tooltip(pal.tip(if muted { "Unmute Tab" } else { "Mute Tab" }))
                     .child(icon(
@@ -1583,13 +1585,13 @@ fn tab_row(
                 .child(SharedString::from(title.to_owned())),
         ))
         .child({
-            let split_btn = square_btn(SharedString::from(format!("{id_prefix}-split")), s.hit(24.0), pal)
+            let split_btn = square_btn(("tab-row-split", key), s.hit(24.0), pal)
                 .tooltip(pal.tip("Open in Split View"))
                 .child(icon(Icon::Split, 14.0, pal.icon))
                 .on_click(on_ctrl(cx, move |c, cx| {
                     c.toggle_split_with_tab(Some(tid), cx)
                 }));
-            let close_btn = square_btn(SharedString::from(format!("{id_prefix}-close")), s.hit(24.0), pal)
+            let close_btn = square_btn(("tab-row-close", key), s.hit(24.0), pal)
                 .tooltip(pal.tip(if is_pinned {
                     "Close Tab (Keep Pinned)"
                 } else {
@@ -1599,12 +1601,12 @@ fn tab_row(
                 .on_click(on_ctrl(cx, move |c, cx| c.close_tab(tid, cx)));
             hover_actions(
                 div()
-                    .id(SharedString::from(format!("{id_prefix}-actions-wrap")))
+                    .id(("tab-row-actions-wrap", key))
                     .on_hover(cx.listener(track_actions_hover))
                     .gap(px(2.))
                     .pl(px(18.))
                     .pr(px(3.)),
-                SharedString::from(format!("{id_prefix}-actions")),
+                ("tab-row-actions", key),
                 s,
                 0.36,
                 10.0,
@@ -1624,7 +1626,7 @@ fn tab_row(
             .overflow_hidden()
             .child(row_el)
             .with_animation(
-                SharedString::from(format!("{id_prefix}-enter")),
+                ("tab-row-enter", key),
                 tween(arona_motion::Tween::Settle),
                 move |el, delta| {
                     let d = delta.clamp(0.0, 1.0);
