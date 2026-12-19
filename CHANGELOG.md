@@ -13,6 +13,7 @@
 - **Non-blocking settings saves:** Settings changes now use the async debounced writer instead of blocking the UI on disk.
 - **Faster cold start:** The compiled ad-block engine is cached by filter-list fingerprint (path, mtime, size) instead of re-reading and hashing ~36 MB of lists.
 - **Fewer allocations and wakeups:** Alloc-free tab filtering and element ids, de-duplicated title/URL/status events, init script shared as `Arc<str>`, early-outs in network handlers, favicon writes only when missing, async vault/sync saves, slower tooltip, cursor and VPN polling, cached refresh-rate lookups, and `mimalloc` as the global allocator.
+- **Heavy pages:** Page bounds follow the sidebar slide every frame (no bounce when it opens or collapses); if a page is slow to resize the throttle returns automatically. New opt-in **GPU boost** (Settings > General, restart needed) enables GPU rasterization and zero-copy. HTTP disk cache raised to 512 MB and parallel downloading enabled.
 - **Efficiency mode has a third state:** On / Off / Windows decides (clears the process power-throttling override).
 
 ### New Features

@@ -1451,6 +1451,9 @@ pub struct BrowserData {
     /// Built-in Mullvad VPN module; off by default and needs a restart (proxy gateway is set up at launch).
     #[serde(default)]
     pub vpn_enabled: bool,
+    /// GPU rasterization + zero-copy in Chromium; off by default, needs a restart.
+    #[serde(default)]
+    pub gpu_boost: bool,
     /// Last chosen Mullvad location, e.g. "Sweden, Gothenburg".
     #[serde(default)]
     pub vpn_city: String,
@@ -1662,6 +1665,7 @@ impl BrowserData {
             efficiency_mode: false,
             efficiency_system: false,
             vpn_enabled: false,
+            gpu_boost: false,
             vpn_city: String::new(),
             game_mode: true,
             game_running: false,

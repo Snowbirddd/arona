@@ -433,15 +433,8 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
         panes: visible_ids.len(),
         ratios,
     };
-    let (page, mut panes) = compute_layout(&input);
-    // Sliding the sidebar only moves the page: keep its final size so a heavy site lays out once
-    // at the end instead of every frame (the overhang past the window edge is clipped).
-    // ponytail: single pane, no drawer; the page shows shifted, not reflowed, until the slide ends.
-    let target_sb = win.sidebar_width_spring.target();
-    if panes.len() == 1 && drawer_w <= 2.0 && (sidebar_w - target_sb).abs() > 0.5 {
-        let (_, fin) = compute_layout(&LayoutInput { sidebar_w: target_sb, ..input });
-        panes[0][2] = fin[0][2];
-    }
+    let (page, panes) = compute_layout(&input);
+    arona_engine::LIVE_RESIZE.store(!win.sidebar_width_spring.is_settled(), std::sync::atomic::Ordering::Relaxed);
 
     if page[2] < MIN_PAGE || page[3] < MIN_PAGE {
         for tab_id in visible_ids {

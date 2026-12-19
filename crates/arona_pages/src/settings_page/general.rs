@@ -404,6 +404,7 @@ pub(super) fn render_performance_section(
         restore_on,
         efficiency,
         vpn_on,
+        gpu_on,
         game_mode_on,
         cpu_core_limit,
         cpu_usage_cap_pct,
@@ -413,6 +414,7 @@ pub(super) fn render_performance_section(
             d.restore_tabs,
             d.efficiency_setting(),
             d.vpn_enabled,
+            d.gpu_boost,
             d.game_mode,
             d.cpu_core_limit,
             d.cpu_usage_cap_pct,
@@ -524,6 +526,16 @@ pub(super) fn render_performance_section(
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.controller
                                 .update(cx, |c, cx| c.set_vpn_enabled(!vpn_on, cx));
+                        })),
+                    theme,
+                ))
+                .child(setting_row(
+                    "GPU boost",
+                    "Rasterizes pages on the GPU with zero-copy for smoother heavy pages. Off by default; can glitch on some drivers. Needs a restart of Arona.",
+                    pill_btn("set-gpu-boost", if gpu_on { "On" } else { "Off" }, gpu_on, theme)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.controller
+                                .update(cx, |c, cx| c.set_gpu_boost(!gpu_on, cx));
                         })),
                     theme,
                 ))

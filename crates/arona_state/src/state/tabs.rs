@@ -110,6 +110,12 @@ impl BrowserController {
         self.show_toast("VPN module ".to_owned() + if enabled { "enabled" } else { "disabled" } + " - restart Arona to apply", cx);
         cx.notify();
     }
+    pub fn set_gpu_boost(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.data.gpu_boost = enabled;
+        self.mark_dirty(cx);
+        self.show_toast("GPU boost ".to_owned() + if enabled { "enabled" } else { "disabled" } + " - restart Arona to apply", cx);
+        cx.notify();
+    }
     /// `Some(bool)` forces Efficiency mode on/off; `None` lets Windows decide.
     pub fn set_efficiency_mode(&mut self, mode: Option<bool>, cx: &mut Context<Self>) {
         self.data.efficiency_system = mode.is_none();

@@ -706,6 +706,7 @@ fn main() {
     if data.vpn_enabled {
         let _ = arona_vpn::gateway_port();
     }
+    arona_engine::GPU_BOOST.store(data.gpu_boost, std::sync::atomic::Ordering::Relaxed);
     if reset_appearance {
         arona_core::appearance::reset_all(&mut data);
         let _ = store::save(&store_path, &data);

@@ -4,6 +4,13 @@
 
 #[cfg(windows)]
 pub mod cef_backend;
+
+/// Set while the sidebar slides: page bounds are applied every frame, not throttled.
+pub static LIVE_RESIZE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set when applying page bounds is slow (heavy page): the resize throttle is kept even during a slide.
+pub static RESIZE_SLOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Opt-in GPU rasterization / zero-copy switches; read once when CEF builds its command line.
+pub static GPU_BOOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(target_os = "android")]
 pub mod android_backend;
 

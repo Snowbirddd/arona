@@ -871,7 +871,9 @@ impl WebEngine for CefEngine {
                 let size_changed = prev_applied.is_none_or(|(r, _)| {
                     r.width != rect.width || r.height != rect.height
                 });
-                let due = live
+                let due = (crate::LIVE_RESIZE.load(Ordering::Relaxed)
+                    && !crate::RESIZE_SLOW.load(Ordering::Relaxed))
+                    || live
                     .last_resize_at
                     .is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_millis(16));
 
@@ -1615,6 +1617,7 @@ fn apply_browser_bounds(
     if raw_hwnd.is_null() {
         return;
     }
+    let started = Instant::now();
     let is_visible = visible && rect.width > 0 && rect.height > 0;
     let visibility_changed = prev_visible != Some(is_visible);
     let hwnd = HWND(raw_hwnd.cast());
@@ -1645,6 +1648,8 @@ fn apply_browser_bounds(
             host.was_resized();
         }
     }
+    // Heavy page: applying bounds blocks, so fall back to the throttle until it is cheap again.
+    crate::RESIZE_SLOW.store(started.elapsed() > Duration::from_millis(8), Ordering::Relaxed);
 }
 
 fn zoom_factor_to_cef_level(factor: f64) -> f64 {

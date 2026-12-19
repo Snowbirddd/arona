@@ -557,15 +557,21 @@ wrap_app! {
             cmd.append_switch(Some(&CefString::from("disable-stack-profiler")));
             cmd.append_switch_with_value(
                 Some(&CefString::from("disk-cache-size")),
-                Some(&CefString::from("134217728")),
+                Some(&CefString::from("536870912")),
             );
             cmd.append_switch_with_value(
                 Some(&CefString::from("media-cache-size")),
                 Some(&CefString::from("67108864")),
             );
 
-            let enabled_features =
-                format!("{BASE_ENABLED_FEATURES},RunVideoCaptureServiceInBrowserProcess");
+            let gpu_boost = crate::GPU_BOOST.load(std::sync::atomic::Ordering::Relaxed);
+            if gpu_boost {
+                cmd.append_switch(Some(&CefString::from("enable-gpu-rasterization")));
+                cmd.append_switch(Some(&CefString::from("enable-zero-copy")));
+            }
+            let enabled_features = format!(
+                "{BASE_ENABLED_FEATURES},RunVideoCaptureServiceInBrowserProcess,ParallelDownloading"
+            );
             cmd.append_switch_with_value(
                 Some(&CefString::from("enable-features")),
                 Some(&CefString::from(enabled_features.as_str())),
