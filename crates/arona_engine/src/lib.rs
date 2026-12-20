@@ -11,6 +11,8 @@ pub static LIVE_RESIZE: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 pub static RESIZE_SLOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Opt-in GPU rasterization / zero-copy switches; read once when CEF builds its command line.
 pub static GPU_BOOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// When true, CEF appends `--disable-lcd-text` to eliminate RGB subpixel color fringing on OLED panels.
+pub static OLED_FONT_FIX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(target_os = "android")]
 pub mod android_backend;
 

@@ -581,7 +581,7 @@ impl ContextMenuWindow {
     ) -> Self {
         let focus_handle = cx.focus_handle();
         if !inline_mode {
-            window.activate_window();
+            window.activate();
         }
         window.focus(&focus_handle, cx);
 
@@ -638,7 +638,7 @@ impl ContextMenuWindow {
         if refocus_main && let Some(h) = main_h {
             cx.spawn(async move |_, cx| {
                 let _ = cx.update(|cx| {
-                    let _ = h.update(cx, |_, win, _| win.activate_window());
+                    let _ = h.update(cx, |_, win, _| win.activate());
                 });
             })
             .detach();

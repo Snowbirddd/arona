@@ -164,8 +164,8 @@ pub fn render_inline_peek_overlay(
         .border_color(gpui::rgba(glass_stroke()))
         .shadow(vec![
             orbit_edge_highlight(),
-            gpui::BoxShadow::new(px(0.), px(0.), accent_rim_glow.into()).blur_radius(px(22.)),
-            gpui::BoxShadow::new(px(0.), px(16.), gpui::rgba(0x00000072).into())
+            gpui::BoxShadow::new(px(0.), px(0.), gpui::rgb_to_hsla(accent_rim_glow)).blur_radius(px(22.)),
+            gpui::BoxShadow::new(px(0.), px(16.), gpui::rgb_to_hsla(gpui::rgba(0x00000072)))
                 .blur_radius(px(36.)),
         ])
         .opacity((0.15 + 0.85 * alpha).clamp(0.0, 1.0))

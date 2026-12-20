@@ -11,7 +11,7 @@ use arona_engine::WebRect;
 use gpui::{
     AnyWindowHandle, Bounds, ClickEvent, Context, Entity, InteractiveElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind,
+    Window, WindowBounds, WindowControlArea, WindowKind,
     WindowOptions, div, point, prelude::*, px, size, svg,
 };
 
@@ -295,13 +295,13 @@ impl BrowserController {
                     is_resizable: true,
                     is_minimizable: false,
                     display_id,
-                    window_background: WindowBackgroundAppearance::Opaque,
+                    #[cfg(target_os = "windows")]
+                    windows_window_background: gpui::WindowsWindowBackground::Opaque,
                     ..Default::default()
                 };
-                cx.open_window(options, move |window, cx| {
+                let _ = cx.open_window(options, move |window, cx| {
                     cx.new(|cx| PipWindow::new(ctrl, tab_id, auto, pinned, window, cx))
-                })
-                .detach();
+                });
             });
         })
         .detach();
@@ -360,7 +360,7 @@ impl BrowserController {
         if let Some(main) = self.main_window_handle {
             cx.spawn(async move |_, cx| {
                 cx.update(|cx| {
-                    let _ = main.update(cx, |_, window, _| window.activate_window());
+                    let _ = main.update(cx, |_, window, _| window.activate());
                 });
             })
             .detach();

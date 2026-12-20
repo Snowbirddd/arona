@@ -349,7 +349,7 @@ pub(super) fn render(
                 .border_color(if is_active {
                     pal.accent
                 } else {
-                    transparent_black().into()
+                    gpui::hsla_to_rgba(transparent_black())
                 })
                 .hover(move |s| {
                     s.bg(if is_active {
@@ -544,7 +544,7 @@ pub(super) fn render_fav_morph(s: &Sb, t: f32, full_w: f32, chrome_t: f32, from_
                 .justify_center()
                 .border_1()
                 .bg(if visible { pal.active } else { pal.surface })
-                .border_color(if visible { pal.accent } else { transparent_black().into() })
+                .border_color(if visible { pal.accent } else { gpui::hsla_to_rgba(transparent_black()) })
                 // Rail shows only 4 favorites; the rest fade in with the grid.
                 .opacity(if i < 4 { 1.0 } else { t })
                 .child(render_site_icon(

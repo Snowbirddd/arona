@@ -569,6 +569,9 @@ wrap_app! {
                 cmd.append_switch(Some(&CefString::from("enable-gpu-rasterization")));
                 cmd.append_switch(Some(&CefString::from("enable-zero-copy")));
             }
+            if crate::OLED_FONT_FIX.load(std::sync::atomic::Ordering::Relaxed) {
+                cmd.append_switch(Some(&CefString::from("disable-lcd-text")));
+            }
             let enabled_features = format!(
                 "{BASE_ENABLED_FEATURES},RunVideoCaptureServiceInBrowserProcess,ParallelDownloading"
             );

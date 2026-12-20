@@ -109,7 +109,7 @@ impl CommandBarWindow {
         });
 
         if !inline_mode {
-            window.activate_window();
+            window.activate();
         }
         let focus_handle = input.read(cx).focus_handle(cx);
         window.focus(&focus_handle, cx);
@@ -445,7 +445,7 @@ impl CommandBarWindow {
         if refocus_main && let Some(h) = main_h {
             cx.spawn(async move |_, cx| {
                 let _ = cx.update(|cx| {
-                    let _ = h.update(cx, |_, win, _| win.activate_window());
+                    let _ = h.update(cx, |_, win, _| win.activate());
                 });
             })
             .detach();

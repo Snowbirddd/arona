@@ -363,7 +363,7 @@ fn render_rail_pinned_nodes(
                     .border_color(if has_visible_child && collapsed {
                         pal.accent
                     } else {
-                        transparent_black().into()
+                        gpui::hsla_to_rgba(transparent_black())
                     })
                     .when(!collapsed, |d| d.bg(pal.surface))
                     .hover(move |d| {
@@ -1395,7 +1395,7 @@ fn tab_row(
             if is_focused {
                 pal.accent
             } else {
-                transparent_black().into()
+                gpui::hsla_to_rgba(transparent_black())
             },
             accent_tint,
         )
@@ -1408,11 +1408,11 @@ fn tab_row(
     } else if is_visible {
         (
             Some(pal.active),
-            transparent_black().into(),
+            gpui::hsla_to_rgba(transparent_black()),
             pal.active_hover,
         )
     } else {
-        (None, transparent_black().into(), pal.row_hover)
+        (None, gpui::hsla_to_rgba(transparent_black()), pal.row_hover)
     };
 
     let row = div()
@@ -1431,7 +1431,7 @@ fn tab_row(
         .when_some(row_bg, |d, bg| d.bg(bg))
         .when(is_focused && !is_selected && ui_style == UiStyle::Arc, |d| {
             d.shadow(vec![
-                gpui::BoxShadow::new(px(0.), px(2.), gpui::rgba(0x00000040).into())
+                gpui::BoxShadow::new(px(0.), px(2.), gpui::rgb_to_hsla(gpui::rgba(0x00000040)))
                     .blur_radius(px(6.)),
             ])
         })

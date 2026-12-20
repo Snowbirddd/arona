@@ -76,7 +76,7 @@ impl PeekWindow {
         let theme = arona_core::appearance::active_theme(&controller.read(cx).data);
 
         crate::popup_frame::apply_app_window_icon(window);
-        window.activate_window();
+        window.activate();
 
         let mut subs = Vec::new();
         let url_input = if mode == PeekMode::MiniWindow {

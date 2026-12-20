@@ -83,7 +83,7 @@ impl TabSwitcherWindow {
 
         let focus_handle = cx.focus_handle();
         if !inline_mode {
-            window.activate_window();
+            window.activate();
         }
         window.focus(&focus_handle, cx);
 
@@ -159,7 +159,7 @@ impl TabSwitcherWindow {
         if refocus_main && let Some(h) = main_h {
             cx.spawn(async move |_, cx| {
                 let _ = cx.update(|cx| {
-                    let _ = h.update(cx, |_, win, _| win.activate_window());
+                    let _ = h.update(cx, |_, win, _| win.activate());
                     ctrl_entity.read(cx).restore_active_tab_focus();
                 });
             })
@@ -489,7 +489,7 @@ pub fn open_tab_switcher(
     initial_index: usize,
     host_bounds: Bounds<Pixels>,
     cx: &mut App,
-) -> gpui::Task<gpui::Result<WindowHandle<TabSwitcherWindow>>> {
+) -> gpui::Result<WindowHandle<TabSwitcherWindow>> {
     let rows = items.len().max(1) as f32;
     let win_h = (HEADER_HEIGHT + rows * ROW_STRIDE + FOOTER_HEIGHT + OUTER_PAD * 2.0).min(MAX_HEIGHT);
     let width = spx(SWITCHER_WIDTH);

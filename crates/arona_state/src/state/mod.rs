@@ -49,7 +49,7 @@ use arona_engine::{ParentWindowHandle, ShortcutKey, WebEngine, WebEvent, WebView
 use chrono::{Local, Utc};
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context, DisplayId, Entity, Global,
-    Image, ImageFormat, Pixels, Point, TitlebarOptions, WindowBackgroundAppearance,
+    Image, ImageFormat, Pixels, Point, TitlebarOptions,
     Window, WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions, point, px, size,
 };
 use parking_lot::RwLock;
@@ -234,7 +234,12 @@ impl SettingsSection {
 
     /// True when every word of `query` appears in the label or keywords (case-insensitive).
     pub fn matches_search(self, query: &str) -> bool {
-        let hay = format!("{} {}", self.label(), self.keywords()).to_lowercase();
+        Self::words_match(&format!("{} {}", self.label(), self.keywords()), query)
+    }
+
+    /// True when every word of `query` appears in `hay` (case-insensitive).
+    pub fn words_match(hay: &str, query: &str) -> bool {
+        let hay = hay.to_lowercase();
         query.to_lowercase().split_whitespace().all(|w| hay.contains(w))
     }
 }
@@ -1229,8 +1234,15 @@ impl BrowserController {
     }
 
     pub fn set_active_space_theme(&mut self, theme: SpaceTheme, cx: &mut Context<Self>) {
+        let is_preset = SpaceTheme::presets().iter().any(|p| p.name == theme.name);
         if let Some(sp) = self.data.active_space_mut() {
             sp.theme.replace_keeping_pins(theme.clone());
+            if is_preset {
+                // Let preset themes supply their own matching backdrop unless re-picked afterward.
+                sp.theme.overrides.tile_bg = None;
+            } else if theme.overrides.tile_bg.is_some() {
+                sp.theme.overrides.tile_bg = theme.overrides.tile_bg;
+            }
         }
         if theme.name == arona_core::model::CUSTOM_THEME_NAME {
             self.data.custom_theme = Some(theme.clone());
@@ -1238,6 +1250,39 @@ impl BrowserController {
         self.mark_dirty(cx);
         let label = self.data.theme_label(&theme.name);
         self.show_toast(format!("Space color saved: {label}"), cx);
+    }
+
+    /// Saves the active Space's colors (including Backdrop) as a named reusable custom theme.
+    pub fn save_custom_theme(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(cur) = self.data.active_space().map(|s| s.theme.clone()) else {
+            return;
+        };
+        match self.data.save_custom_theme(name, &cur) {
+            Ok(saved) => {
+                if let Some(sp) = self.data.active_space_mut() {
+                    sp.theme.name = saved.name.clone();
+                }
+                self.mark_dirty(cx);
+                self.save_now();
+                self.show_toast(format!("Saved theme: {}", saved.name), cx);
+            }
+            Err(msg) => self.show_toast(msg, cx),
+        }
+    }
+
+    /// Removes a user-saved custom theme, keeping the active Space's current colors intact.
+    pub fn delete_saved_theme(&mut self, name: &str, cx: &mut Context<Self>) {
+        if !self.data.delete_saved_theme(name) {
+            return;
+        }
+        if let Some(sp) = self.data.active_space_mut() {
+            if sp.theme.name == name {
+                sp.theme.name = arona_core::model::CUSTOM_THEME_NAME.to_owned();
+            }
+        }
+        self.mark_dirty(cx);
+        self.save_now();
+        self.show_toast(format!("Deleted theme: {name}"), cx);
     }
 
     /// Updates a single color slot on the active Space's theme without brightness clamping.
@@ -1254,11 +1299,19 @@ impl BrowserController {
                 crate::color_picker::ColorTarget::Frame => sp.theme.frame_bg = clean_rgb,
                 crate::color_picker::ColorTarget::Surface => sp.theme.surface_bg = clean_rgb,
                 crate::color_picker::ColorTarget::Accent => sp.theme.accent = clean_rgb,
+                crate::color_picker::ColorTarget::Backdrop => sp.theme.overrides.tile_bg = Some(clean_rgb),
             }
             // Hand-picked colors become the custom theme; ready-made ones stay as they were.
             sp.theme.name = arona_core::model::CUSTOM_THEME_NAME.to_owned();
-            // The Space's pins stay with the Space, not with the reusable custom theme.
-            self.data.custom_theme = Some(SpaceTheme { overrides: Default::default(), ..sp.theme.clone() });
+            // Keep Backdrop with the custom theme; leave other Space pins separate.
+            self.data.custom_theme = Some(SpaceTheme {
+                overrides: arona_core::appearance::ColorOverrides {
+                    tile_bg: sp.theme.overrides.tile_bg,
+                    ..Default::default()
+                },
+                ntp: Default::default(),
+                ..sp.theme.clone()
+            });
         }
         self.mark_dirty(cx);
         cx.notify();

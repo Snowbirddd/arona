@@ -35,7 +35,7 @@ fn control_toggle_row(
         .gap(px(16.))
         .py(px(10.))
         .border_b_1()
-        .border_color(subtle_white(0.05))
+        .border_color(chrome().line(0.05))
         .child(row_text(label.into(), desc.into()))
         .child(
             div()
@@ -44,9 +44,9 @@ fn control_toggle_row(
                 .justify_center()
                 .flex_none()
                 .min_w(px(48.))
-                .h(spx(28.))
+                .h(spx(chrome().pill_h))
                 .px(px(12.))
-                .rounded_md()
+                .rounded(px(chrome().pill_r))
                 .text_xs()
                 .cursor_default()
                 .when(on, |d| {
@@ -280,6 +280,18 @@ const PIXIV_DECLUTTER: &[PanelToggle<PixivControlPanelSettings>] = &[
     PanelToggle { id: "cppx-comments", label: "Hide comments", desc: "Hides the comments section on artwork pages.", get: |s| s.hide_comments, toggle: |s| s.hide_comments = !s.hide_comments },
 ];
 
+/// `(section, label, desc)` for every site tweak toggle, for the Settings search.
+pub(super) fn search_index() -> Vec<(SettingsSection, &'static str, &'static str)> {
+    fn rows<T>(sec: SettingsSection, groups: &[&[PanelToggle<T>]]) -> Vec<(SettingsSection, &'static str, &'static str)> {
+        groups.iter().flat_map(|g| g.iter()).map(|t| (sec, t.label, t.desc)).collect()
+    }
+    let mut v = rows(SettingsSection::ControlPanelYouTube, &[YT_APPEARANCE, YT_HOME, YT_WATCH]);
+    v.extend(rows(SettingsSection::ControlPanelX, &[X_TIMELINE, X_SIDEBARS, X_POSTS]));
+    v.extend(rows(SettingsSection::ControlPanelReddit, &[REDDIT_FEED, REDDIT_LAYOUT, REDDIT_BROWSING]));
+    v.extend(rows(SettingsSection::ControlPanelPixiv, &[PIXIV_ART, PIXIV_BROWSE, PIXIV_DECLUTTER]));
+    v
+}
+
 pub(super) fn render_pixiv_control_panel_section(
     win: &PagesView,
     theme: &SpaceTheme,
@@ -335,3 +347,4 @@ pub(super) fn render_reddit_control_panel_section(
         cx,
     )
 }
+

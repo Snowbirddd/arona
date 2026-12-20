@@ -13,7 +13,7 @@ use gpui::{
     AnyElement, AnyView, AnyWindowHandle, App, Bounds, BoxShadow, Context, DisplayId, Div,
     ElementId, FontWeight, Image, InteractiveElement, IntoElement, ObjectFit, ParentElement,
     Pixels, Render, Rgba, SharedString, Stateful, Styled, Task, TextRun, WeakEntity, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, img,
+    WindowBounds, WindowKind, WindowOptions, div, img,
     point, prelude::*, px, rems, rgba, size,
 };
 
@@ -97,14 +97,14 @@ pub fn ink(dark: u32, muted: bool) -> u32 {
 
 /// 1px inset top rim light applied to every Orbit glass surface.
 pub fn orbit_edge_highlight() -> BoxShadow {
-    BoxShadow::new(px(0.), px(1.), rgba(glass_highlight()).into()).inset()
+    BoxShadow::new(px(0.), px(1.), gpui::rgb_to_hsla(rgba(glass_highlight()))).inset()
 }
 
 /// Raised glass shadow stack (top rim light + soft 6px contact shadow) for active tabs, URL pill, and favorite tiles.
 pub fn orbit_raised_shadows() -> Vec<BoxShadow> {
     vec![
         orbit_edge_highlight(),
-        BoxShadow::new(px(0.), px(2.), rgba(glass_shadow()).into()).blur_radius(px(6.)),
+        BoxShadow::new(px(0.), px(2.), gpui::rgb_to_hsla(rgba(glass_shadow()))).blur_radius(px(6.)),
     ]
 }
 
@@ -143,12 +143,12 @@ pub fn orbit_menu_surface<E: Styled>(el: E, base_rgb: u32) -> E {
 
 /// Converts `arona_motion::ColorRgba` (`0.0..=1.0`) to `Rgba`.
 pub fn to_gpui_rgba(c: ColorRgba) -> Rgba {
-    Rgba {
-        r: c.r.clamp(0.0, 1.0),
-        g: c.g.clamp(0.0, 1.0),
-        b: c.b.clamp(0.0, 1.0),
-        a: c.a.clamp(0.0, 1.0),
-    }
+    Rgba::new(
+        c.r.clamp(0.0, 1.0),
+        c.g.clamp(0.0, 1.0),
+        c.b.clamp(0.0, 1.0),
+        c.a.clamp(0.0, 1.0),
+    )
 }
 
 /// Converts a `0xRRGGBB` hex color and alpha (`0..=1`) to `gpui::Rgba`.
@@ -248,10 +248,11 @@ fn tooltip_popup_bounds(
             background_color: None,
             underline: None,
             strikethrough: None,
+            letter_spacing: None,
         };
         let w = window
             .text_system()
-            .shape_line(SharedString::from(line.to_owned()), font_size, &[run], None)
+            .shape_line(SharedString::from(line.to_owned()), font_size, &[run])
             .width();
         text_w = text_w.max(w);
     }
@@ -562,13 +563,30 @@ pub fn looks_like_svg(text: &str) -> bool {
 /// Space icon picker presets: user content stored in `Space::icon`, not UI chrome (lint-allowlisted).
 pub const SPACE_ICON_CHOICES: [&str; 8] = ["✦", "⌘", "⚡", "🌿", "🔥", "★", "◈", "🎧"];
 
+/// Accepts either `gpui::Rgba` or `gpui::Hsla` without pulling in `palette` directly.
+pub trait IntoHsla {
+    fn into_hsla(self) -> gpui::Hsla;
+}
+
+impl IntoHsla for gpui::Hsla {
+    fn into_hsla(self) -> gpui::Hsla {
+        self
+    }
+}
+
+impl IntoHsla for Rgba {
+    fn into_hsla(self) -> gpui::Hsla {
+        gpui::rgb_to_hsla(self)
+    }
+}
+
 /// Renders a monochrome [`Icon`] tinted with `color` (an svg never inherits its parent's color).
-pub fn ctrl_svg(icon: Icon, size: f32, color: impl Into<gpui::Hsla>) -> gpui::Svg {
+pub fn ctrl_svg(icon: Icon, size: f32, color: impl IntoHsla) -> gpui::Svg {
     gpui::svg()
         .data(icon.svg())
         .size(px(size))
         .flex_none()
-        .text_color(color)
+        .text_color(color.into_hsla())
 }
 
 /// Returns a subtle pill/icon button container embedding a control SVG, ready for `.on_click(...)`.
@@ -576,7 +594,7 @@ pub fn svg_icon_btn(
     id: impl Into<ElementId>,
     icon: Icon,
     size: f32,
-    color: impl Into<gpui::Hsla>,
+    color: impl IntoHsla,
     hover_bg: Rgba,
 ) -> Stateful<Div> {
     div()
@@ -636,6 +654,10 @@ pub fn theme_color_for_target(theme: &SpaceTheme, target: ColorTarget) -> u32 {
         ColorTarget::Frame => theme.frame_bg,
         ColorTarget::Surface => theme.surface_bg,
         ColorTarget::Accent => theme.accent,
+        ColorTarget::Backdrop => theme
+            .overrides
+            .tile_bg
+            .unwrap_or_else(|| arona_core::appearance::default_tile_bg(theme.sidebar_bg, theme.surface_bg)),
     }
 }
 
@@ -749,7 +771,8 @@ pub fn popup_window_options(
         is_resizable: false,
         is_minimizable: false,
         display_id,
-        window_background: WindowBackgroundAppearance::Transparent,
+        #[cfg(target_os = "windows")]
+        windows_window_background: gpui::WindowsWindowBackground::Transparent,
         ..Default::default()
     }
 }

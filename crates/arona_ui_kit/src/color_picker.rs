@@ -16,11 +16,18 @@ pub enum ColorTarget {
     Frame,
     Surface,
     Accent,
+    Backdrop,
 }
 
 impl ColorTarget {
     /// All editable theme color slots in display order.
-    pub const ALL: &'static [Self] = &[Self::Sidebar, Self::Frame, Self::Surface, Self::Accent];
+    pub const ALL: &'static [Self] = &[
+        Self::Sidebar,
+        Self::Frame,
+        Self::Surface,
+        Self::Accent,
+        Self::Backdrop,
+    ];
 
     /// Short human-readable label for a theme slot pill.
     pub const fn label(self) -> &'static str {
@@ -29,6 +36,7 @@ impl ColorTarget {
             Self::Frame => "Frame",
             Self::Surface => "Surface",
             Self::Accent => "Accent",
+            Self::Backdrop => "Backdrop",
         }
     }
 }

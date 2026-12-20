@@ -73,7 +73,7 @@ pub fn open_site_info_popover(
     url: String,
     anchor_origin: Point<Pixels>,
     cx: &mut App,
-) -> gpui::Task<gpui::Result<WindowHandle<SiteInfoWindow>>> {
+) -> gpui::Result<WindowHandle<SiteInfoWindow>> {
     let (display_id, anchor_bounds, display_bounds) = {
         let ctrl = controller.read(cx);
         (
@@ -141,7 +141,7 @@ impl SiteInfoWindow {
     ) -> Self {
         let focus_handle = cx.focus_handle();
         if !inline_mode {
-            window.activate_window();
+            window.activate();
         }
         window.focus(&focus_handle, cx);
 
@@ -187,7 +187,7 @@ impl SiteInfoWindow {
         if refocus_main && let Some(h) = main_h {
             cx.spawn(async move |_, cx| {
                 let _ = cx.update(|cx| {
-                    let _ = h.update(cx, |_, win, _| win.activate_window());
+                    let _ = h.update(cx, |_, win, _| win.activate());
                 });
             })
             .detach();

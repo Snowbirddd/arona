@@ -417,7 +417,7 @@ fn render_rail_footer(s: &Sb, cx: &Context<BrowserWindow>) -> [AnyElement; 2] {
     if can_delete_space {
         space_btn = space_btn
             .on_click(on_ctrl(cx, move |c, cx| c.cycle_space(1, cx)))
-            .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+            .on_scroll_wheel(cx.listener(|this, ev: &gpui::ScrollWheelEvent, _, cx| {
                 let dy = f32::from(ev.delta.pixel_delta(px(24.)).y);
                 let dx = f32::from(ev.delta.pixel_delta(px(24.)).x);
                 let delta = if dy.abs() >= dx.abs() { dy } else { dx };
@@ -750,7 +750,7 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
         .items_center()
         .gap(px(4.))
         .h(spx(28.))
-        .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+        .on_scroll_wheel(cx.listener(|this, ev: &gpui::ScrollWheelEvent, _, cx| {
             let dy = f32::from(ev.delta.pixel_delta(px(24.)).y);
             let dx = f32::from(ev.delta.pixel_delta(px(24.)).x);
             let delta = if dy.abs() >= dx.abs() { dy } else { dx };

@@ -9,7 +9,7 @@ use gpui::{
     GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
     ParentElement, Pixels, Point, Render, ShapedLine, SharedString, Style, Styled, Subscription,
-    TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, point, prelude::*, px,
+    TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, div, point, prelude::*, px,
     relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -175,6 +175,11 @@ impl TextField {
     pub fn borderless(mut self) -> Self {
         self.borderless = true;
         self
+    }
+
+    /// Drops (or restores) the field's own border/background so a parent can style it.
+    pub fn set_borderless(&mut self, borderless: bool) {
+        self.borderless = borderless;
     }
 
     pub fn compact(mut self) -> Self {
@@ -488,7 +493,7 @@ impl TextField {
             px_x
         } else if has_matching_layout {
             let local = cursor.saturating_sub(cur_range.start);
-            let x = cached[line_idx].shaped.x_for_index(local);
+            let x = line_x_for_index(&cached[line_idx].shaped, local);
             self.preferred_x = Some(x);
             x
         } else {
@@ -505,7 +510,7 @@ impl TextField {
                 let prev_idx = line_idx - 1;
                 if has_matching_layout {
                     let line = &cached[prev_idx];
-                    line.byte_range.start + line.shaped.closest_index_for_x(target_x)
+                    line.byte_range.start + line_closest_index_for_x(&line.shaped, target_x)
                 } else {
                     let prev_range = &ranges[prev_idx];
                     let cur_col = self.content[cur_range.start..cursor].chars().count();
@@ -523,7 +528,7 @@ impl TextField {
             let next_idx = line_idx + 1;
             if has_matching_layout {
                 let line = &cached[next_idx];
-                line.byte_range.start + line.shaped.closest_index_for_x(target_x)
+                line.byte_range.start + line_closest_index_for_x(&line.shaped, target_x)
             } else {
                 let next_range = &ranges[next_idx];
                 let cur_col = self.content[cur_range.start..cursor].chars().count();
@@ -608,7 +613,7 @@ impl TextField {
 
         let line = &cached[line_idx];
         let local_x = position.x - bounds.left() + self.last_scroll_offset_x;
-        let local_idx = line.shaped.closest_index_for_x(local_x);
+        let local_idx = line_closest_index_for_x(&line.shaped, local_x);
         (line.byte_range.start + local_idx).min(self.content.len())
     }
 
@@ -671,7 +676,7 @@ impl TextField {
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.to_ascii_lowercase();
         let m = ev.keystroke.modifiers;
-        let ctrl_or_cmd = m.secondary(cx);
+        let ctrl_or_cmd = m.secondary();
 
         match key.as_str() {
             "escape" => {
@@ -1058,8 +1063,8 @@ impl EntityInputHandler for TextField {
             .end
             .min(line.byte_range.end)
             .saturating_sub(line.byte_range.start);
-        let x0 = bounds.left() - self.last_scroll_offset_x + line.shaped.x_for_index(local_start);
-        let x1 = bounds.left() - self.last_scroll_offset_x + line.shaped.x_for_index(local_end);
+        let x0 = bounds.left() - self.last_scroll_offset_x + line_x_for_index(&line.shaped, local_start);
+        let x1 = bounds.left() - self.last_scroll_offset_x + line_x_for_index(&line.shaped, local_end);
         let y0 = bounds.top() + line_h * line_idx;
         Some(Bounds::from_corners(point(x0, y0), point(x1, y0 + line_h)))
     }
@@ -1100,9 +1105,9 @@ impl EntityInputHandler for TextField {
             }
             let local_s = range.start.saturating_sub(line_start).min(line_end - line_start);
             let local_e = range.end.saturating_sub(line_start).min(line_end - line_start);
-            let x0 = bounds.left() - self.last_scroll_offset_x + line.shaped.x_for_index(local_s);
+            let x0 = bounds.left() - self.last_scroll_offset_x + line_x_for_index(&line.shaped, local_s);
             let mut x1 =
-                bounds.left() - self.last_scroll_offset_x + line.shaped.x_for_index(local_e);
+                bounds.left() - self.last_scroll_offset_x + line_x_for_index(&line.shaped, local_e);
             if range.end > line_end {
                 x1 += px(6.);
             }
@@ -1190,8 +1195,28 @@ fn build_line_runs(
     .collect()
 }
 
+fn line_x_for_index(line: &ShapedLine, idx: usize) -> Pixels {
+    line.platform_layout
+        .caret_bounds(gpui::CaretPosition::attached_to_next_cluster(idx.min(line.len())), px(16.))
+        .map(|b| b.origin.x)
+        .unwrap_or_else(|| line.width())
+}
+
+fn line_closest_index_for_x(line: &ShapedLine, x: Pixels) -> usize {
+    match line.platform_layout.caret_from_pixel_point(point(x, px(8.)), px(16.)) {
+        Ok(c) | Err(c) => c.index,
+    }
+}
+
 struct TextElement {
     input: Entity<TextField>,
+}
+
+impl IntoElement for TextElement {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
 }
 
 struct PrepaintState {
@@ -1269,8 +1294,8 @@ impl Element for TextElement {
         let (shaped_lines, reused_cache) = if let Some(cached) = cached_lines {
             (Arc::clone(cached), true)
         } else {
-            let text_color: Hsla = hex_rgba(input.text_rgb, 0.98).into();
-            let muted_color: Hsla = hex_rgba(input.muted_rgb, 0.72).into();
+            let text_color: Hsla = gpui::rgb_to_hsla(hex_rgba(input.text_rgb, 0.98));
+            let muted_color: Hsla = gpui::rgb_to_hsla(hex_rgba(input.muted_rgb, 0.72));
 
             let base_run = TextRun {
                 len: 0,
@@ -1279,6 +1304,7 @@ impl Element for TextElement {
                 background_color: None,
                 underline: None,
                 strikethrough: None,
+                letter_spacing: None,
             };
 
             let built: Vec<ShapedTextLine> = if is_empty {
@@ -1291,7 +1317,6 @@ impl Element for TextElement {
                     SharedString::from(placeholder_clean),
                     font_size,
                     &runs,
-                    None,
                 );
                 vec![ShapedTextLine {
                     byte_range: 0..0,
@@ -1309,7 +1334,6 @@ impl Element for TextElement {
                     SharedString::from(input.content.clone()),
                     font_size,
                     &runs,
-                    None,
                 );
                 vec![ShapedTextLine {
                     byte_range: line_range,
@@ -1330,7 +1354,6 @@ impl Element for TextElement {
                             SharedString::from(slice.to_owned()),
                             font_size,
                             &runs,
-                            None,
                         );
                         ShapedTextLine {
                             byte_range: range,
@@ -1356,7 +1379,7 @@ impl Element for TextElement {
                     )
                 });
             let local = cursor.saturating_sub(line.byte_range.start);
-            (idx, line.shaped.x_for_index(local), line.shaped.width())
+            (idx, line_x_for_index(&line.shaped, local), line.shaped.width())
         };
 
         let visible_w = bounds.size.width;
@@ -1376,13 +1399,11 @@ impl Element for TextElement {
 
         let (selections, cursor_quad) = if selected_range.is_empty() || is_empty {
             let caret_y = bounds.top() + line_height * cursor_line_idx;
-            let caret = fill(
-                Bounds::new(
-                    point(bounds.left() - scroll_x + cursor_x, caret_y),
-                    size(px(1.5), line_height),
-                ),
-                hex_rgba(input.accent_rgb, 0.95),
-            );
+            let caret = PaintQuad::new(Bounds::new(
+                point(bounds.left() - scroll_x + cursor_x, caret_y),
+                size(px(1.5), line_height),
+            ))
+            .background(hex_rgba(input.accent_rgb, 0.95));
             (Vec::new(), Some(caret))
         } else {
             let sel_color = hex_rgba(input.accent_rgb, 0.32);
@@ -1404,20 +1425,20 @@ impl Element for TextElement {
                     .end
                     .saturating_sub(line_start)
                     .min(line_end - line_start);
-                let x0 = line.shaped.x_for_index(local_s);
-                let mut x1 = line.shaped.x_for_index(local_e);
+                let x0 = line_x_for_index(&line.shaped, local_s);
+                let mut x1 = line_x_for_index(&line.shaped, local_e);
                 if selected_range.end > line_end {
                     x1 += px(6.);
                 }
                 if x1 > x0 {
                     let y0 = bounds.top() + line_height * idx;
-                    quads.push(fill(
-                        Bounds::from_corners(
+                    quads.push(
+                        PaintQuad::new(Bounds::from_corners(
                             point(bounds.left() - scroll_x + x0, y0),
                             point(bounds.left() - scroll_x + x1, y0 + line_height),
-                        ),
-                        sel_color,
-                    ));
+                        ))
+                        .background(sel_color),
+                    );
                 }
             }
             (quads, None)
@@ -1455,7 +1476,7 @@ impl Element for TextElement {
             point(bounds.left() - px(1.), bounds.top() - px(1.)),
             point(bounds.right() + px(1.), bounds.bottom() + px(1.)),
         );
-        window.with_content_mask(Some(ContentMask { bounds: clip_bounds }), |window| {
+        window.with_content_mask(Some(ContentMask { bounds: clip_bounds, fade_out: Default::default() }), |window| {
             for selection in prepaint.selections.drain(..) {
                 window.paint_quad(selection);
             }

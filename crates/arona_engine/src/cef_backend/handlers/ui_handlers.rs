@@ -1,6 +1,6 @@
 //! CEF UI, display, load, permission, keyboard, focus, context menu, dialog, and client handlers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -265,6 +265,189 @@ wrap_display_handler! {
     }
 }
 
+const COOKIE_BLOAT_COUNT: usize = 100;
+const COOKIE_BLOAT_BYTES: usize = 32 * 1024;
+
+// Tracks (browser_id, host) pairs that already triggered a bloat-trim reload so a site
+// that immediately re-sets bloated cookies cannot loop reloads indefinitely.
+static COOKIE_TRIMMED_TABS: OnceLock<Mutex<HashSet<(i32, String)>>> = OnceLock::new();
+
+fn cookie_trimmed_tabs() -> &'static Mutex<HashSet<(i32, String)>> {
+    COOKIE_TRIMMED_TABS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CookieMeta {
+    name: String,
+    domain: String,
+    path: String,
+    httponly: bool,
+    last_access: i64,
+    size: usize,
+}
+
+fn select_cookies_to_trim(cookies: &[CookieMeta]) -> HashSet<(String, String, String)> {
+    let mut bytes: usize = cookies.iter().map(|c| c.size).sum();
+    let mut left = cookies.len();
+    if left <= COOKIE_BLOAT_COUNT && bytes <= COOKIE_BLOAT_BYTES {
+        return HashSet::new();
+    }
+    let mut order: Vec<usize> = (0..cookies.len()).collect();
+    // Drop non-HttpOnly (JS/tracking) cookies before HttpOnly (login/session), oldest first.
+    order.sort_by_key(|&i| (cookies[i].httponly, cookies[i].last_access));
+    let target_count = COOKIE_BLOAT_COUNT * 3 / 4;
+    let target_bytes = COOKIE_BLOAT_BYTES * 3 / 4;
+    let mut drop_set = HashSet::new();
+    for i in order {
+        if left <= target_count && bytes <= target_bytes {
+            break;
+        }
+        let c = &cookies[i];
+        drop_set.insert((c.domain.clone(), c.path.clone(), c.name.clone()));
+        left -= 1;
+        bytes = bytes.saturating_sub(c.size);
+    }
+    drop_set
+}
+
+// Pass 2: delete only the exact (domain, path, name) cookies chosen by select_cookies_to_trim
+// using *delete_cookie = 1, then reload once deletions have actually been applied.
+wrap_cookie_visitor! {
+    struct CookieTrimVisitor {
+        browser: Browser,
+        to_delete: Arc<HashSet<(String, String, String)>>,
+        reload: bool,
+        deleted: Arc<AtomicIsize>,
+    }
+
+    impl CookieVisitor {
+        fn visit(
+            &self,
+            cookie: Option<&Cookie>,
+            count: i32,
+            total: i32,
+            delete_cookie: Option<&mut i32>,
+        ) -> i32 {
+            if let Some(c) = cookie {
+                let key = (c.domain.to_string(), c.path.to_string(), c.name.to_string());
+                if self.to_delete.contains(&key)
+                    && let Some(flag) = delete_cookie
+                {
+                    *flag = 1;
+                    self.deleted.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            if count + 1 == total && self.reload && self.deleted.load(Ordering::Relaxed) > 0 {
+                self.browser.clone().reload();
+            }
+            1
+        }
+    }
+}
+
+// Pass 1: inspect the site's cookie jar on main-frame load end. Normal sites do zero disk I/O.
+// Bloated jars drop least-recently-used non-HttpOnly cookies first down to ~75% of limits.
+wrap_cookie_visitor! {
+    struct CookieBloatVisitor {
+        browser: Browser,
+        manager: CookieManager,
+        url: String,
+        seen: Arc<Mutex<Vec<CookieMeta>>>,
+    }
+
+    impl CookieVisitor {
+        fn visit(
+            &self,
+            cookie: Option<&Cookie>,
+            count: i32,
+            total: i32,
+            _delete_cookie: Option<&mut i32>,
+        ) -> i32 {
+            if let Some(c) = cookie {
+                let name = c.name.to_string();
+                let size = name.len() + c.value.to_string().len();
+                let last_access = if c.last_access.val > 0 {
+                    c.last_access.val
+                } else {
+                    c.creation.val
+                };
+                self.seen.lock().push(CookieMeta {
+                    name,
+                    domain: c.domain.to_string(),
+                    path: c.path.to_string(),
+                    httponly: c.httponly != 0,
+                    last_access,
+                    size,
+                });
+            }
+            if count + 1 < total {
+                return 1;
+            }
+            let seen = std::mem::take(&mut *self.seen.lock());
+            let key = (
+                self.browser.identifier(),
+                extract_host(&self.url).unwrap_or_default(),
+            );
+            let to_delete = select_cookies_to_trim(&seen);
+            if to_delete.is_empty() {
+                cookie_trimmed_tabs().lock().remove(&key);
+                return 1;
+            }
+            let total_bytes: usize = seen.iter().map(|c| c.size).sum();
+            let reload = cookie_trimmed_tabs().lock().insert(key);
+            tracing::warn!(
+                url = %self.url,
+                cookies = seen.len(),
+                bytes = total_bytes,
+                dropping = to_delete.len(),
+                reload,
+                "trimming bloated cookie jar"
+            );
+            // Diagnostic: temp dir arona-cookies.log, bloated loads only.
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(std::env::temp_dir().join("arona-cookies.log"))
+            {
+                use std::io::Write;
+                let _ = writeln!(
+                    f,
+                    "{} cookies={} bytes={} dropping={} reload={reload}",
+                    self.url,
+                    seen.len(),
+                    total_bytes,
+                    to_delete.len()
+                );
+            }
+            let url = CefString::from(self.url.as_str());
+            let mut trimmer = CookieTrimVisitor::new(
+                self.browser.clone(),
+                Arc::new(to_delete),
+                reload,
+                Arc::new(AtomicIsize::new(0)),
+            );
+            self.manager.visit_url_cookies(Some(&url), 1, Some(&mut trimmer));
+            1
+        }
+    }
+}
+
+fn check_cookie_bloat(browser: Option<&Browser>, url: &str) {
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return;
+    }
+    let Some(browser) = browser else { return };
+    if let Some(cm) = browser
+        .host()
+        .and_then(|h| h.request_context())
+        .and_then(|c| c.cookie_manager(None))
+    {
+        let mut v =
+            CookieBloatVisitor::new(browser.clone(), cm.clone(), url.to_owned(), Arc::default());
+        cm.visit_url_cookies(Some(&CefString::from(url)), 1, Some(&mut v));
+    }
+}
+
 wrap_load_handler! {
     struct AronaLoadHandler {
         tab_id: TabId,
@@ -374,6 +557,7 @@ wrap_load_handler! {
                 return;
             }
             let url = cef_userfree_to_string(&frame.url());
+            check_cookie_bloat(browser.as_deref(), &url);
 
             if let Some(b) = browser.as_ref()
                 && let Some(urls) = pending_collapse_urls().lock().remove(&b.identifier())
@@ -1063,4 +1247,53 @@ fn map_shortcut(vk: u16, ctrl: bool, shift: bool, alt: bool) -> Option<(Shortcut
     let key = arona_core::shortcuts::key_name_from_vk(vk)?;
     let shortcut = ShortcutKey::from_chord(&arona_core::shortcuts::chord(ctrl, alt, shift, &key))?;
     Some((shortcut, shortcut.needs_parent_focus()))
+}
+
+#[cfg(test)]
+mod cookie_bloat_tests {
+    use super::*;
+
+    fn mk(name: &str, domain: &str, path: &str, httponly: bool, last_access: i64, size: usize) -> CookieMeta {
+        CookieMeta {
+            name: name.to_owned(),
+            domain: domain.to_owned(),
+            path: path.to_owned(),
+            httponly,
+            last_access,
+            size,
+        }
+    }
+
+    #[test]
+    fn under_limits_trims_nothing() {
+        let cookies: Vec<CookieMeta> = (0..COOKIE_BLOAT_COUNT)
+            .map(|i| mk(&format!("c{i}"), ".example.com", "/", false, i as i64, 32))
+            .collect();
+        assert!(select_cookies_to_trim(&cookies).is_empty());
+    }
+
+    #[test]
+    fn prefers_oldest_non_httponly_and_preserves_httponly_login() {
+        let mut cookies = vec![mk("session", ".itch.io", "/", true, 1, 64)];
+        for i in 0..COOKIE_BLOAT_COUNT {
+            cookies.push(mk(&format!("t{i}"), ".itch.io", "/", false, (i + 10) as i64, 16));
+        }
+        let drop_set = select_cookies_to_trim(&cookies);
+        assert_eq!(drop_set.len(), COOKIE_BLOAT_COUNT + 1 - COOKIE_BLOAT_COUNT * 3 / 4);
+        assert!(!drop_set.contains(&(".itch.io".to_owned(), "/".to_owned(), "session".to_owned())));
+        assert!(drop_set.contains(&(".itch.io".to_owned(), "/".to_owned(), "t0".to_owned())));
+        assert!(!drop_set.contains(&(".itch.io".to_owned(), "/".to_owned(), format!("t{}", COOKIE_BLOAT_COUNT - 1))));
+    }
+
+    #[test]
+    fn byte_bloat_with_same_name_targets_exact_domain_and_path() {
+        let cookies = vec![
+            mk("dup", ".itch.io", "/", false, 1, 20 * 1024),
+            mk("dup", "game.itch.io", "/play", false, 99, 20 * 1024),
+        ];
+        let drop_set = select_cookies_to_trim(&cookies);
+        assert_eq!(drop_set.len(), 1);
+        assert!(drop_set.contains(&(".itch.io".to_owned(), "/".to_owned(), "dup".to_owned())));
+        assert!(!drop_set.contains(&("game.itch.io".to_owned(), "/play".to_owned(), "dup".to_owned())));
+    }
 }

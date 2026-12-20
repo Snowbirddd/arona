@@ -1506,6 +1506,9 @@ pub struct BrowserData {
     /// The user's own colour theme, offered next to the ready-made ones.
     #[serde(default)]
     pub custom_theme: Option<SpaceTheme>,
+    /// Additional named custom themes saved by the user.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saved_themes: Vec<SpaceTheme>,
     /// Names the user gave themes, keyed by the theme's original name.
     #[serde(default)]
     pub theme_names: HashMap<String, String>,
@@ -1684,6 +1687,7 @@ impl BrowserData {
             auto_peek_enabled: false,
             app_icon: "default".to_owned(),
             custom_theme: None,
+            saved_themes: Vec::new(),
             theme_names: HashMap::new(),
             media_controls_excluded_hosts: Vec::new(),
             site_zoom: HashMap::new(),
@@ -1917,14 +1921,59 @@ impl BrowserData {
         }
     }
 
-    /// The ready-made themes followed by the custom one (started from `current` until saved).
+    /// The ready-made themes, followed by saved custom themes, followed by the active custom slot.
     pub fn theme_choices(&self, current: &SpaceTheme) -> Vec<SpaceTheme> {
         let mut list = SpaceTheme::presets();
+        list.extend(self.saved_themes.iter().cloned());
         list.push(self.custom_theme.clone().unwrap_or_else(|| SpaceTheme {
             name: CUSTOM_THEME_NAME.to_owned(),
             ..current.clone()
         }));
         list
+    }
+
+    pub fn is_saved_theme(&self, name: &str) -> bool {
+        self.saved_themes.iter().any(|t| t.name == name)
+    }
+
+    /// Saves a named copy of `theme` (keeping its Backdrop override) in `saved_themes`.
+    /// Overwrites an existing saved theme with the same name (case-insensitive).
+    pub fn save_custom_theme(&mut self, name: &str, theme: &SpaceTheme) -> Result<SpaceTheme, &'static str> {
+        let clean: String = name.trim().chars().take(32).collect();
+        if clean.is_empty() {
+            return Err("Enter a theme name first");
+        }
+        if clean.eq_ignore_ascii_case(CUSTOM_THEME_NAME)
+            || SpaceTheme::presets().iter().any(|p| p.name.eq_ignore_ascii_case(&clean))
+        {
+            return Err("Choose a different name than a built-in theme");
+        }
+        let saved = SpaceTheme {
+            name: clean.clone(),
+            overrides: crate::appearance::ColorOverrides {
+                tile_bg: theme.overrides.tile_bg,
+                ..Default::default()
+            },
+            ntp: Default::default(),
+            ..theme.clone()
+        };
+        if let Some(existing) = self
+            .saved_themes
+            .iter_mut()
+            .find(|t| t.name.eq_ignore_ascii_case(&clean))
+        {
+            *existing = saved.clone();
+        } else {
+            self.saved_themes.push(saved.clone());
+        }
+        Ok(saved)
+    }
+
+    /// Deletes a user-saved custom theme by name.
+    pub fn delete_saved_theme(&mut self, name: &str) -> bool {
+        let before = self.saved_themes.len();
+        self.saved_themes.retain(|t| t.name != name);
+        self.saved_themes.len() != before
     }
 
     pub fn effective_favorite_icon_size(&self) -> u8 {
@@ -5073,5 +5122,33 @@ mod tests {
             restored_data.active_space().unwrap().today.len(),
             before_count + snap.urls.len()
         );
+    }
+
+    #[test]
+    fn saved_custom_themes_roundtrip_and_preserve_backdrop() {
+        let mut data = BrowserData::default_workspace();
+        let mut theme = SpaceTheme::presets()[0].clone();
+        theme.accent = 0x11aa22;
+        theme.overrides.tile_bg = Some(0x222233);
+        theme.overrides.border = Some(0x444455);
+
+        assert!(data.save_custom_theme("", &theme).is_err());
+        assert!(data.save_custom_theme("Arona", &theme).is_err());
+        assert!(data.save_custom_theme(CUSTOM_THEME_NAME, &theme).is_err());
+
+        let saved = data.save_custom_theme("Nightfall", &theme).expect("save theme");
+        assert_eq!(saved.name, "Nightfall");
+        assert_eq!(saved.accent, 0x11aa22);
+        assert_eq!(saved.overrides.tile_bg, Some(0x222233));
+        assert_eq!(saved.overrides.border, None);
+
+        let roundtrip: BrowserData =
+            serde_json::from_value(serde_json::to_value(&data).unwrap()).unwrap();
+        assert!(roundtrip.is_saved_theme("Nightfall"));
+        assert!(roundtrip.theme_choices(&theme).iter().any(|t| t.name == "Nightfall"));
+
+        let mut after = roundtrip;
+        assert!(after.delete_saved_theme("Nightfall"));
+        assert!(!after.is_saved_theme("Nightfall"));
     }
 }

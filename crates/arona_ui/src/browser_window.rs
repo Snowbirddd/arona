@@ -164,10 +164,9 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         arona_state::register_browser_window_opener(|ctrl, options, cx| {
-            cx.open_window(options, move |window, cx| {
+            let _ = cx.open_window(options, move |window, cx| {
                 cx.new(|cx| BrowserWindow::new(ctrl.clone(), window, cx))
-            })
-            .detach();
+            });
         });
         let main_hwnd = hwnd_from_window(window);
         let initial_app_icon = controller.read(cx).data.effective_app_icon();

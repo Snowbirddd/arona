@@ -751,23 +751,45 @@ pub(super) fn render_appearance_section(
         })
         .collect();
 
-    let (choices, labels, current_renamed) = {
+    let (choices, labels, current_renamed, current_is_saved) = {
         let data = &win.controller.read(cx).data;
         let choices = data.theme_choices(theme);
         let labels: Vec<String> = choices.iter().map(|t| data.theme_label(&t.name)).collect();
-        (choices, labels, data.theme_names.contains_key(&theme.name))
+        (
+            choices,
+            labels,
+            data.theme_names.contains_key(&theme.name),
+            data.is_saved_theme(&theme.name),
+        )
     };
     let current_theme_name = theme.name.clone();
     let name_input = win.settings_inputs.as_ref().map(|s| s.theme_name.clone());
     let rename_row = name_input.map(|input| {
         let save_input = input.clone();
+        let save_as_input = input.clone();
         let save_name = current_theme_name.clone();
         let reset_name = current_theme_name.clone();
+        let delete_name = current_theme_name.clone();
         div()
             .flex()
             .items_center()
             .gap(px(8.))
             .child(div().flex_1().min_w_0().child(input))
+            .child(
+                pill_btn("set-theme-save", "Save theme", false, theme).on_click(cx.listener(
+                    move |this, _: &ClickEvent, window, cx| {
+                        let label = save_as_input.read(cx).text().trim().to_owned();
+                        if label.is_empty() {
+                            this.controller
+                                .update(cx, |c, cx| c.show_toast("Enter a theme name first", cx));
+                            return;
+                        }
+                        save_as_input.update(cx, |tf, cx| tf.set_text("", window, cx));
+                        this.controller
+                            .update(cx, |c, cx| c.save_custom_theme(&label, cx));
+                    },
+                )),
+            )
             .child(
                 pill_btn("set-theme-rename", "Rename", false, theme).on_click(cx.listener(
                     move |this, _: &ClickEvent, window, cx| {
@@ -787,6 +809,16 @@ pub(super) fn render_appearance_section(
                         cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.controller
                                 .update(cx, |c, cx| c.rename_theme(&reset_name, "", cx));
+                        }),
+                    ),
+                )
+            })
+            .when(current_is_saved, |d| {
+                d.child(
+                    pill_btn("set-theme-delete", "Delete", false, theme).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.controller
+                                .update(cx, |c, cx| c.delete_saved_theme(&delete_name, cx));
                         }),
                     ),
                 )

@@ -62,6 +62,10 @@ pub struct Appearance {
     /// Adapt spring timing to the active monitor's refresh rate (`None` = true).
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub smooth_animations: Option<bool>,
+    /// Use grayscale font antialiasing (UI immediately, websites via `--disable-lcd-text` on restart)
+    /// to avoid RGB/BGR subpixel color fringing on OLED panels (`None` = false).
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub oled_font_fix: Option<bool>,
     #[serde(deserialize_with = "de_ntp", skip_serializing_if = "NewTabPrefs::is_empty")]
     pub ntp: NewTabPrefs,
     #[serde(deserialize_with = "de_cmdbar", skip_serializing_if = "CommandBarPrefs::is_empty")]
@@ -124,6 +128,8 @@ pub struct ColorOverrides {
     pub warning: Option<u32>,
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub danger: Option<u32>,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub tile_bg: Option<u32>,
 }
 
 /// An RGB colour with a separate alpha (old colours are `0x00RRGGBB`, never RGBA).
@@ -147,6 +153,7 @@ pub struct Tokens {
     pub success: u32,
     pub warning: u32,
     pub danger: u32,
+    pub tile_bg: Option<u32>,
     /// Glass fill, hover, active, hairline stroke, top rim light, raised shadow.
     pub glass: Rgba8,
     pub glass_hover: Rgba8,
@@ -267,7 +274,7 @@ impl ColorOverrides {
         *self == Self::default()
     }
 
-    fn fields(&mut self) -> [&mut Option<u32>; 11] {
+    fn fields(&mut self) -> [&mut Option<u32>; 12] {
         [
             &mut self.frame,
             &mut self.sidebar,
@@ -280,6 +287,7 @@ impl ColorOverrides {
             &mut self.success,
             &mut self.warning,
             &mut self.danger,
+            &mut self.tile_bg,
         ]
     }
 
@@ -347,6 +355,11 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
         ((x + (y - x) * t).round() as u32) << s
     };
     ch(16) | ch(8) | ch(0)
+}
+
+/// Default favorite-tile / address-bar backdrop derived from a theme's sidebar and surface colors.
+pub fn default_tile_bg(sidebar_bg: u32, surface_bg: u32) -> u32 {
+    mix(sidebar_bg, surface_bg, 0.65)
 }
 
 /// Moves `fg` toward black or white (whichever `bg` contrasts more with) until it reaches `min`.
@@ -493,6 +506,7 @@ pub fn resolve_with_os_motion(data: &BrowserData, space_id: SpaceId, os_reduced:
         success: nudge(|c| c.success, 0x34_D399, surface_pinned, surface, MIN_ACCENT_CONTRAST),
         warning: nudge(|c| c.warning, 0xFB_BF24, surface_pinned, surface, MIN_ACCENT_CONTRAST),
         danger: nudge(|c| c.danger, 0xF8_7171, surface_pinned, surface, MIN_ACCENT_CONTRAST),
+        tile_bg: pin(|c| c.tile_bg),
         glass: over(0x0F),
         glass_hover: over(0x1A),
         glass_active: over(0x24),

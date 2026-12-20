@@ -44,7 +44,12 @@ export PATH="/usr/local/bin:/root/.cargo/bin:`$PATH"
 export GPUI_SHADERS_DIR="$RemoteDir/.gpui-shaders"
 export ARONA_BUILD_VERSION="dev"
 cd "$RemoteDir"
-cargo xwin build --profile fast --target x86_64-pc-windows-msvc --bin arona -j $Jobs
+if command -v rtk >/dev/null 2>&1; then
+    rtk err cargo xwin build --profile fast --target x86_64-pc-windows-msvc --bin arona -j $Jobs
+    echo
+else
+    cargo xwin build --profile fast --target x86_64-pc-windows-msvc --bin arona -j $Jobs
+fi
 "@
     $remoteScript | ssh $RemoteHost "tr -d '\r' | bash -s"
     if ($LASTEXITCODE -ne 0) { throw "remote cargo xwin build failed ($LASTEXITCODE)" }

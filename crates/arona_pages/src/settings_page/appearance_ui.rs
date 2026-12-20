@@ -15,7 +15,7 @@ use crate::PagesView;
 use crate::color_picker::{format_hex_color, parse_hex_color};
 use crate::theme_util::{hex_rgba, ink, subtle_white, to_gpui_rgba};
 
-const PIN_TOKENS: [(&str, fn(&ColorOverrides) -> Option<u32>, fn(&mut ColorOverrides) -> &mut Option<u32>); 11] = [
+const PIN_TOKENS: [(&str, fn(&ColorOverrides) -> Option<u32>, fn(&mut ColorOverrides) -> &mut Option<u32>); 12] = [
     ("Frame", |c| c.frame, |c| &mut c.frame),
     ("Sidebar", |c| c.sidebar, |c| &mut c.sidebar),
     ("Surface", |c| c.surface, |c| &mut c.surface),
@@ -27,6 +27,7 @@ const PIN_TOKENS: [(&str, fn(&ColorOverrides) -> Option<u32>, fn(&mut ColorOverr
     ("Success", |c| c.success, |c| &mut c.success),
     ("Warning", |c| c.warning, |c| &mut c.warning),
     ("Danger", |c| c.danger, |c| &mut c.danger),
+    ("Backdrop", |c| c.tile_bg, |c| &mut c.tile_bg),
 ];
 
 fn resolved_pin_color(t: &arona_core::appearance::Tokens, idx: usize) -> u32 {
@@ -41,7 +42,8 @@ fn resolved_pin_color(t: &arona_core::appearance::Tokens, idx: usize) -> u32 {
         7 => t.on_accent,
         8 => t.success,
         9 => t.warning,
-        _ => t.danger,
+        10 => t.danger,
+        _ => t.tile_bg.unwrap_or_else(|| arona_core::appearance::default_tile_bg(t.sidebar, t.surface)),
     }
 }
 
@@ -186,9 +188,9 @@ fn render_layout_preview(
             d.border_2()
                 .border_color(hex_rgba(accent_hex, 0.95))
                 .shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), hex_rgba(accent_hex, 0.28).into())
+                    BoxShadow::new(px(0.), px(0.), gpui::rgb_to_hsla(hex_rgba(accent_hex, 0.28)))
                         .blur_radius(px(12.)),
-                    BoxShadow::new(px(0.), px(4.), hex_rgba(0x000000, 0.25).into())
+                    BoxShadow::new(px(0.), px(4.), gpui::rgb_to_hsla(hex_rgba(0x000000, 0.25)))
                         .blur_radius(px(10.)),
                 ])
         })
@@ -841,6 +843,39 @@ pub(super) fn render_appearance_extra_cards(
                 "UI font",
                 "Font family for the browser interface.",
                 font_btns,
+                theme,
+            ))
+            .child(setting_row(
+                "OLED font smoothing",
+                "Uses grayscale antialiasing to prevent color fringing on OLED panels. Applies to UI immediately and websites after restart.",
+                pill_btn(
+                    "set-oled-font",
+                    if ap.oled_font_fix.unwrap_or(false) { "On" } else { "Off" },
+                    ap.oled_font_fix.unwrap_or(false),
+                    theme,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let next = this.controller.update(cx, |c, cx| {
+                        let next = !c.data.appearance.oled_font_fix.unwrap_or(false);
+                        c.data.appearance.oled_font_fix = next.then_some(true);
+                        c.save_now();
+                        c.show_toast(
+                            if next {
+                                "OLED font smoothing enabled (restart for websites)"
+                            } else {
+                                "OLED font smoothing disabled (restart for websites)"
+                            },
+                            cx,
+                        );
+                        cx.notify();
+                        next
+                    });
+                    cx.set_text_rendering_mode(if next {
+                        gpui::TextRenderingMode::Grayscale
+                    } else {
+                        gpui::TextRenderingMode::Subpixel
+                    });
+                })),
                 theme,
             ))
             .child(choice_group(

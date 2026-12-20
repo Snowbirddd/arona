@@ -842,8 +842,10 @@ pub fn render_top_bar(
             (1.0 - win.sidebar_width_spring.value() / win.sidebar_open_w.max(1.0)).clamp(0.0, 1.0);
         let collapse_t = toolbar_mode_t.max(sidebar_collapse_t);
         // Arc: soft borderless field, a touch stronger at rest, no accent ring on hover.
-        let pill_bg = hex_rgba(theme.text_primary, if arc_bar { 0.075 } else { 0.055 });
-        let pill_hover_bg = hex_rgba(theme.text_primary, if arc_bar { 0.115 } else { 0.095 });
+        let bg = tok(|t| t.tile_bg)
+            .unwrap_or_else(|| arona_core::appearance::default_tile_bg(theme.sidebar_bg, theme.surface_bg));
+        let pill_bg = hex_rgba(bg, 1.0);
+        let pill_hover_bg = hex_rgba(arona_core::appearance::mix(bg, theme.text_primary, 0.08), 1.0);
         let pill_border = hex_rgba(theme.text_primary, 0.085);
         let pill_hover_border = if arc_bar { hex_rgba(theme.text_primary, 0.0) } else { hex_rgba(theme.accent, 0.42) };
         let pill_text_color = if is_placeholder {

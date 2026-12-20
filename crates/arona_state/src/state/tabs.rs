@@ -1042,7 +1042,8 @@ impl BrowserController {
                         ..Default::default()
                     }),
                     window_min_size: Some(size(px(800.), px(540.))),
-                    window_background: WindowBackgroundAppearance::Transparent,
+                    #[cfg(target_os = "windows")]
+                    windows_window_background: gpui::WindowsWindowBackground::Transparent,
                     display_id,
                     focus: true,
                     show: true,
@@ -1233,7 +1234,7 @@ impl BrowserController {
                         return false;
                     }
                     win.step(delta, cx);
-                    window.activate_window();
+                    window.activate();
                     true
                 }),
                 Ok(true)
@@ -1369,7 +1370,7 @@ impl BrowserController {
                     {
                         let _ = h.update(cx, |win, window, cx| {
                             win.step(extra, cx);
-                            window.activate_window();
+                            window.activate();
                         });
                     }
                 });
@@ -2357,7 +2358,8 @@ impl BrowserController {
                     is_resizable: true,
                     is_minimizable: true,
                     display_id,
-                    window_background: WindowBackgroundAppearance::Transparent,
+                    #[cfg(target_os = "windows")]
+                    windows_window_background: gpui::WindowsWindowBackground::Transparent,
                     ..Default::default()
                 };
 
@@ -2441,7 +2443,7 @@ impl BrowserController {
             cx.spawn(async move |_, cx| {
                 let _ = cx.update(|cx| {
                     let _ = win.update(cx, |_, window, _| window.remove_window());
-                    let _ = main_h.map(|h| h.update(cx, |_, window, _| window.activate_window()));
+                    let _ = main_h.map(|h| h.update(cx, |_, window, _| window.activate()));
                 });
             })
             .detach();
@@ -2499,7 +2501,7 @@ impl BrowserController {
         if let Some(main_h) = self.main_window_handle {
             cx.spawn(async move |_, cx| {
                 let _ = cx.update(|cx| {
-                    let _ = main_h.update(cx, |_, window, _| window.activate_window());
+                    let _ = main_h.update(cx, |_, window, _| window.activate());
                 });
             })
             .detach();

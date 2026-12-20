@@ -66,17 +66,23 @@ struct Palette {
 impl Palette {
     fn new(theme: &arona_core::SpaceTheme, accent: Rgba) -> Self {
         let t = |a: f32| hex_rgba(theme.text_primary, a);
+        let bg = tok(|t| t.tile_bg)
+            .unwrap_or_else(|| arona_core::appearance::default_tile_bg(theme.sidebar_bg, theme.surface_bg));
+        let surface = hex_rgba(bg, 1.0);
+        let surface_hover = hex_rgba(arona_core::appearance::mix(bg, theme.text_primary, 0.08), 1.0);
+        let active = hex_rgba(arona_core::appearance::mix(bg, theme.text_primary, 0.12), 1.0);
+        let active_hover = hex_rgba(arona_core::appearance::mix(bg, theme.text_primary, 0.18), 1.0);
         Self {
             text: t(1.0),
             icon: t(0.75),
             dim: t(0.42),
             label: t(0.63),
             badge_text: t(0.84),
-            surface: t(0.05),
-            surface_hover: t(0.08),
+            surface,
+            surface_hover,
             row_hover: t(0.05),
-            active: t(0.095),
-            active_hover: t(0.12),
+            active,
+            active_hover,
             chip: t(0.118),
             guide: t(0.136),
             accent,
@@ -179,7 +185,7 @@ fn rail_tab_tile(
         .border_color(if is_focused {
             pal.accent
         } else {
-            transparent_black().into()
+            gpui::hsla_to_rgba(transparent_black())
         })
         .when(is_visible, |d| d.bg(pal.active))
         .when(!is_visible && surface_idle, |d| d.bg(pal.surface))

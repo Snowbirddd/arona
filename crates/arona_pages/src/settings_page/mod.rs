@@ -3,6 +3,8 @@
 
 use crate::theme_util::spx;
 use crate::theme_util::ink;
+use crate::theme_util::tok;
+use arona_core::appearance::UiStyle;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -93,11 +95,12 @@ impl SettingsInputs {
         let settings_search =
             cx.new(|cx| TextField::new("Search settings", false, window, cx));
         // Typing filters the left rail; Enter opens the first matching page.
-        let sub_settings_search = cx.subscribe_in(&settings_search, window, |this: &mut PagesView, _, ev, _, cx| {
+        let sub_settings_search = cx.subscribe_in(&settings_search, window, |this: &mut PagesView, tf, ev, window, cx| {
             match ev {
                 TextFieldEvent::Changed(_) => cx.notify(),
                 TextFieldEvent::Submit(q) => {
-                    if let Some(sec) = SettingsSection::ALL.iter().copied().find(|s| s.matches_search(q)) {
+                    if let Some(&(sec, _, _)) = setting_hits(q.trim()).first() {
+                        tf.update(cx, |input, cx| input.set_text("", window, cx));
                         this.controller.update(cx, |c, cx| c.open_settings_page(Some(sec), cx));
                     }
                 }
@@ -554,16 +557,45 @@ pub(super) fn pick_save_path(
     rx
 }
 
+/// Settings chrome metrics for the browser style: Arc is rounder, roomier, borderless and calmer.
+#[derive(Clone, Copy)]
+pub(super) struct Chrome {
+    arc: bool,
+    card_r: f32,
+    card_pad: f32,
+    card_gap: f32,
+    nav_r: f32,
+    nav_h: f32,
+    pub pill_h: f32,
+    pub pill_r: f32,
+}
+
+pub(super) fn chrome() -> Chrome {
+    if tok(|t| t.ui_style) == UiStyle::Arc {
+        Chrome { arc: true, card_r: 14., card_pad: 22., card_gap: 16., nav_r: 10., nav_h: 34., pill_h: 26., pill_r: 13. }
+    } else {
+        Chrome { arc: false, card_r: 8., card_pad: 20., card_gap: 14., nav_r: 6., nav_h: 32., pill_h: 28., pill_r: 6. }
+    }
+}
+
+impl Chrome {
+    /// Hairline divider/border colour; Arc drops hard lines (transparent keeps layout identical).
+    pub fn line(self, alpha: f32) -> gpui::Rgba {
+        subtle_white(if self.arc { 0.0 } else { alpha })
+    }
+}
+
 pub(super) fn section_card(_theme: &SpaceTheme) -> Div {
+    let c = chrome();
     div()
         .flex()
         .flex_col()
-        .gap(px(14.))
-        .p(px(20.))
-        .rounded_lg()
-        .bg(hex_rgba(linear_card(), 1.0))
+        .gap(px(c.card_gap))
+        .p(px(c.card_pad))
+        .rounded(px(c.card_r))
+        .bg(hex_rgba(linear_card(), if c.arc { 0.8 } else { 1.0 }))
         .border_1()
-        .border_color(subtle_white(0.08))
+        .border_color(c.line(0.08))
 }
 
 fn row_text(label: SharedString, desc: SharedString) -> Div {
@@ -597,7 +629,10 @@ pub(super) fn pill_btn(
     theme: &SpaceTheme,
 ) -> gpui::Stateful<Div> {
     // ponytail: Android-only touch sizing (no Window here); desktop touch screens keep 28px.
-    crate::theme_util::pill_btn(id, label, selected, 28., 12., theme)
+    let c = chrome();
+    crate::theme_util::pill_btn(id, label, selected, c.pill_h, 12., theme)
+        .rounded(px(c.pill_r))
+        .when(c.arc && selected, |d| d.border_color(gpui::transparent_black()))
         .when(cfg!(target_os = "android"), |d| d.min_h(px(36.)))
 }
 
@@ -608,7 +643,7 @@ pub(super) fn section_heading(title: &str, subtitle: &str, _theme: &SpaceTheme) 
         .gap(px(6.))
         .pb(px(14.))
         .border_b_1()
-        .border_color(subtle_white(0.08))
+        .border_color(chrome().line(0.08))
         .child(
             div()
                 .text_xl()
@@ -677,7 +712,13 @@ pub fn render_settings_page(
         .map(|i| i.settings_search.clone())
         .expect("settings_inputs initialized");
     let search_query = search_tf.read(cx).text().trim().to_owned();
-    let any_match = SettingsSection::ALL.iter().any(|s| s.matches_search(&search_query));
+    let hits = setting_hits(&search_query);
+    let any_match = search_query.is_empty() || !hits.is_empty();
+    let shows = |s: &SettingsSection| search_query.is_empty() || hits.iter().any(|h| h.0 == *s);
+    let c = chrome();
+    if let Some(i) = &win.settings_inputs {
+        i.settings_search.update(cx, |tf, _| tf.set_borderless(c.arc));
+    }
 
     let hover_bg = subtle_white(0.055);
     let make_nav_group = |group_label: &'static str,
@@ -685,7 +726,7 @@ pub fn render_settings_page(
                           cx: &mut Context<PagesView>| {
         let rows: Vec<_> = items
             .iter()
-            .filter(|s| s.matches_search(&search_query))
+            .filter(|s| shows(s))
             .map(|&sec| {
                 let active = sec == section;
                 div()
@@ -694,9 +735,9 @@ pub fn render_settings_page(
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .h(spx(32.))
+                    .h(spx(c.nav_h))
                     .px(px(10.))
-                    .rounded_md()
+                    .rounded(px(c.nav_r))
                     .text_size(spx(13.))
                     .whitespace_nowrap()
                     .overflow_hidden()
@@ -804,7 +845,7 @@ pub fn render_settings_page(
         SettingsSection::ALL
             .iter()
             .copied()
-            .filter(|s| s.matches_search(&search_query))
+            .filter(|s| shows(s))
             .map(|sec| {
                 pill_btn(
                     SharedString::from(format!("settings-pill-{sec:?}")),
@@ -835,7 +876,7 @@ pub fn render_settings_page(
         .pb(px(10.))
         .bg(hex_rgba(linear_rail(), 1.0))
         .border_b_1()
-        .border_color(subtle_white(0.06))
+        .border_color(c.line(0.06))
         .child(
             div()
                 .text_lg()
@@ -843,7 +884,7 @@ pub fn render_settings_page(
                 .text_color(hex_rgba(ink(0xF5F6FA, false), 0.98))
                 .child("Settings"),
         )
-        .child(search_tf.clone())
+        .child(search_box(search_tf.clone(), c))
         .when(!any_match, |d| {
             d.child(
                 div()
@@ -873,7 +914,7 @@ pub fn render_settings_page(
         .h_full()
         .bg(hex_rgba(linear_rail(), 1.0))
         .border_r_1()
-        .border_color(subtle_white(0.06))
+        .border_color(c.line(0.06))
         .px(px(12.))
         .py(px(18.))
         .child(
@@ -905,7 +946,7 @@ pub fn render_settings_page(
                                 .child("Customize your browser"),
                         ),
                 )
-                .child(search_tf)
+                .child(search_box(search_tf, c))
                 .when(!any_match, |d| {
                     d.child(
                         div()
@@ -925,13 +966,16 @@ pub fn render_settings_page(
                 .px(px(10.))
                 .pt(px(10.))
                 .border_t_1()
-                .border_color(subtle_white(0.05))
+                .border_color(c.line(0.05))
                 .text_xs()
                 .text_color(hex_rgba(ink(0x8A8F9E, true), 0.9))
                 .child(format!("Your data stays on {}.", crate::THIS_DEVICE)),
         );
 
-    let body = match section {
+    let body = if !search_query.is_empty() {
+        render_search_results(&hits, &theme, cx)
+    } else {
+        match section {
         SettingsSection::General => general::render_general_section(win, &theme, cx),
         SettingsSection::Appearance => general::render_appearance_section(win, &theme, cx),
         SettingsSection::Performance => general::render_performance_section(win, &theme, cx),
@@ -955,6 +999,7 @@ pub fn render_settings_page(
         SettingsSection::Sync => privacy::render_sync_section(win, &theme, cx),
         SettingsSection::Import => privacy::render_import_section(win, &theme, cx),
         SettingsSection::Extensions => extensions::render_extensions_section(win, &theme, cx),
+        }
     };
 
     div()
@@ -1031,7 +1076,7 @@ pub(super) fn toggle_row(
         .gap(px(16.))
         .py(px(10.))
         .border_b_1()
-        .border_color(subtle_white(0.05))
+        .border_color(chrome().line(0.05))
         .child(row_text(label.into(), desc.into()))
         .child(
             pill_btn(id, if enabled { "On" } else { "Off" }, enabled, theme)
@@ -1039,4 +1084,142 @@ pub(super) fn toggle_row(
                 .min_w(px(48.))
                 .on_click(cx.listener(on_toggle)),
         )
+}
+
+use SettingsSection as S;
+
+/// Searchable settings that live inside a section: `(section, label, keywords)`.
+/// Site-tweak toggles come from `control_panels::search_index`.
+const SETTING_INDEX: &[(SettingsSection, &str, &str)] = &[
+    (S::General, "Arona updates", "check for updates install new version"),
+    (S::General, "Search engine", "default search google bing duckduckgo"),
+    (S::General, "Search suggestions", "autocomplete address bar"),
+    (S::General, "Spell check", "misspelled words writing"),
+    (S::General, "Languages", "spell check dictionary writing"),
+    (S::General, "Picture-in-Picture when you switch tabs", "pip video floating window"),
+    (S::General, "Enlarge pictures on hover", "image zoom preview"),
+    (S::General, "Auto Peek for external links", "peek view links"),
+    (S::General, "Playback controls", "media player excluded sites background"),
+    (S::General, "Default browser", "make arona default links other apps"),
+    (S::General, "Desktop site by default", "android desktop mode"),
+    (S::General, "WebView remote debugging", "android chrome inspect usb"),
+    (S::General, "Retard-mode", "comic sans fun silly"),
+    (S::Appearance, "Browser style", "ui style default arc look"),
+    (S::Appearance, "Toolbar layout", "single multiple toolbars collapsed sidebar"),
+    (S::Appearance, "Expand collapsed sidebar on hover", "compact icon rail"),
+    (S::Appearance, "Bottom address bar", "android address bar position"),
+    (S::Appearance, "Themes", "theme colors presets space look"),
+    (S::Appearance, "Custom colors", "color picker accent background"),
+    (S::Appearance, "Space name and icon", "rename space emoji icon"),
+    (S::Appearance, "Remove this Space", "delete space"),
+    (S::Appearance, "Show or hide the sidebar", "sidebar tabs list"),
+    (S::Appearance, "Sidebar width", "sidebar size room"),
+    (S::Appearance, "Favorite icon size", "favorites tiles"),
+    (S::Appearance, "Folder item counts", "pinned folder badge"),
+    (S::Appearance, "Page frame", "border around web page"),
+    (S::Appearance, "Top bar buttons", "toolbar buttons show hide"),
+    (S::Appearance, "App icon", "taskbar icon"),
+    (S::Appearance, "Row density", "compact comfortable sidebar rows height"),
+    (S::Appearance, "Sidebar min width", "resize sidebar"),
+    (S::Appearance, "Sidebar max width", "resize sidebar"),
+    (S::Appearance, "Text scale", "font size zoom interface"),
+    (S::Appearance, "UI font", "font family typography"),
+    (S::Appearance, "Animation speed", "motion springs transitions"),
+    (S::Appearance, "Reduced motion", "animations accessibility"),
+    (S::Appearance, "Smooth animations", "refresh rate hz"),
+    (S::Appearance, "Max New Tab favorites", "new tab page tiles"),
+    (S::Appearance, "Max New Tab history items", "new tab page recent pages"),
+    (S::Appearance, "Command Bar width", "ctrl+t ctrl+l"),
+    (S::Appearance, "Command Bar max results", "rows"),
+    (S::Appearance, "Command Bar placeholder", "text"),
+    (S::Appearance, "Advanced color pins", "pin scope semantic tokens contrast"),
+    (S::Appearance, "Share or import pack", "export appearance json clipboard"),
+    (S::Appearance, "Reset appearance", "defaults"),
+    (S::Performance, "Keep open tabs after restart", "restore session tabs"),
+    (S::Performance, "VPN module", "mullvad vpn shield"),
+    (S::Performance, "GPU boost", "gpu rasterization zero-copy"),
+    (S::Performance, "Efficiency mode", "ecoqos power low priority"),
+    (S::Performance, "Core count limit", "cpu cores"),
+    (S::Performance, "CPU usage cap", "cpu limit"),
+    (S::Performance, "Game mode", "gaming fullscreen priority sleep tabs"),
+    (S::Profiles, "Spaces and profiles", "cookies sign-ins profile"),
+    (S::Shortcuts, "Keyboard shortcuts", "keys hotkeys bindings"),
+    (S::Passwords, "Saved logins", "passwords usernames"),
+    (S::Passwords, "Add a login", "password new"),
+    (S::Passwords, "Import, export and clear passwords", "csv json"),
+    (S::Passwords, "Addresses", "autofill address"),
+    (S::Passwords, "Payment cards", "credit card autofill"),
+    (S::HistoryPrivacy, "Browsing history", "search remove visited pages"),
+    (S::HistoryPrivacy, "Clear browsing data", "danger zone cookies cache delete"),
+    (S::Adblock, "Ad blocker", "turn on off"),
+    (S::Adblock, "Hide ad elements", "cosmetic cookie banners sponsored"),
+    (S::Adblock, "Block ad pop-ups", "popups redirects new windows"),
+    (S::Adblock, "YouTube ad blocking", "skip video ads"),
+    (S::Adblock, "Sites where blocking is paused", "allowlist whitelist exceptions"),
+    (S::Adblock, "Filter lists", "easylist subscriptions"),
+    (S::Adblock, "Your own rules", "custom filters"),
+    (S::Adblock, "Live rule tester", "test url"),
+    (S::Adblock, "Live request log", "blocked requests"),
+    (S::Sync, "Turn on sync", "enable"),
+    (S::Sync, "Sync spaces and tabs", "what to sync"),
+    (S::Sync, "Sync passwords", "what to sync"),
+    (S::Sync, "Sync history", "what to sync"),
+    (S::Sync, "Your sync server", "url token passphrase e2ee pairing"),
+    (S::Import, "Import from browsers on this computer", "chrome firefox edge zen"),
+    (S::Import, "Import passwords from a file", "csv json"),
+    (S::Import, "Import from a folder", "profile folder places.sqlite"),
+    (S::Extensions, "Extensions", "chrome web store edge add-ons install"),
+    (S::Extensions, "Extension updates", "check"),
+];
+
+/// Matches for a Settings search: whole sections first (so Enter keeps opening the first
+/// matching page), then individual settings. Empty query -> nothing.
+fn setting_hits(query: &str) -> Vec<(SettingsSection, &'static str, &'static str)> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let sections = S::ALL.iter().filter(|s| s.matches_search(query)).map(|&s| (s, s.label(), ""));
+    let rows = SETTING_INDEX
+        .iter()
+        .copied()
+        .chain(control_panels::search_index())
+        .filter(|&(s, l, k)| S::words_match(&format!("{l} {k} {}", s.label()), query));
+    sections.chain(rows).collect()
+}
+
+/// The settings search field: the field's own box by default, a soft borderless pill in Arc.
+fn search_box(tf: Entity<TextField>, c: Chrome) -> Div {
+    div().when(c.arc, |d| d.rounded(px(c.nav_r)).px(px(12.)).bg(subtle_white(0.06))).child(tf)
+}
+
+/// Content area while the search box has text: one clickable row per hit.
+fn render_search_results(
+    hits: &[(SettingsSection, &'static str, &'static str)],
+    theme: &SpaceTheme,
+    cx: &mut Context<PagesView>,
+) -> AnyElement {
+    let c = chrome();
+    let hover_bg = subtle_white(0.055);
+    let rows = hits.iter().enumerate().map(|(i, &(sec, label, desc))| {
+        let sub = if desc.is_empty() { sec.label().to_owned() } else { format!("{} · {desc}", sec.label()) };
+        div()
+            .id(("settings-hit", i))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(c.nav_r))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .child(row_text(label.into(), sub.into()))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if let Some(i) = &this.settings_inputs {
+                    i.settings_search.update(cx, |tf, cx| tf.set_text("", window, cx));
+                }
+                this.controller.update(cx, |c, cx| c.open_settings_page(Some(sec), cx));
+            }))
+    });
+    section_card(theme)
+        .child(card_title("Search results", theme))
+        .when(hits.is_empty(), |d| d.child(card_note("No settings match your search.", theme)))
+        .children(rows)
+        .into_any_element()
 }

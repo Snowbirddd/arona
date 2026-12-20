@@ -21,7 +21,7 @@ use arona_ui::context_menu::build_top_bar_item_menu;
 use arona_ui::peek_window::PeekMode;
 use arona_ui::{BrowserController, BrowserWindow, SharedBrowser};
 use gpui::{
-    App, AppContext, AsyncApp, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
+    App, AppContext, AsyncApp, Bounds, TitlebarOptions, WindowBounds,
     WindowOptions, point, px, size,
 };
 use gpui_platform::application;
@@ -636,6 +636,12 @@ fn main() {
         }
     }
     arona_core::updater::cleanup_after_update();
+    // gpui-ce's DirectComposition visual uses CreateTargetForHwnd(hwnd, true) (topmost),
+    // which occludes live CEF child HWNDs. Disable DComp so websites render inside the cutout.
+    #[cfg(target_os = "windows")]
+    if std::env::var_os("GPUI_DISABLE_DIRECT_COMPOSITION").is_none() {
+        unsafe { std::env::set_var("GPUI_DISABLE_DIRECT_COMPOSITION", "1") };
+    }
     let smoke_test = own_flags.iter().any(|a| a == "--smoke-test");
     let reset_appearance = own_flags.iter().any(|a| a == "--reset-appearance");
 
@@ -707,6 +713,8 @@ fn main() {
         let _ = arona_vpn::gateway_port();
     }
     arona_engine::GPU_BOOST.store(data.gpu_boost, std::sync::atomic::Ordering::Relaxed);
+    let oled_font_fix = data.appearance.oled_font_fix.unwrap_or(false);
+    arona_engine::OLED_FONT_FIX.store(oled_font_fix, std::sync::atomic::Ordering::Relaxed);
     if reset_appearance {
         arona_core::appearance::reset_all(&mut data);
         let _ = store::save(&store_path, &data);
@@ -736,7 +744,8 @@ fn main() {
             ..Default::default()
         }),
         window_min_size: Some(size(px(800.), px(540.))),
-        window_background: WindowBackgroundAppearance::Opaque,
+        #[cfg(target_os = "windows")]
+        windows_window_background: gpui::WindowsWindowBackground::Opaque,
         focus: true,
         show: true,
         ..Default::default()
@@ -749,6 +758,11 @@ fn main() {
 
     application().run(move |cx: &mut App| {
         cx.set_app_identity("dev.arona.browser", "Arona");
+        cx.set_text_rendering_mode(if oled_font_fix {
+            gpui::TextRenderingMode::Grayscale
+        } else {
+            gpui::TextRenderingMode::Subpixel
+        });
 
         let engine: Rc<dyn WebEngine> = Rc::new(CefEngine::new_deferred(
             cef_dir.clone(),
@@ -772,7 +786,7 @@ fn main() {
         });
         // GPUI opens windows asynchronously: the rest of startup runs once the window exists.
         cx.spawn(async move |cx| {
-        let main_win_handle = main_window.await.expect("failed to open Arona main window");
+        let main_win_handle = main_window.expect("failed to open Arona main window");
         cx.update(move |cx: &mut App| {
         cx.activate(true);
         tracing::info!(
@@ -818,7 +832,7 @@ fn main() {
                             if let Some((target_hwnd, target_handle)) = target {
                                 focus_native_hwnd(target_hwnd);
                                 if let Some(h) = target_handle {
-                                    let _ = h.update(cx, |_, win, _| win.activate_window());
+                                    let _ = h.update(cx, |_, win, _| win.activate());
                                 }
                                 ctrl_ipc.update(cx, |ctrl, _| ctrl.restore_active_tab_focus());
                             }

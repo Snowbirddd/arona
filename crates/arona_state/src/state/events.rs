@@ -496,7 +496,7 @@ impl BrowserController {
                         });
                     }
                     if let Some(main_h) = main_h {
-                        let _ = main_h.update(cx, |_, window, _| window.activate_window());
+                        let _ = main_h.update(cx, |_, window, _| window.activate());
                     }
                 });
             })
