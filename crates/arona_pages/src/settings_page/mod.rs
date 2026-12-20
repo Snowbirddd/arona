@@ -1182,6 +1182,7 @@ const SETTING_INDEX: &[(SettingsSection, &str, &str)] = &[
     (S::General, "Auto Peek for external links", "peek view links"),
     (S::General, "Playback controls", "media player excluded sites background"),
     (S::General, "Default browser", "make arona default links other apps"),
+    (S::General, "Always on top", "pin window topmost float above other windows"),
     (S::General, "Desktop site by default", "android desktop mode"),
     (S::General, "WebView remote debugging", "android chrome inspect usb"),
     (S::General, "Retard-mode", "comic sans fun silly"),

@@ -36,3 +36,9 @@ sync-endpoint.*
 
 # weekly dependency report (scripts/weekly-update-check.ps1)
 /UPDATE-REPORT.md
+# python cache from scripts/
+__pycache__/
+# CEF update backups (.cef.NNN.bak/)
+*.bak/
+# stray Windows null-device redirect artifact
+/nul

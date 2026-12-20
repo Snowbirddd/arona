@@ -19,6 +19,33 @@ pub fn hwnd_from_window(window: &Window) -> Option<ParentWindowHandle> {
     }
 }
 
+/// Pins or unpins a window above other normal windows (`HWND_TOPMOST` / `HWND_NOTOPMOST`).
+pub fn set_window_always_on_top(window: &Window, enabled: bool) {
+    #[cfg(windows)]
+    if let Some(ParentWindowHandle::Win32(raw)) = hwnd_from_window(window) {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+        };
+        let hwnd = HWND(raw as *mut std::ffi::c_void);
+        let insert_after = if enabled { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        // SAFETY: plain Win32 z-order update on this window's own handle.
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(insert_after),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (window, enabled);
+}
+
 /// Moves Win32 keyboard focus back from a child webview HWND to the host GPUI window.
 pub fn reclaim_win32_focus(window: &Window) {
     #[cfg(windows)]

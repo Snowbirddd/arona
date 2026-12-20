@@ -1500,6 +1500,9 @@ pub struct BrowserData {
     /// Clicking an external (cross-site) link opens it in Peek instead of navigating.
     #[serde(default)]
     pub auto_peek_enabled: bool,
+    /// Keep the main browser window floating above other windows (`HWND_TOPMOST`).
+    #[serde(default)]
+    pub always_on_top: bool,
     /// Selected desktop window/taskbar icon ID (`APP_ICON_PRESETS`).
     #[serde(default)]
     pub app_icon: String,
@@ -1685,6 +1688,7 @@ impl BrowserData {
             retard_mode: false,
             hover_zoom_enabled: true,
             auto_peek_enabled: false,
+            always_on_top: false,
             app_icon: "default".to_owned(),
             custom_theme: None,
             saved_themes: Vec::new(),

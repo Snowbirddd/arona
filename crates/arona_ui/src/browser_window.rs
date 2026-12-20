@@ -171,6 +171,9 @@ impl BrowserWindow {
         let main_hwnd = hwnd_from_window(window);
         let initial_app_icon = controller.read(cx).data.effective_app_icon();
         crate::popup_frame::apply_window_icon_preset(main_hwnd, initial_app_icon);
+        if controller.read(cx).data.always_on_top {
+            arona_ui_kit::win_util::set_window_always_on_top(window, true);
+        }
         let main_handle = window.window_handle();
         let window_id = main_handle.window_id();
         let main_display = window.display(cx);

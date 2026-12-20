@@ -25,6 +25,7 @@ pub(super) fn render_general_section(
     cx: &mut Context<PagesView>,
 ) -> AnyElement {
     let retard_mode = win.controller.read(cx).data.retard_mode;
+    let always_on_top = win.controller.read(cx).data.always_on_top;
 
     div()
         .flex()
@@ -40,6 +41,33 @@ pub(super) fn render_general_section(
             theme,
         ))
         .children(render_browser_pref_cards(win, theme, cx))
+        .child(
+            section_card(theme)
+                .when(cfg!(target_os = "android"), |d| d.hidden())
+                .child(card_title("Window", theme))
+                .child(toggle_row(
+                    "set-always-on-top",
+                    "Always on top",
+                    "Keep the Arona window floating above other windows.",
+                    always_on_top,
+                    theme,
+                    |this, _, window, cx| {
+                        let next = this.controller.update(cx, |c, cx| {
+                            let next = !c.data.always_on_top;
+                            c.data.always_on_top = next;
+                            c.save_now();
+                            c.show_toast(
+                                if next { "Always on top enabled" } else { "Always on top disabled" },
+                                cx,
+                            );
+                            cx.notify();
+                            next
+                        });
+                        arona_ui_kit::win_util::set_window_always_on_top(window, next);
+                    },
+                    cx,
+                )),
+        )
         .child(
             section_card(theme)
                 .child(card_title("Just for fun", theme))
