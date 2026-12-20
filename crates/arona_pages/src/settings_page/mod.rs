@@ -99,7 +99,8 @@ impl SettingsInputs {
             match ev {
                 TextFieldEvent::Changed(_) => cx.notify(),
                 TextFieldEvent::Submit(q) => {
-                    if let Some(&(sec, _, _)) = setting_hits(q.trim()).first() {
+                    if let Some(&(sec, label, _)) = setting_hits(q.trim()).first() {
+                        request_setting_focus(label);
                         tf.update(cx, |input, cx| input.set_text("", window, cx));
                         this.controller.update(cx, |c, cx| c.open_settings_page(Some(sec), cx));
                     }
@@ -963,13 +964,19 @@ pub fn render_settings_page(
         )
         .child(
             div()
-                .px(px(10.))
+                .flex()
+                .flex_col()
                 .pt(px(10.))
                 .border_t_1()
                 .border_color(c.line(0.05))
-                .text_xs()
-                .text_color(hex_rgba(ink(0x8A8F9E, true), 0.9))
-                .child(format!("Your data stays on {}.", crate::THIS_DEVICE)),
+                .child(general::render_update_sidebar(win, &theme, cx))
+                .child(
+                    div()
+                        .px(px(10.))
+                        .text_xs()
+                        .text_color(hex_rgba(ink(0x8A8F9E, true), 0.9))
+                        .child(format!("Your data stays on {}.", crate::THIS_DEVICE)),
+                ),
         );
 
     let body = if !search_query.is_empty() {
@@ -1015,6 +1022,7 @@ pub fn render_settings_page(
         .child(
             div()
                 .id("settings-content-scroll")
+                .track_scroll(&SETTINGS_SCROLL.with(|h| h.borrow().clone()))
                 .flex_1()
                 .min_w_0()
                 .when(!compact, |d| d.h_full())
@@ -1069,29 +1077,102 @@ pub(super) fn toggle_row(
     on_toggle: impl Fn(&mut PagesView, &ClickEvent, &mut Window, &mut Context<PagesView>) + 'static,
     cx: &mut Context<PagesView>,
 ) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(16.))
-        .py(px(10.))
-        .border_b_1()
-        .border_color(chrome().line(0.05))
-        .child(row_text(label.into(), desc.into()))
-        .child(
-            pill_btn(id, if enabled { "On" } else { "Off" }, enabled, theme)
-                .flex_none()
-                .min_w(px(48.))
-                .on_click(cx.listener(on_toggle)),
-        )
+    focus_match(
+        label,
+        theme,
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .py(px(10.))
+            .border_b_1()
+            .border_color(chrome().line(0.05))
+            .child(row_text(label.into(), desc.into()))
+            .child(
+                pill_btn(id, if enabled { "On" } else { "Off" }, enabled, theme)
+                    .flex_none()
+                    .min_w(px(48.))
+                    .on_click(cx.listener(on_toggle)),
+            ),
+    )
 }
 
 use SettingsSection as S;
 
+thread_local! {
+    static SETTINGS_SCROLL: std::cell::RefCell<gpui::ScrollHandle> =
+        std::cell::RefCell::new(gpui::ScrollHandle::new());
+    static FOCUS_SETTING: std::cell::RefCell<Option<(&'static str, std::time::Instant, bool)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn request_setting_focus(label: &'static str) {
+    FOCUS_SETTING.with(|slot| *slot.borrow_mut() = Some((label, std::time::Instant::now(), true)));
+}
+
+/// Highlights and scrolls once to the row matching the last clicked search result.
+pub(super) fn focus_match(label: &str, theme: &SpaceTheme, el: Div) -> Div {
+    let matched = FOCUS_SETTING.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        let Some((target, at, _)) = *guard else {
+            return false;
+        };
+        if at.elapsed() > std::time::Duration::from_secs(3) {
+            *guard = None;
+            return false;
+        }
+        let a = label.to_lowercase();
+        let b = target.to_lowercase();
+        !a.is_empty() && !b.is_empty() && (a == b || a.contains(&b) || b.contains(&a))
+    });
+    if !matched {
+        return el;
+    }
+    el.relative()
+        .rounded_md()
+        .px(px(8.))
+        .py(px(6.))
+        .bg(hex_rgba(theme.accent, 0.14))
+        .border_1()
+        .border_color(hex_rgba(theme.accent, 0.72))
+        .child(
+            gpui::canvas(
+                |bounds, _, _| {
+                    let should_scroll = FOCUS_SETTING.with(|slot| {
+                        let mut guard = slot.borrow_mut();
+                        if let Some((_, _, pending)) = guard.as_mut()
+                            && *pending
+                        {
+                            *pending = false;
+                            return true;
+                        }
+                        false
+                    });
+                    if should_scroll {
+                        SETTINGS_SCROLL.with(|h| {
+                            let h = h.borrow();
+                            let view = h.bounds();
+                            if view.size.height > px(0.) {
+                                let target_top = view.origin.y + px(48.);
+                                let delta = bounds.origin.y - target_top;
+                                let next_y = (h.offset().y - delta).min(px(0.));
+                                h.set_offset(gpui::point(px(0.), next_y));
+                            }
+                        });
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+}
+
 /// Searchable settings that live inside a section: `(section, label, keywords)`.
 /// Site-tweak toggles come from `control_panels::search_index`.
 const SETTING_INDEX: &[(SettingsSection, &str, &str)] = &[
-    (S::General, "Arona updates", "check for updates install new version"),
+    (S::General, "Arona updates", "check for updates install new version changelog sidebar"),
     (S::General, "Search engine", "default search google bing duckduckgo"),
     (S::General, "Search suggestions", "autocomplete address bar"),
     (S::General, "Spell check", "misspelled words writing"),
@@ -1109,6 +1190,8 @@ const SETTING_INDEX: &[(SettingsSection, &str, &str)] = &[
     (S::Appearance, "Expand collapsed sidebar on hover", "compact icon rail"),
     (S::Appearance, "Bottom address bar", "android address bar position"),
     (S::Appearance, "Themes", "theme colors presets space look"),
+    (S::Appearance, "Save theme", "saved custom themes delete preset"),
+    (S::Appearance, "Backdrop", "favorite tiles address bar pill color"),
     (S::Appearance, "Custom colors", "color picker accent background"),
     (S::Appearance, "Space name and icon", "rename space emoji icon"),
     (S::Appearance, "Remove this Space", "delete space"),
@@ -1124,6 +1207,7 @@ const SETTING_INDEX: &[(SettingsSection, &str, &str)] = &[
     (S::Appearance, "Sidebar max width", "resize sidebar"),
     (S::Appearance, "Text scale", "font size zoom interface"),
     (S::Appearance, "UI font", "font family typography"),
+    (S::Appearance, "OLED font smoothing", "oled grayscale antialiasing fringing subpixel cleartype"),
     (S::Appearance, "Animation speed", "motion springs transitions"),
     (S::Appearance, "Reduced motion", "animations accessibility"),
     (S::Appearance, "Smooth animations", "refresh rate hz"),
@@ -1211,6 +1295,7 @@ fn render_search_results(
             .hover(move |s| s.bg(hover_bg))
             .child(row_text(label.into(), sub.into()))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                request_setting_focus(label);
                 if let Some(i) = &this.settings_inputs {
                     i.settings_search.update(cx, |tf, cx| tf.set_text("", window, cx));
                 }

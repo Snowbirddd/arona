@@ -28,41 +28,45 @@ fn control_toggle_row(
     }
 
     // Disabled rows omit `on_click`, hover highlights, and `cursor_pointer()`.
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(16.))
-        .py(px(10.))
-        .border_b_1()
-        .border_color(chrome().line(0.05))
-        .child(row_text(label.into(), desc.into()))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_none()
-                .min_w(px(48.))
-                .h(spx(chrome().pill_h))
-                .px(px(12.))
-                .rounded(px(chrome().pill_r))
-                .text_xs()
-                .cursor_default()
-                .when(on, |d| {
-                    d.bg(hex_rgba(theme.accent, 0.18))
-                        .border_1()
-                        .border_color(hex_rgba(theme.accent, 0.55))
-                        .text_color(hex_rgba(ink(0xF5F6FA, false), 1.0))
-                })
-                .when(!on, |d| {
-                    d.bg(hex_rgba(linear_ctrl(), 0.9))
-                        .border_1()
-                        .border_color(subtle_white(0.08))
-                        .text_color(hex_rgba(ink(0xC8CDD8, true), 0.92))
-                })
-                .child(if on { "On" } else { "Off" }),
-        )
+    super::focus_match(
+        label,
+        theme,
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .py(px(10.))
+            .border_b_1()
+            .border_color(chrome().line(0.05))
+            .child(row_text(label.into(), desc.into()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_none()
+                    .min_w(px(48.))
+                    .h(spx(chrome().pill_h))
+                    .px(px(12.))
+                    .rounded(px(chrome().pill_r))
+                    .text_xs()
+                    .cursor_default()
+                    .when(on, |d| {
+                        d.bg(hex_rgba(theme.accent, 0.18))
+                            .border_1()
+                            .border_color(hex_rgba(theme.accent, 0.55))
+                            .text_color(hex_rgba(ink(0xF5F6FA, false), 1.0))
+                    })
+                    .when(!on, |d| {
+                        d.bg(hex_rgba(linear_ctrl(), 0.9))
+                            .border_1()
+                            .border_color(subtle_white(0.08))
+                            .text_color(hex_rgba(ink(0xC8CDD8, true), 0.92))
+                    })
+                    .child(if on { "On" } else { "Off" }),
+            ),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

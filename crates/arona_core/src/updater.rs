@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 /// Canonical application release version (supports 4-part strings like `0.3.2.1`
 /// that Cargo's 3-part SemVer field in `Cargo.toml` cannot hold).
-pub const APP_VERSION: &str = "0.4.3";
+pub const APP_VERSION: &str = "0.4.4";
 
 /// Where the signed manifest lives: an asset of the newest GitHub release. Public repos only;
 /// a private repo answers 404 and the check reports "no update information".
@@ -43,6 +43,9 @@ pub struct Manifest {
     /// Full installer page or asset, shown when the runtime changed.
     #[serde(default)]
     pub full_url: String,
+    /// Optional release notes / changelog shown in the Settings sidebar updater.
+    #[serde(default)]
+    pub changelog: String,
     /// Base64 ed25519 signature over [`signed_message`].
     pub signature: String,
 }
@@ -250,6 +253,7 @@ mod tests {
             sha256: "aa".into(),
             runtime_sha256: "bb".into(),
             full_url: String::new(),
+            changelog: String::new(),
             signature: sign_manifest(&key(), version, "aa", "bb"),
         }
     }

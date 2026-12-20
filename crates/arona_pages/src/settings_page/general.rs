@@ -40,7 +40,6 @@ pub(super) fn render_general_section(
             theme,
         ))
         .children(render_browser_pref_cards(win, theme, cx))
-        .child(render_update_card(win, theme, cx))
         .child(
             section_card(theme)
                 .child(card_title("Just for fun", theme))
@@ -63,8 +62,8 @@ pub(super) fn render_general_section(
         .into_any_element()
 }
 
-/// Version line plus check / install buttons for the small self-updater.
-fn render_update_card(
+/// Compact updater + release changelog widget pinned to the bottom of the Settings left rail.
+pub(super) fn render_update_sidebar(
     win: &PagesView,
     theme: &SpaceTheme,
     cx: &mut Context<PagesView>,
@@ -76,41 +75,88 @@ fn render_update_card(
     } else {
         arona_core::updater::APP_VERSION
     });
-    let (note, install) = match &status {
-        UpdateStatus::Idle => (format!("Version {current}."), false),
-        UpdateStatus::Checking => (format!("Version {current}. Checking..."), false),
-        UpdateStatus::UpToDate => (format!("Version {current}. You are up to date."), false),
-        UpdateStatus::Downloading => (format!("Version {current}. Downloading the update..."), false),
-        UpdateStatus::Error(e) => (format!("Version {current}. {e}"), false),
+    let (note, changelog, install) = match &status {
+        UpdateStatus::Idle => (format!("v{current}"), None, false),
+        UpdateStatus::Checking => (format!("v{current} · Checking..."), None, false),
+        UpdateStatus::UpToDate => (format!("v{current} · Up to date"), None, false),
+        UpdateStatus::Downloading => (format!("v{current} · Downloading..."), None, false),
+        UpdateStatus::Error(e) => (format!("v{current} · {e}"), None, false),
         UpdateStatus::Available(info) if info.small => (
-            format!("Version {} is available (small download). Arona restarts to apply it.", info.manifest.version),
+            format!("v{} available", info.manifest.version),
+            (!info.manifest.changelog.trim().is_empty()).then(|| info.manifest.changelog.trim().to_owned()),
             true,
         ),
         UpdateStatus::Available(info) => (
             format!(
-                "Version {} changes the browser engine and needs the full installer: {}",
+                "v{} needs full installer: {}",
                 info.manifest.version,
-                if info.manifest.full_url.is_empty() { "see the GitHub releases page" } else { &info.manifest.full_url }
+                if info.manifest.full_url.is_empty() { "GitHub releases" } else { &info.manifest.full_url }
             ),
+            (!info.manifest.changelog.trim().is_empty()).then(|| info.manifest.changelog.trim().to_owned()),
             false,
         ),
     };
     let control = if install {
         pill_btn("update-install", "Install and restart", true, theme)
+            .w_full()
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.controller.update(cx, |c, cx| c.install_update(cx));
             }))
             .into_any_element()
     } else {
         pill_btn("update-check", "Check for updates", false, theme)
+            .w_full()
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.controller.update(cx, |c, cx| c.check_for_updates(true, cx));
             }))
             .into_any_element()
     };
-    section_card(theme)
-        .child(card_title("Updates", theme))
-        .child(setting_row("Arona updates", note, control, theme))
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .px(px(10.))
+        .py(px(10.))
+        .mb(px(8.))
+        .rounded_lg()
+        .bg(subtle_white(0.035))
+        .border_1()
+        .border_color(chrome().line(0.06))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(hex_rgba(ink(0xE2E5EE, false), 0.96))
+                        .child("Updates"),
+                ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(hex_rgba(ink(0x9BA1B0, true), 0.95))
+                .child(note),
+        )
+        .when_some(changelog, |d, text| {
+            d.child(
+                div()
+                    .id("update-changelog")
+                    .max_h(px(96.))
+                    .overflow_y_scroll()
+                    .px(px(6.))
+                    .py(px(5.))
+                    .rounded_md()
+                    .bg(subtle_white(0.03))
+                    .text_xs()
+                    .text_color(hex_rgba(ink(0xC8CDD8, true), 0.92))
+                    .child(text),
+            )
+        })
+        .child(control)
 }
 
 /// One setting: bold label and one plain sentence on the left, its control on the right.
@@ -120,24 +166,28 @@ pub(super) fn setting_row(
     control: impl IntoElement,
     theme: &SpaceTheme,
 ) -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(px(12.))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                // Wrap the control under the label once the row gets narrower than this.
-                .min_w(px(160.))
-                .gap(px(2.))
-                .child(card_title(label, theme).font_weight(FontWeight::SEMIBOLD))
-                .child(card_note(desc, theme)),
-        )
-        .child(div().flex().flex_none().items_center().gap(px(6.)).child(control))
+    super::focus_match(
+        label,
+        theme,
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    // Wrap the control under the label once the row gets narrower than this.
+                    .min_w(px(160.))
+                    .gap(px(2.))
+                    .child(card_title(label, theme).font_weight(FontWeight::SEMIBOLD))
+                    .child(card_note(desc, theme)),
+            )
+            .child(div().flex().flex_none().items_center().gap(px(6.)).child(control)),
+    )
 }
 
 /// Label and helper sentence stacked above a wrapping row of choices.
@@ -147,19 +197,23 @@ pub(super) fn choice_group(
     choices: Vec<impl IntoElement>,
     theme: &SpaceTheme,
 ) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(card_title(label, theme).font_weight(FontWeight::SEMIBOLD))
-                .child(card_note(desc, theme)),
-        )
-        .child(div().flex().flex_wrap().gap(px(8.)).children(choices))
+    super::focus_match(
+        label,
+        theme,
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(card_title(label, theme).font_weight(FontWeight::SEMIBOLD))
+                    .child(card_note(desc, theme)),
+            )
+            .child(div().flex().flex_wrap().gap(px(8.)).children(choices)),
+    )
 }
 
 const SPELLCHECK_LANGUAGES: &[(&str, &str)] = &[

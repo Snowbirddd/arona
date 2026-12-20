@@ -636,12 +636,6 @@ fn main() {
         }
     }
     arona_core::updater::cleanup_after_update();
-    // gpui-ce's DirectComposition visual uses CreateTargetForHwnd(hwnd, true) (topmost),
-    // which occludes live CEF child HWNDs. Disable DComp so websites render inside the cutout.
-    #[cfg(target_os = "windows")]
-    if std::env::var_os("GPUI_DISABLE_DIRECT_COMPOSITION").is_none() {
-        unsafe { std::env::set_var("GPUI_DISABLE_DIRECT_COMPOSITION", "1") };
-    }
     let smoke_test = own_flags.iter().any(|a| a == "--smoke-test");
     let reset_appearance = own_flags.iter().any(|a| a == "--reset-appearance");
 

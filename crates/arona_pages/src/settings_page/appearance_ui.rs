@@ -431,6 +431,7 @@ pub(super) fn render_appearance_extra_cards(
         (None, "System"),
         (Some("Segoe UI"), "Segoe UI"),
         (Some("Inter"), "Inter"),
+        (Some("Google Sans"), "Google Sans"),
         (Some("Consolas"), "Consolas"),
     ]
     .into_iter()
