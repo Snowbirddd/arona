@@ -59,6 +59,7 @@ fn main() {
                 sha256,
                 runtime_sha256,
                 full_url: arg(&args, "--full-url").unwrap_or_default(),
+                changelog: arg(&args, "--changelog").unwrap_or_default(),
             };
             std::fs::write(out.join("latest.json"), serde_json::to_string_pretty(&manifest).unwrap()).expect("write manifest");
             println!("exe {:.1} MB -> arona.exe.gz {:.1} MB", exe.len() as f64 / 1e6, gz.len() as f64 / 1e6);
