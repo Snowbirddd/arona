@@ -35,6 +35,7 @@ pub enum ContextMenuAction {
     ReloadTab(TabId),
     ToggleMuteTab(TabId),
     TogglePictureInPicture(TabId),
+    TogglePopOutTab(TabId),
     CloseTab(TabId),
     CloseAndUnpinTab(TabId),
     PinActiveTabToFolder(FolderId),

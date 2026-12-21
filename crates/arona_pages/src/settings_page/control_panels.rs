@@ -152,10 +152,17 @@ const YT_HOME: &[PanelToggle<YouTubeControlPanelSettings>] = &[
 const YT_WATCH: &[PanelToggle<YouTubeControlPanelSettings>] = &[
     PanelToggle { id: "cpyt-autoplay", label: "Turn off autoplay", desc: "Stops YouTube from starting the next video by itself.", get: |s| s.disable_autoplay, toggle: |s| s.disable_autoplay = !s.disable_autoplay },
     PanelToggle { id: "cpyt-theater", label: "Open videos in theater mode", desc: "Switches the player to the wide layout when you open a video.", get: |s| s.theater_mode_default, toggle: |s| s.theater_mode_default = !s.theater_mode_default },
+    PanelToggle { id: "cpyt-loop", label: "Loop the current video", desc: "Restarts the video when it ends, instead of moving on to the next one.", get: |s| s.loop_video, toggle: |s| s.loop_video = !s.loop_video },
     PanelToggle { id: "cpyt-endcards", label: "Hide end screens and info cards", desc: "Removes the video suggestions at the end and the small cards in the corner.", get: |s| s.hide_end_cards, toggle: |s| s.hide_end_cards = !s.hide_end_cards },
+    PanelToggle { id: "cpyt-playlistpanel", label: "Hide the playlist panel", desc: "Hides the playlist list on the right of the player when you play a playlist.", get: |s| s.hide_playlist_panel, toggle: |s| s.hide_playlist_panel = !s.hide_playlist_panel },
+    PanelToggle { id: "cpyt-watermark", label: "Hide channel watermarks", desc: "Removes the small channel logo that shows in the corner of the player.", get: |s| s.hide_watermark, toggle: |s| s.hide_watermark = !s.hide_watermark },
     PanelToggle { id: "cpyt-comments", label: "Hide comments", desc: "Hides the comments under videos.", get: |s| s.hide_comments, toggle: |s| s.hide_comments = !s.hide_comments },
     PanelToggle { id: "cpyt-chat", label: "Hide live chat", desc: "Hides the chat next to live streams and premieres.", get: |s| s.hide_live_chat, toggle: |s| s.hide_live_chat = !s.hide_live_chat },
     PanelToggle { id: "cpyt-ai", label: "Hide AI summaries and the Ask button", desc: "Removes the AI-written summaries and the Ask button.", get: |s| s.hide_ai_summaries, toggle: |s| s.hide_ai_summaries = !s.hide_ai_summaries },
+];
+
+const YT_SHARE: &[PanelToggle<YouTubeControlPanelSettings>] = &[
+    PanelToggle { id: "cpyt-cleanlinks", label: "Clean copied links", desc: "Removes the tracking part (?si=… and utm tags) when you copy a YouTube link.", get: |s| s.clean_share_links, toggle: |s| s.clean_share_links = !s.clean_share_links },
 ];
 
 pub(super) fn render_youtube_control_panel_section(
@@ -179,6 +186,7 @@ pub(super) fn render_youtube_control_panel_section(
             ("Appearance", YT_APPEARANCE),
             ("Home and recommendations", YT_HOME),
             ("Watching a video", YT_WATCH),
+            ("Sharing", YT_SHARE),
         ],
         BrowserController::update_youtube_control_panel,
         theme,
@@ -289,7 +297,7 @@ pub(super) fn search_index() -> Vec<(SettingsSection, &'static str, &'static str
     fn rows<T>(sec: SettingsSection, groups: &[&[PanelToggle<T>]]) -> Vec<(SettingsSection, &'static str, &'static str)> {
         groups.iter().flat_map(|g| g.iter()).map(|t| (sec, t.label, t.desc)).collect()
     }
-    let mut v = rows(SettingsSection::ControlPanelYouTube, &[YT_APPEARANCE, YT_HOME, YT_WATCH]);
+    let mut v = rows(SettingsSection::ControlPanelYouTube, &[YT_APPEARANCE, YT_HOME, YT_WATCH, YT_SHARE]);
     v.extend(rows(SettingsSection::ControlPanelX, &[X_TIMELINE, X_SIDEBARS, X_POSTS]));
     v.extend(rows(SettingsSection::ControlPanelReddit, &[REDDIT_FEED, REDDIT_LAYOUT, REDDIT_BROWSING]));
     v.extend(rows(SettingsSection::ControlPanelPixiv, &[PIXIV_ART, PIXIV_BROWSE, PIXIV_DECLUTTER]));

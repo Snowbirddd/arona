@@ -143,7 +143,7 @@ pub fn render_drawer(
             .active_space()
             .map(|s| s.theme.clone())
             .unwrap_or_else(|| SpaceTheme::presets()[0].clone());
-        (ctrl.active_drawer.unwrap_or(DrawerTab::BoostStudio), theme)
+        (ctrl.active_drawer.unwrap_or(DrawerTab::SpaceTheme), theme)
     };
     let hover_bg = subtle_white(0.08);
     // Finger-size tap targets on touch; phones get the full width so inputs aren't squeezed.
@@ -182,7 +182,6 @@ pub fn render_drawer(
     };
 
     let tab_space = make_tab_btn("dr-tab-space", "Space", "Space Theme & Icon", DrawerTab::SpaceTheme, cx);
-    let tab_boost = make_tab_btn("dr-tab-boost", "Boost", "Boost Studio (Ctrl+B)", DrawerTab::BoostStudio, cx);
     let tab_shield = make_tab_btn("dr-tab-shield", "Shield", "Adblock Shield", DrawerTab::Adblock, cx);
     let tab_lib = make_tab_btn("dr-tab-lib", "Library", "History & Downloads", DrawerTab::Library, cx);
     let tab_settings = svg_icon_btn(
@@ -200,9 +199,8 @@ pub fn render_drawer(
     }));
 
     let body = match active_tab {
-        DrawerTab::BoostStudio => render_boost_panel(win, &theme, cx),
+        DrawerTab::BoostStudio | DrawerTab::SpaceTheme => render_space_panel(win, &theme, cx),
         DrawerTab::Adblock => render_adblock_panel(win, &theme, cx),
-        DrawerTab::SpaceTheme => render_space_panel(win, &theme, cx),
         DrawerTab::Library => render_library_panel(win, &theme, cx),
     };
     let drawer_alpha = ((drawer_w - 24.0) / (DRAWER_PANEL_WIDTH * 0.45)).clamp(0.0, 1.0);
@@ -237,7 +235,6 @@ pub fn render_drawer(
                                 .items_center()
                                 .gap(px(4.))
                                 .child(tab_space)
-                                .child(tab_boost)
                                 .child(tab_shield)
                                 .child(tab_lib)
                                 .child(tab_settings),

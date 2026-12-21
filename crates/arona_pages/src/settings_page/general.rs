@@ -10,6 +10,7 @@ const fn top_bar_icon(item: TopBarItem) -> Icon {
         TopBarItem::Boosts => Icon::Pencil,
         TopBarItem::Favorite => Icon::Bookmark,
         TopBarItem::SplitView => Icon::Split,
+        TopBarItem::PopOut => Icon::Pip,
         TopBarItem::FindInPage => Icon::Search,
         TopBarItem::DevTools => Icon::Code,
         TopBarItem::ReaderMode => Icon::Reader,

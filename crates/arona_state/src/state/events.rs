@@ -269,6 +269,9 @@ impl BrowserController {
             ContextMenuAction::TogglePictureInPicture(tid) => {
                 self.toggle_picture_in_picture(tid, cx);
             }
+            ContextMenuAction::TogglePopOutTab(tid) => {
+                self.toggle_popout_tab(tid, cx);
+            }
             ContextMenuAction::CloseTab(tid) => {
                 self.tab_init_script_hashes.remove(&tid);
                 self.close_tab(tid, cx);
@@ -643,12 +646,17 @@ impl BrowserController {
             BrowserAction::CycleToolbarLayout => self.cycle_toolbar_layout(cx),
             BrowserAction::ToggleFolderCounts => self.toggle_folder_counts(cx),
             BrowserAction::ToggleSplitView => self.toggle_split_with_tab(None, cx),
+            BrowserAction::TogglePopOutTab => {
+                if let Some(tid) = self.data.active_tab_id() {
+                    self.toggle_popout_tab(tid, cx);
+                }
+            }
             BrowserAction::SwapSplitPanes => {
                 self.data.swap_split_panes();
                 self.mark_dirty(cx);
                 cx.notify();
             }
-            BrowserAction::OpenBoostStudio => self.toggle_drawer(DrawerTab::BoostStudio, cx),
+            BrowserAction::OpenBoostStudio => self.toggle_drawer(DrawerTab::SpaceTheme, cx),
             BrowserAction::OpenAdblockPanel => self.toggle_drawer(DrawerTab::Adblock, cx),
             BrowserAction::OpenSpaceTheme => self.toggle_drawer(DrawerTab::SpaceTheme, cx),
             BrowserAction::ResetAppearance => self.reset_appearance_to_defaults(cx),
@@ -739,6 +747,14 @@ impl BrowserController {
     }
 
     pub fn handle_shortcut(&mut self, source_tab: Option<TabId>, key: ShortcutKey, cx: &mut Context<Self>) {
+        // Route PiP / Pop-out float window Escape locally so pressing Esc inside the page closes it.
+        if let Some(tid) = source_tab
+            && self.is_pip_tab(tid)
+            && key == ShortcutKey::Escape
+        {
+            self.close_pip(cx);
+            return;
+        }
         // Route Peek/Mini Window shortcuts locally when applicable.
         if let Some(tid) = source_tab
             && self.peek_sessions.contains_key(&tid)
@@ -792,7 +808,7 @@ impl BrowserController {
                     self.expand_peek_to_tab(tid, false, cx);
                 }
             }
-            ShortcutKey::ToggleBoostStudio => self.toggle_drawer(DrawerTab::BoostStudio, cx),
+            ShortcutKey::ToggleBoostStudio => {}
             ShortcutKey::ToggleReaderMode => self.toggle_reader_mode(cx),
             ShortcutKey::OpenDownloads => self.toggle_downloads_page(cx),
             ShortcutKey::OpenSettings => self.toggle_settings_page(None, cx),

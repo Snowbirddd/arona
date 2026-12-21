@@ -193,10 +193,23 @@ fn pip_seek_js(delta_secs: i32) -> String {
 }
 
 
-/// The tab currently floated into the PiP window.
+/// Whether the floating window shows a stripped `<video>` PiP player or a full browser tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PipMode {
+    Video,
+    Tab,
+}
+
+const POPOUT_DEFAULT_W: f32 = 520.0;
+const POPOUT_DEFAULT_H: f32 = 680.0;
+
+/// The tab currently floated into the PiP / Pop-out window.
 pub struct PipSession {
     pub tab_id: TabId,
     pub window: AnyWindowHandle,
+    pub mode: PipMode,
+    /// True while the floating window stays above other normal windows (`HWND_TOPMOST`).
+    pub on_top: bool,
     /// Opened by Auto-PiP; closes again when the tab is re-activated.
     pub auto: bool,
     /// Video intrinsic aspect ratio (`videoWidth / videoHeight`), updated once reported by JS.
@@ -210,6 +223,34 @@ impl BrowserController {
         self.pip.as_ref().is_some_and(|p| p.tab_id == tab_id)
     }
 
+    pub fn is_popout_tab(&self, tab_id: TabId) -> bool {
+        self.pip
+            .as_ref()
+            .is_some_and(|p| p.mode == PipMode::Tab && p.tab_id == tab_id)
+    }
+
+    /// Focuses the active float window without docking it back into the main viewport (D1).
+    pub fn focus_pip_window(&mut self, cx: &mut Context<Self>) {
+        let Some(handle) = self.pip.as_ref().map(|p| p.window) else {
+            return;
+        };
+        cx.spawn(async move |_, cx| {
+            cx.update(|cx| {
+                let _ = handle.update(cx, |_, window, _| window.activate());
+            });
+        })
+        .detach();
+    }
+
+    /// Pops a tab out into a full floating browser window (D1), or docks it back if already popped out.
+    pub fn toggle_popout_tab(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        if self.is_popout_tab(tab_id) {
+            self.pip_back_to_tab(cx);
+        } else {
+            self.open_pip_inner(tab_id, PipMode::Tab, false, cx);
+        }
+    }
+
     /// Opens (or closes, if `tab_id` is already floating) the detached Picture-in-Picture window.
     pub fn toggle_picture_in_picture(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
         if self.is_pip_tab(tab_id) {
@@ -220,18 +261,72 @@ impl BrowserController {
     }
 
     pub fn open_pip(&mut self, tab_id: TabId, auto: bool, cx: &mut Context<Self>) {
-        if !self.engine.is_view_live(tab_id) {
+        self.open_pip_inner(tab_id, PipMode::Video, auto, cx);
+    }
+
+    fn eject_from_viewport(&mut self, tab_id: TabId) {
+        self.data.close_split_pane(tab_id);
+        let fallback = self
+            .mru_tabs
+            .iter()
+            .copied()
+            .find(|&id| id != tab_id && self.data.tabs.contains_key(&id))
+            .or_else(|| {
+                self.data
+                    .active_space()
+                    .and_then(|s| s.today.iter().copied().find(|&id| id != tab_id))
+            });
+        if self.data.active_tab_id() == Some(tab_id)
+            && let Some(sp) = self.data.active_space_mut()
+        {
+            sp.active_tab = fallback;
+        }
+    }
+
+    fn open_pip_inner(
+        &mut self,
+        tab_id: TabId,
+        mode: PipMode,
+        auto: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if mode == PipMode::Tab {
+            if !self.ensure_view_created_for_tab(tab_id) {
+                self.show_toast("Open a web page tab before popping it out", cx);
+                return;
+            }
+        } else if !self.engine.is_view_live(tab_id) {
             self.show_toast("No active media tab for Picture-in-Picture", cx);
             return;
         }
         self.close_pip(cx);
+        if mode == PipMode::Tab {
+            // D1: remove from main viewport while keeping the tab in sidebar lists.
+            self.eject_from_viewport(tab_id);
+            self.mark_dirty(cx);
+            cx.notify();
+        }
         let seq = PIP_OPEN_SEQ.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
-        let (init_w, init_h) = pip_window_size_for_aspect(0, 0);
+        let (init_w, init_h) = match mode {
+            PipMode::Video => pip_window_size_for_aspect(0, 0),
+            PipMode::Tab => (POPOUT_DEFAULT_W, POPOUT_DEFAULT_H),
+        };
         let win_size = size(px(init_w), px(init_h));
         let display_id = self.main_display_id;
         let initial_display_bounds = self.main_display_bounds;
-        // Only set when the previous PiP was moved by hand (see `close_pip`).
-        let saved_bounds = self.pip_last_bounds;
+        let saved_bounds = match mode {
+            PipMode::Video => self.pip_last_bounds,
+            PipMode::Tab => self.popout_last_bounds,
+        };
+        let title_str = if mode == PipMode::Tab {
+            self.data
+                .tabs
+                .get(&tab_id)
+                .map(|t| t.display_title().to_owned())
+                .unwrap_or_else(|| "Arona".to_owned())
+        } else {
+            "Picture-in-Picture".to_owned()
+        };
         cx.spawn(async move |this, cx| {
             cx.update(|cx| {
                 if PIP_OPEN_SEQ.load(Ordering::SeqCst) != seq {
@@ -269,26 +364,30 @@ impl BrowserController {
                         .or_else(|| cx.primary_display())
                         .map(|d| d.bounds())
                 });
-                let pinned = restored.is_none();
+                let pinned = mode == PipMode::Video && restored.is_none();
                 let bounds = restored
                     .or_else(|| {
-                        display_bounds.map(|d| Bounds {
-                            origin: point(
-                                d.origin.x + d.size.width - win_size.width - px(BOTTOM_RIGHT_MARGIN),
-                                d.origin.y + d.size.height - win_size.height - px(68.),
-                            ),
-                            size: win_size,
-                        })
+                        if mode == PipMode::Tab {
+                            None
+                        } else {
+                            display_bounds.map(|d| Bounds {
+                                origin: point(
+                                    d.origin.x + d.size.width - win_size.width - px(BOTTOM_RIGHT_MARGIN),
+                                    d.origin.y + d.size.height - win_size.height - px(68.),
+                                ),
+                                size: win_size,
+                            })
+                        }
                     })
                     .unwrap_or_else(|| Bounds::centered(display_id, win_size, cx));
                 let options = WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Picture-in-Picture".into()),
+                        title: Some(title_str.into()),
                         appears_transparent: true,
                         ..Default::default()
                     }),
-                    focus: false,
+                    focus: mode == PipMode::Tab,
                     show: true,
                     kind: WindowKind::Floating,
                     is_movable: true,
@@ -300,7 +399,7 @@ impl BrowserController {
                     ..Default::default()
                 };
                 let _ = cx.open_window(options, move |window, cx| {
-                    cx.new(|cx| PipWindow::new(ctrl, tab_id, auto, pinned, window, cx))
+                    cx.new(|cx| PipWindow::new(ctrl, tab_id, mode, auto, pinned, window, cx))
                 });
             });
         })
@@ -313,7 +412,9 @@ impl BrowserController {
         let p = self.pip.take()?;
         PIP_ASPECT_BITS.store(0, Ordering::Relaxed);
         if self.engine.has_view(p.tab_id) {
-            self.engine.execute_script(p.tab_id, PIP_EXIT_JS);
+            if p.mode == PipMode::Video {
+                self.engine.execute_script(p.tab_id, PIP_EXIT_JS);
+            }
             if let Some(h) = self.main_hwnd {
                 self.engine.reparent_view(p.tab_id, h);
                 self.engine.set_bounds(p.tab_id, WebRect::default(), false);
@@ -330,6 +431,7 @@ impl BrowserController {
             return;
         };
         let handle = p.window;
+        let mode = p.mode;
         let pinned = p.pinned_bottom_right;
         cx.spawn(async move |this, cx| {
             let bounds = cx.update(|cx| {
@@ -343,8 +445,10 @@ impl BrowserController {
                     .ok()
             });
             if let Some(b) = bounds {
-                // Remember only a hand-moved position; a pinned PiP re-pins bottom-right next time.
-                let _ = this.update(cx, |c, _| c.pip_last_bounds = (!pinned).then_some(b));
+                let _ = this.update(cx, |c, _| match mode {
+                    PipMode::Video => c.pip_last_bounds = (!pinned).then_some(b),
+                    PipMode::Tab => c.popout_last_bounds = Some(b),
+                });
             }
         })
         .detach();
@@ -375,7 +479,11 @@ impl BrowserController {
         next: TabId,
         cx: &mut Context<Self>,
     ) {
-        if self.pip.as_ref().is_some_and(|p| p.auto && p.tab_id == next) {
+        if self
+            .pip
+            .as_ref()
+            .is_some_and(|p| p.mode == PipMode::Video && p.auto && p.tab_id == next)
+        {
             self.close_pip(cx);
             return;
         }
@@ -445,6 +553,7 @@ impl BrowserController {
 pub struct PipWindow {
     controller: Entity<BrowserController>,
     tab_id: TabId,
+    mode: PipMode,
     last_bounds: Bounds<gpui::Pixels>,
     last_web_bounds: Option<(WebRect, bool)>,
     /// What the bar last rendered; controller notifies that don't change it skip a re-render.
@@ -452,11 +561,11 @@ pub struct PipWindow {
     _subscriptions: Vec<Subscription>,
 }
 
-/// `(is_pip_tab, has_view, title, muted, playing)`.
-type BarSnapshot = (bool, bool, String, bool, bool);
+/// `(is_pip_tab, has_view, title, muted, playing, on_top, can_back, can_fwd)`.
+type BarSnapshot = (bool, bool, String, bool, bool, bool, bool, bool);
 
 fn bar_snapshot(c: &BrowserController, tab_id: TabId) -> BarSnapshot {
-    let (title, muted, playing) = c
+    let (title, muted, playing, can_back, can_fwd) = c
         .data
         .tabs
         .get(&tab_id)
@@ -465,24 +574,42 @@ fn bar_snapshot(c: &BrowserController, tab_id: TabId) -> BarSnapshot {
                 t.media_title.clone().unwrap_or_else(|| t.display_title().to_owned()),
                 t.is_muted,
                 t.is_playing_audio,
+                t.can_go_back,
+                t.can_go_forward,
             )
         })
         .unwrap_or_default();
-    (c.is_pip_tab(tab_id), c.engine.has_view(tab_id), title, muted, playing)
+    let on_top = c.pip.as_ref().is_some_and(|p| p.tab_id == tab_id && p.on_top);
+    (
+        c.is_pip_tab(tab_id),
+        c.engine.has_view(tab_id),
+        title,
+        muted,
+        playing,
+        on_top,
+        can_back,
+        can_fwd,
+    )
 }
 
 impl PipWindow {
     fn new(
         controller: Entity<BrowserController>,
         tab_id: TabId,
+        mode: PipMode,
         auto: bool,
         pinned: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         crate::popup_frame::apply_app_window_icon(window);
-        let (init_w, init_h) = pip_window_size_for_aspect(0, 0);
-        pin_bottom_right_topmost(window, pinned.then_some((init_w, init_h)));
+        let on_top = mode == PipMode::Video;
+        if mode == PipMode::Video {
+            let (init_w, init_h) = pip_window_size_for_aspect(0, 0);
+            pin_bottom_right_topmost(window, pinned.then_some((init_w, init_h)));
+        } else {
+            arona_ui_kit::win_util::set_window_always_on_top(window, false);
+        }
         PIP_ASPECT_BITS.store(0, Ordering::Relaxed);
         install_pip_hwnd_hooks(window);
         let handle = window.window_handle();
@@ -491,6 +618,8 @@ impl PipWindow {
             c.pip = Some(PipSession {
                 tab_id,
                 window: handle,
+                mode,
+                on_top,
                 auto,
                 aspect_ratio: None,
                 pinned_bottom_right: pinned,
@@ -498,7 +627,9 @@ impl PipWindow {
             if let Some(h) = hwnd {
                 c.engine.reparent_view(tab_id, h);
             }
-            c.engine.execute_script(tab_id, PIP_ENTER_JS);
+            if mode == PipMode::Video {
+                c.engine.execute_script(tab_id, PIP_ENTER_JS);
+            }
             // Main window may be inactive/minimized; don't keep the process on EcoQoS while video plays.
             c.engine.set_background_power_mode(false);
             cx.notify();
@@ -540,8 +671,14 @@ impl PipWindow {
             let b = window.bounds();
             remove_pip_hwnd_hooks(window);
             ctrl_for_close.update(cx, |c, cx| {
-                let pinned = c.pip.as_ref().is_none_or(|p| p.pinned_bottom_right);
-                c.pip_last_bounds = (!pinned).then_some(b);
+                let (mode, pinned) = c
+                    .pip
+                    .as_ref()
+                    .map_or((PipMode::Video, true), |p| (p.mode, p.pinned_bottom_right));
+                match mode {
+                    PipMode::Video => c.pip_last_bounds = (!pinned).then_some(b),
+                    PipMode::Tab => c.popout_last_bounds = Some(b),
+                }
                 if c.is_pip_tab(tab_id) {
                     c.detach_pip(cx);
                 }
@@ -553,6 +690,7 @@ impl PipWindow {
         Self {
             controller,
             tab_id,
+            mode,
             last_bounds: window.bounds(),
             last_web_bounds: None,
             bar_snapshot: snapshot,
@@ -605,7 +743,8 @@ impl Render for PipWindow {
                 );
             }
         }
-        let (_, _, title, muted, playing) = bar_snapshot(ctrl, tab_id);
+        let (_, _, title, muted, playing, on_top, _can_back, _can_fwd) = bar_snapshot(ctrl, tab_id);
+        let is_tab_mode = self.mode == PipMode::Tab;
         let hover = subtle_white(0.14);
         // `occlude` stops GPUI's hit test at the button, so the bar's Drag area underneath
         // doesn't turn the click into a caption drag (HTCAPTION).
@@ -632,6 +771,15 @@ impl Render for PipWindow {
             .flex_col()
             .bg(hex_rgba(FRAME_BG, 1.0))
             .text_color(hex_rgba(0xffffff, 0.95))
+            .on_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, _, cx| {
+                if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+                    this.controller.update(cx, |c, cx| {
+                        if c.is_pip_tab(tab_id) {
+                            c.close_pip(cx);
+                        }
+                    });
+                }
+            }))
             .child(
                 div()
                     .group("pip-bar")
@@ -653,37 +801,75 @@ impl Render for PipWindow {
                             .text_color(hex_rgba(0xffffff, 0.78))
                             .child(div().truncate().child(SharedString::from(title))),
                     )
-                    .child(btn("pip-back10", Icon::RotateCcw).on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            this.controller
-                                .read(cx)
-                                .engine
-                                .execute_script(tab_id, &pip_seek_js(-10));
-                        },
-                    )))
-                    .child(btn("pip-play", if playing { Icon::Pause } else { Icon::Play }).on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.controller
-                                .read(cx)
-                                .engine
-                                .execute_script(tab_id, PIP_PLAY_PAUSE_JS);
-                        }),
-                    ))
-                    .child(btn("pip-fwd10", Icon::RotateCw).on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            this.controller
-                                .read(cx)
-                                .engine
-                                .execute_script(tab_id, &pip_seek_js(10));
-                        },
-                    )))
-                    .child(
-                        btn("pip-mute", if muted { Icon::VolumeOff } else { Icon::VolumeOn })
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    .when(is_tab_mode, |d| {
+                        d.child(btn("popout-back", Icon::Back).on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.controller.read(cx).engine.go_back(tab_id);
+                            },
+                        )))
+                        .child(btn("popout-fwd", Icon::Forward).on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.controller.read(cx).engine.go_forward(tab_id);
+                            },
+                        )))
+                        .child(btn("popout-reload", Icon::Reload).on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.controller.read(cx).engine.reload(tab_id);
+                            },
+                        )))
+                        .child(
+                            btn("popout-pin", Icon::Pin)
+                                .opacity(if on_top { 1.0 } else { 0.45 })
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    let next = this.controller.update(cx, |c, cx| {
+                                        let next = if let Some(p) =
+                                            c.pip.as_mut().filter(|p| p.tab_id == tab_id)
+                                        {
+                                            p.on_top = !p.on_top;
+                                            p.on_top
+                                        } else {
+                                            false
+                                        };
+                                        cx.notify();
+                                        next
+                                    });
+                                    arona_ui_kit::win_util::set_window_always_on_top(window, next);
+                                })),
+                        )
+                    })
+                    .when(!is_tab_mode, |d| {
+                        d.child(btn("pip-back10", Icon::RotateCcw).on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
                                 this.controller
-                                    .update(cx, |c, cx| c.toggle_mute_tab(tab_id, cx));
-                            })),
-                    )
+                                    .read(cx)
+                                    .engine
+                                    .execute_script(tab_id, &pip_seek_js(-10));
+                            },
+                        )))
+                        .child(btn("pip-play", if playing { Icon::Pause } else { Icon::Play }).on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.controller
+                                    .read(cx)
+                                    .engine
+                                    .execute_script(tab_id, PIP_PLAY_PAUSE_JS);
+                            }),
+                        ))
+                        .child(btn("pip-fwd10", Icon::RotateCw).on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.controller
+                                    .read(cx)
+                                    .engine
+                                    .execute_script(tab_id, &pip_seek_js(10));
+                            },
+                        )))
+                        .child(
+                            btn("pip-mute", if muted { Icon::VolumeOff } else { Icon::VolumeOn })
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.controller
+                                        .update(cx, |c, cx| c.toggle_mute_tab(tab_id, cx));
+                                })),
+                        )
+                    })
                     .child(btn("pip-back", Icon::FullScreen).on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| {
                             this.controller.update(cx, |c, cx| c.pip_back_to_tab(cx));

@@ -200,35 +200,17 @@ fn is_plain_css_selector(sel: &str) -> bool {
     !EXTENDED.iter().any(|tok| s.contains(tok))
 }
 
-/// Formats element-hiding selectors into forgiving CSS Selectors Level 4 `:is(...)` chunks
-/// (128 per rule) so one invalid or browser-specific selector in a filter list can never
-/// invalidate the rest of the stylesheet in Chromium.
+/// Formats element-hiding selectors as one rule per selector so Blink's `RuleSet` indexes
+/// every `#id`, `.class`, and tag in O(1) hash buckets (instead of forcing `:is(...)` into the
+/// universal `*` bucket) while keeping each invalid selector isolated to its own rule.
 fn format_hiding_css(selectors: &[&str]) -> String {
     if selectors.is_empty() {
         return String::new();
     }
-    const DECL: &str = " { display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; }";
-    let mut plain: Vec<&str> = Vec::with_capacity(selectors.len());
-    let mut pseudo_el: Vec<&str> = Vec::new();
-    for &s in selectors {
-        if s.contains("::") {
-            pseudo_el.push(s);
-        } else {
-            plain.push(s);
-        }
-    }
-    let mut out = String::new();
-    for chunk in plain.chunks(128) {
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        out.push_str(":is(");
-        out.push_str(&chunk.join(", "));
-        out.push(')');
-        out.push_str(DECL);
-    }
-    for s in pseudo_el {
-        if !out.is_empty() {
+    const DECL: &str = "{display:none!important}";
+    let mut out = String::with_capacity(selectors.len() * 64);
+    for (i, &s) in selectors.iter().enumerate() {
+        if i > 0 {
             out.push('\n');
         }
         out.push_str(s);
@@ -372,14 +354,17 @@ fn compile_procedural_cosmetics_js(actions: &HashSet<String>) -> String {
       }} catch (_) {{}}
     }}
   }};
+  const rIC = window.requestIdleCallback
+    ? (fn) => window.requestIdleCallback(fn, {{ timeout: 300 }})
+    : (fn) => setTimeout(fn, 250);
   const kick = () => {{
     if (document.hidden) {{ pendingWhileHidden = true; return; }}
     if (!scheduled) {{
       scheduled = true;
-      setTimeout(() => {{
+      rIC(() => {{
         if (document.hidden) {{ scheduled = false; pendingWhileHidden = true; return; }}
         run();
-      }}, 60);
+      }});
     }}
   }};
   const start = () => {{

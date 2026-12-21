@@ -1163,7 +1163,7 @@ mod tests {
              reader.example##.reader-only-ad\n",
         );
         let css = e.cosmetic_css("reader.example");
-        assert!(css.contains(":is("), "should emit forgiving :is() rules");
+        assert!(!css.contains(":is("), "should emit plain rules for O(1) Blink RuleSet bucketing");
         assert!(
             css.contains(".reader-only-ad"),
             "domain-specific selector should be kept"
@@ -1187,7 +1187,7 @@ mod tests {
             &["sticky-ad-banner".to_owned()],
             &[],
         );
-        assert!(generic.contains(":is("));
+        assert!(!generic.contains(":is("));
         assert!(generic.contains(".sticky-ad-banner"));
     }
 

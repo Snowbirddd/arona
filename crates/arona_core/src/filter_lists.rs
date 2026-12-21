@@ -98,6 +98,11 @@ pub const PRESET_FILTER_LISTS: &[(&str, &str, &str)] = &[
         "Fast-updating fixes for YouTube, streaming popups, and anti-adblock walls",
     ),
     (
+        "uBlock Origin – Unbreak",
+        "https://ublockorigin.github.io/uAssets/filters/unbreak.txt",
+        "Fixes sites broken by filter lists",
+    ),
+    (
         "uBlock Origin – Badware Risks",
         "https://ublockorigin.github.io/uAssets/filters/badware.txt",
         "Blocks malicious redirect and scam popup domains",

@@ -197,14 +197,13 @@ type MenuAction = fn(&mut BrowserController, &mut Context<BrowserController>);
 fn render_mobile_menu(win: &BrowserWindow, theme: &SpaceTheme, window: &Window, cx: &mut Context<BrowserWindow>) -> AnyElement {
     let data = &win.controller.read(cx).data;
     let (desktop, bottom_bar) = (data.android_desktop_mode, data.android_bottom_address_bar);
-    let items: [(&'static str, Icon, MenuAction); 10] = [
+    let items: [(&'static str, Icon, MenuAction); 9] = [
         ("New Tab", Icon::Plus, |c, cx| c.open_new_tab_page(cx)),
         ("Share Current Tab", Icon::External, |c, cx| c.share_active_tab(false, cx)),
         ("Share Clean Link", Icon::Link, |c, cx| c.share_active_tab(true, cx)),
         ("Desktop Site", Icon::AppWindow, |c, cx| c.set_android_desktop_mode(!c.data.android_desktop_mode, cx)),
         ("Find in Page", Icon::Search, |c, cx| c.execute_action(BrowserAction::ToggleFindInPage, cx)),
         ("New Split", Icon::Split, |c, cx| c.execute_action(BrowserAction::ToggleSplitView, cx)),
-        ("Boost Studio", Icon::Zap, |c, cx| c.execute_action(BrowserAction::OpenBoostStudio, cx)),
         ("History", Icon::RotateCcw, |c, cx| c.execute_action(BrowserAction::OpenHistory, cx)),
         ("Downloads", Icon::Download, |c, cx| c.execute_action(BrowserAction::OpenDownloads, cx)),
         ("Settings", Icon::Settings, |c, cx| c.execute_action(BrowserAction::OpenSettings, cx)),

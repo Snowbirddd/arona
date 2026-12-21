@@ -23,11 +23,6 @@ impl BrowserController {
         let Some(hwnd) = self.main_hwnd else {
             return;
         };
-        let bg_rgb = self
-            .data
-            .active_space()
-            .map(|s| s.theme.frame_bg)
-            .unwrap_or(0x101324);
 
         let visible_ids = self.data.visible_tab_ids();
         let suppress_views = self.settings_page_open || self.downloads_page_open;
@@ -57,45 +52,63 @@ impl BrowserController {
                 }
                 continue;
             }
-            self.sync_site_zoom(tab_id);
-            let Some((profile_id, tab_url, tab_zoom)) =
-                self.data.tabs.get_mut(&tab_id).and_then(|tab| {
-                    if arona_core::url_util::is_internal_page_url(&tab.url) {
-                        return None;
-                    }
-                    tab.prepare_history_for_wake();
-                    Some((tab.profile_id, tab.url.clone(), tab.zoom))
-                })
-            else {
-                continue;
-            };
-            let profile = self
-                .data
-                .profile(profile_id)
-                .unwrap_or_else(|| self.data.active_profile())
-                .clone();
-            let init_script = self.build_init_script_for_url(&tab_url);
-            let cfg = WebViewConfig {
-                tab_id,
-                profile_name: profile.webview_profile,
-                incognito: profile.incognito,
-                initial_url: tab_url,
-                bg_rgb,
-                init_script,
-            };
-            if let Err(err) = self.engine.create_view(hwnd, cfg) {
-                if let Some(tab) = self.data.tabs.get_mut(&tab_id) {
-                    tab.mark_history_suspended();
+            self.ensure_view_created_for_tab(tab_id);
+        }
+    }
+
+    /// Creates a live CEF view for a single web tab (even if not currently visible in the main viewport).
+    pub(crate) fn ensure_view_created_for_tab(&mut self, tab_id: TabId) -> bool {
+        if self.engine.has_view(tab_id) {
+            return true;
+        }
+        let Some(hwnd) = self.main_hwnd else {
+            return false;
+        };
+        let bg_rgb = self
+            .data
+            .active_space()
+            .map(|s| s.theme.frame_bg)
+            .unwrap_or(0x101324);
+        self.sync_site_zoom(tab_id);
+        let Some((profile_id, tab_url, tab_zoom)) =
+            self.data.tabs.get_mut(&tab_id).and_then(|tab| {
+                if arona_core::url_util::is_internal_page_url(&tab.url) {
+                    return None;
                 }
-                tracing::error!(?tab_id, "create_view failed: {err}");
-            } else {
-                if (tab_zoom - 1.0).abs() > 0.01 {
-                    self.engine.set_zoom(tab_id, tab_zoom);
-                }
-                if self.data.android_desktop_mode {
-                    self.engine.set_desktop_mode(tab_id, true);
-                }
+                tab.prepare_history_for_wake();
+                Some((tab.profile_id, tab.url.clone(), tab.zoom))
+            })
+        else {
+            return false;
+        };
+        let profile = self
+            .data
+            .profile(profile_id)
+            .unwrap_or_else(|| self.data.active_profile())
+            .clone();
+        let init_script = self.build_init_script_for_url(&tab_url);
+        let cfg = WebViewConfig {
+            tab_id,
+            profile_name: profile.webview_profile,
+            incognito: profile.incognito,
+            initial_url: tab_url,
+            bg_rgb,
+            init_script,
+        };
+        if let Err(err) = self.engine.create_view(hwnd, cfg) {
+            if let Some(tab) = self.data.tabs.get_mut(&tab_id) {
+                tab.mark_history_suspended();
             }
+            tracing::error!(?tab_id, "create_view failed: {err}");
+            false
+        } else {
+            if (tab_zoom - 1.0).abs() > 0.01 {
+                self.engine.set_zoom(tab_id, tab_zoom);
+            }
+            if self.data.android_desktop_mode {
+                self.engine.set_desktop_mode(tab_id, true);
+            }
+            true
         }
     }
 
@@ -434,6 +447,11 @@ impl BrowserController {
     }
 
     pub fn activate_tab(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        // D1: clicking a popped-out tab in the sidebar focuses its float window without docking.
+        if self.is_popout_tab(tab_id) {
+            self.focus_pip_window(cx);
+            return;
+        }
         let prev_space = self.data.active_space_id;
         let prev_tab = self.data.active_tab_id();
         self.zap_mode_active = false;
@@ -575,6 +593,9 @@ impl BrowserController {
     }
 
     pub(super) fn close_tab_inner(&mut self, tab_id: TabId, switch_fallback: bool, cx: &mut Context<Self>) {
+        if self.is_pip_tab(tab_id) {
+            self.close_pip(cx);
+        }
         if self
             .pending_password_save
             .as_ref()

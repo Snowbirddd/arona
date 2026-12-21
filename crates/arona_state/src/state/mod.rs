@@ -583,6 +583,7 @@ pub struct BrowserController {
     /// Tab floated in the detached Picture-in-Picture window (see `pip_window.rs`).
     pub pip: Option<crate::pip_window::PipSession>,
     pub pip_last_bounds: Option<Bounds<Pixels>>,
+    pub popout_last_bounds: Option<Bounds<Pixels>>,
     pub favicons: HashMap<String, Arc<Image>>,
     favicon_cache_dir: PathBuf,
     pub extensions_dir: PathBuf,
@@ -830,6 +831,7 @@ impl BrowserController {
             mobile_menu_open: false,
             pip: None,
             pip_last_bounds: None,
+            popout_last_bounds: None,
             favicons,
             favicon_cache_dir,
             extensions_dir,

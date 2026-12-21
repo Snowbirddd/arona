@@ -161,6 +161,13 @@ fn build_tab_context_menu(
         ),
     ]);
     items.extend(open_items(tab));
+    if !arona_core::url_util::is_internal_page_url(&tab.url) {
+        items.push(ContextMenuItem::new(
+            Icon::Pip,
+            "Pop Out / Dock Tab",
+            ContextMenuAction::TogglePopOutTab(tid),
+        ));
+    }
     if tab.is_playing_audio || tab.media_title.is_some() {
         items.push(ContextMenuItem::new(
             Icon::Pip,
@@ -1554,6 +1561,16 @@ fn tab_row(
                 )),
         )
         // Left of the title: the split/close buttons appear over the right end on hover.
+        .when(s.ctrl.is_popout_tab(tid), |d| {
+            d.child(
+                div()
+                    .id(("tab-row-popout", key))
+                    .flex_none()
+                    .px(px(2.))
+                    .tooltip(pal.tip("Popped out — click to focus window"))
+                    .child(icon(Icon::Pip, 13.0, pal.accent)),
+            )
+        })
         .when(tab.is_playing_audio || tab.is_muted, |d| {
             let muted = tab.is_muted;
             d.child(
@@ -1591,6 +1608,8 @@ fn tab_row(
                 .on_click(on_ctrl(cx, move |c, cx| {
                     c.toggle_split_with_tab(Some(tid), cx)
                 }));
+            let is_popped = s.ctrl.is_popout_tab(tid);
+            let show_popout = !arona_core::url_util::is_internal_page_url(&tab.url);
             let close_btn = square_btn(("tab-row-close", key), s.hit(24.0), pal)
                 .tooltip(pal.tip(if is_pinned {
                     "Close Tab (Keep Pinned)"
@@ -1599,6 +1618,19 @@ fn tab_row(
                 }))
                 .child(icon(Icon::Close, 14.0, pal.icon))
                 .on_click(on_ctrl(cx, move |c, cx| c.close_tab(tid, cx)));
+            let mut action_btns = vec![split_btn.into_any_element()];
+            if show_popout {
+                let popout_btn = square_btn(("tab-row-popout-btn", key), s.hit(24.0), pal)
+                    .tooltip(pal.tip(if is_popped {
+                        "Dock Tab Back to Window"
+                    } else {
+                        "Pop Out Tab"
+                    }))
+                    .child(icon(Icon::Pip, 14.0, if is_popped { pal.accent } else { pal.icon }))
+                    .on_click(on_ctrl(cx, move |c, cx| c.toggle_popout_tab(tid, cx)));
+                action_btns.push(popout_btn.into_any_element());
+            }
+            action_btns.push(close_btn.into_any_element());
             hover_actions(
                 div()
                     .id(("tab-row-actions-wrap", key))
@@ -1611,7 +1643,7 @@ fn tab_row(
                 0.36,
                 10.0,
                 win.hovered_tab == Some(tid),
-                vec![split_btn.into_any_element(), close_btn.into_any_element()],
+                action_btns,
             )
         });
 

@@ -122,9 +122,12 @@ const BLOCKED_ELEMENT_COLLAPSER_JS: &str = r#"(() => {
     }
   };
   let timer = 0;
+  const rIC = window.requestIdleCallback
+    ? (fn) => window.requestIdleCallback(fn, { timeout: 250 })
+    : (fn) => setTimeout(fn, 150);
   const schedule = () => {
     if (timer) return;
-    timer = setTimeout(() => { timer = 0; sweep(); }, 40);
+    timer = setTimeout(() => { timer = 0; rIC(sweep); }, 150);
   };
   let observer = null;
   let domWait = false;
@@ -234,16 +237,10 @@ const ON_DEMAND_GENERIC_COSMETICS_JS: &str = r#"(() => {
       for (const el of root.querySelectorAll('[id],[class]')) scanEl(el);
     }
   };
-  let initFlushDone = false;
   const sched = () => {
     if (scheduled || document.hidden) return;
     scheduled = true;
-    if (!initFlushDone) {
-      initFlushDone = true;
-      queueMicrotask(flush);
-    } else {
-      rIC(flush);
-    }
+    rIC(flush);
   };
   const flush = () => {
     scheduled = false;

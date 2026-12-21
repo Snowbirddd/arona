@@ -40,6 +40,37 @@ const DATERANGE_AD_MARKERS: &[&str] = &[
 pub(super) enum BodyPruneMode {
     HlsPlaylist,
     VastVmapXml,
+    YoutubeAdJson,
+    YoutubeHtml,
+}
+
+const YOUTUBE_AD_JSON_KEYS: &[&str] = &[
+    "adPlacements",
+    "playerAds",
+    "adSlots",
+    "adBreakHeartbeatParams",
+];
+
+fn is_youtube_host(url: &str) -> Option<url::Url> {
+    let parsed = url::Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    let is_yt = host.eq_ignore_ascii_case("youtube.com")
+        || host.to_ascii_lowercase().ends_with(".youtube.com");
+    is_yt.then_some(parsed)
+}
+
+fn is_youtube_ad_json_url(url: &str) -> bool {
+    is_youtube_host(url).is_some_and(|parsed| {
+        let path = parsed.path();
+        path.ends_with("/youtubei/v1/player") || path.ends_with("/youtubei/v1/next")
+    })
+}
+
+fn is_youtube_html_url(url: &str) -> bool {
+    is_youtube_host(url).is_some_and(|parsed| {
+        let path = parsed.path();
+        path.starts_with("/watch") || path.starts_with("/shorts") || path.starts_with("/embed")
+    })
 }
 
 /// Classifies whether a response should have [`AronaBodyPruneFilter`] attached based on its
@@ -51,6 +82,13 @@ pub(super) fn classify_prune_mode(mime_type: &str, url: &str) -> Option<BodyPrun
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
+
+    if mime == "application/json" && is_youtube_ad_json_url(url) {
+        return Some(BodyPruneMode::YoutubeAdJson);
+    }
+    if mime == "text/html" && is_youtube_html_url(url) {
+        return Some(BodyPruneMode::YoutubeHtml);
+    }
 
     // Never attach to binary video, image, font, or non-playlist audio MIME types.
     if mime.starts_with("video/")
@@ -447,7 +485,57 @@ fn transform_body(mode: BodyPruneMode, bytes: &[u8]) -> Vec<u8> {
     match mode {
         BodyPruneMode::HlsPlaylist => prune_m3u8(bytes),
         BodyPruneMode::VastVmapXml => prune_vast_vmap_xml(bytes),
+        BodyPruneMode::YoutubeAdJson => prune_youtube_ad_json(bytes),
+        BodyPruneMode::YoutubeHtml => prune_youtube_html(bytes),
     }
+}
+
+/// Strips ad keys from the inline `var ytInitialPlayerResponse = {...};` JSON embedded in
+/// YouTube HTML responses before the browser parses or executes page scripts (uBO `##^` style).
+fn prune_youtube_html(bytes: &[u8]) -> Vec<u8> {
+    const MARKER: &str = "var ytInitialPlayerResponse = ";
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return bytes.to_vec();
+    };
+    let Some(pos) = text.find(MARKER) else {
+        return bytes.to_vec();
+    };
+    let json_start = pos + MARKER.len();
+    let Some(rel_end) = text[json_start..].find(";</script>") else {
+        return bytes.to_vec();
+    };
+    let json_end = json_start + rel_end;
+    let orig_json = &text[json_start..json_end];
+    let pruned_json = prune_youtube_ad_json(orig_json.as_bytes());
+    if pruned_json == orig_json.as_bytes() {
+        return bytes.to_vec();
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    out.extend_from_slice(&bytes[..json_start]);
+    out.extend_from_slice(&pruned_json);
+    out.extend_from_slice(&bytes[json_end..]);
+    out
+}
+
+/// Removes top-level YouTube ad payload keys from `youtubei/v1/{player,next}` JSON responses
+/// (mirroring uBlock Origin's `json-prune` before page scripts read them).
+fn prune_youtube_ad_json(bytes: &[u8]) -> Vec<u8> {
+    let Ok(mut val) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return bytes.to_vec();
+    };
+    let Some(obj) = val.as_object_mut() else {
+        return bytes.to_vec();
+    };
+    let mut removed = false;
+    for key in YOUTUBE_AD_JSON_KEYS {
+        if obj.remove(*key).is_some() {
+            removed = true;
+        }
+    }
+    if !removed {
+        return bytes.to_vec();
+    }
+    serde_json::to_vec(&val).unwrap_or_else(|_| bytes.to_vec())
 }
 
 enum FilterState {
@@ -666,13 +754,57 @@ mod tests {
             Some(BodyPruneMode::VastVmapXml)
         );
 
-        // Never attach to binary video/image/font/audio/HTML/JS/JSON.
+        // Never attach to binary video/image/font/audio/HTML/JS/general JSON.
         assert_eq!(classify_prune_mode("video/mp4", "https://cdn.example.com/fake.m3u8"), None);
         assert_eq!(classify_prune_mode("video/mp2t", "https://cdn.example.com/seg1.ts"), None);
         assert_eq!(classify_prune_mode("image/png", "https://cdn.example.com/a.m3u8"), None);
         assert_eq!(classify_prune_mode("font/woff2", "https://cdn.example.com/a.woff2"), None);
         assert_eq!(classify_prune_mode("audio/mpeg", "https://cdn.example.com/a.mp3"), None);
         assert_eq!(classify_prune_mode("text/html", "https://example.com/index.html"), None);
+        assert_eq!(classify_prune_mode("application/json", "https://example.com/youtubei/v1/player"), None);
+        assert_eq!(
+            classify_prune_mode("application/json; charset=utf-8", "https://www.youtube.com/youtubei/v1/player?key=abc"),
+            Some(BodyPruneMode::YoutubeAdJson)
+        );
+        assert_eq!(
+            classify_prune_mode("application/json", "https://music.youtube.com/youtubei/v1/next"),
+            Some(BodyPruneMode::YoutubeAdJson)
+        );
+        assert_eq!(
+            classify_prune_mode("text/html; charset=utf-8", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+            Some(BodyPruneMode::YoutubeHtml)
+        );
+        assert_eq!(classify_prune_mode("text/html", "https://example.com/watch?v=1"), None);
+    }
+
+    #[test]
+    fn youtube_html_prunes_inline_initial_player_response() {
+        let html = br#"<html><script>var ytInitialPlayerResponse = {"videoDetails":{"videoId":"abc"},"adPlacements":[{"a":1}],"playerAds":[{"b":2}]};</script><body>ok</body></html>"#;
+        let out = String::from_utf8(prune_youtube_html(html)).unwrap();
+        assert!(!out.contains("adPlacements"));
+        assert!(!out.contains("playerAds"));
+        assert!(out.contains("\"videoId\":\"abc\""));
+        assert!(out.contains("<body>ok</body>"));
+
+        let clean = b"<html><script>var other = 1;</script></html>";
+        assert_eq!(prune_youtube_html(clean), clean);
+    }
+
+    #[test]
+    fn youtube_ad_json_prunes_ad_keys_and_preserves_video_data() {
+        let raw = br#"{"videoDetails":{"videoId":"dQw4w9WgXcQ"},"adPlacements":[{"a":1}],"playerAds":[{"b":2}],"adSlots":[{"c":3}],"adBreakHeartbeatParams":"tok","streamingData":{"ok":true}}"#;
+        let pruned = prune_youtube_ad_json(raw);
+        let v: serde_json::Value = serde_json::from_slice(&pruned).unwrap();
+        assert!(v.get("adPlacements").is_none());
+        assert!(v.get("playerAds").is_none());
+        assert!(v.get("adSlots").is_none());
+        assert!(v.get("adBreakHeartbeatParams").is_none());
+        assert_eq!(v["videoDetails"]["videoId"], "dQw4w9WgXcQ");
+        assert_eq!(v["streamingData"]["ok"], true);
+
+        let clean = br#"{"videoDetails":{"videoId":"abc"}}"#;
+        assert_eq!(prune_youtube_ad_json(clean), clean);
+        assert_eq!(prune_youtube_ad_json(b"not-json"), b"not-json");
     }
 
     #[test]

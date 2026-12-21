@@ -158,6 +158,15 @@ pub struct YouTubeControlPanelSettings {
     pub theater_mode_default: bool,
     #[serde(default = "default_true")]
     pub hide_ai_summaries: bool,
+    #[serde(default)]
+    pub hide_watermark: bool,
+    #[serde(default)]
+    pub loop_video: bool,
+    #[serde(default)]
+    pub hide_playlist_panel: bool,
+    // Browsing & Sharing
+    #[serde(default = "default_true")]
+    pub clean_share_links: bool,
     // Appearance
     #[serde(default)]
     pub oled_mode: bool,
@@ -179,6 +188,10 @@ impl Default for YouTubeControlPanelSettings {
             hide_end_cards: true,
             theater_mode_default: false,
             hide_ai_summaries: true,
+            hide_watermark: false,
+            loop_video: false,
+            hide_playlist_panel: false,
+            clean_share_links: true,
             oled_mode: false,
         }
     }
@@ -662,7 +675,8 @@ pub fn compile_youtube_control_panel_js(
     if !cfg.enabled {
         return Some(format!(
             "{}\n(() => {{ window.__aronaCpYtCfg = null; \
-             if (window.__aronaYtForcedDark) {{ window.__aronaYtForcedDark = false; document.documentElement.removeAttribute('dark'); }} }})();",
+             if (window.__aronaYtForcedDark) {{ window.__aronaYtForcedDark = false; document.documentElement.removeAttribute('dark'); }} \
+             document.querySelectorAll('video[data-arona-loop]').forEach((v) => {{ v.loop = false; delete v.dataset.aronaLoop; }}); }})();",
             compile_style_upsert_js("__arona_cp_yt", "")
         ));
     }
@@ -721,6 +735,12 @@ pub fn compile_youtube_control_panel_js(
              { display: none !important; }\n",
         );
     }
+    if cfg.hide_watermark {
+        css.push_str(".ytp-watermark { display: none !important; }\n");
+    }
+    if cfg.hide_playlist_panel {
+        css.push_str("ytd-playlist-panel-renderer { display: none !important; }\n");
+    }
 
     if cfg.oled_mode {
         // Pure black surfaces. Scoped to `html[dark]`, which the runtime below switches on.
@@ -771,12 +791,36 @@ pub fn compile_youtube_control_panel_js(
             if (sizeBtn) sizeBtn.click();
           }}
         }}
+        const vid = document.querySelector('video.html5-main-video');
+        if (vid) {{
+          if (c.loop_video) {{ vid.loop = true; vid.dataset.aronaLoop = '1'; }}
+          else if (vid.dataset.aronaLoop) {{ vid.loop = false; delete vid.dataset.aronaLoop; }}
+        }}
       }} catch (_) {{}}
     }};
     if (!window.__aronaCpYtInit) {{
       window.__aronaCpYtInit = true;
       window.addEventListener('yt-navigate-finish', () => setTimeout(apply, 350));
       setTimeout(apply, 800);
+      // YouTube's share dialog writes through the Clipboard API, so clean the text there.
+      const clip = navigator.clipboard;
+      if (clip && clip.writeText) {{
+        const write = clip.writeText.bind(clip);
+        clip.writeText = (text) => {{
+          const now = window.__aronaCpYtCfg;
+          if (now && now.clean_share_links) {{
+            try {{
+              const u = new URL(text);
+              if (/(^|\.)(youtube\.com|youtu\.be)$/i.test(u.hostname)) {{
+                ['si', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_name', 'utm_term', 'utm_content', 'pp', 'app', 'feature', 'src_param']
+                  .forEach((k) => u.searchParams.delete(k));
+                text = u.toString();
+              }}
+            }} catch (_) {{}}
+          }}
+          return write(text);
+        }};
+      }}
     }}
     apply();
   }} catch (_) {{}}
@@ -1350,6 +1394,29 @@ mod tests {
         yt.oled_mode = true;
         let oled = compile_youtube_control_panel_js(&yt, "www.youtube.com").unwrap();
         assert!(oled.contains("--yt-spec-base-background: #000"));
+    }
+
+    #[test]
+    fn youtube_panel_extra_tweaks_compile() {
+        let mut yt = YouTubeControlPanelSettings::default();
+        assert!(yt.clean_share_links, "share-link cleaning is on by default");
+        yt.enabled = true;
+        yt.hide_watermark = true;
+        yt.loop_video = true;
+        yt.hide_playlist_panel = true;
+        let js = compile_youtube_control_panel_js(&yt, "www.youtube.com").unwrap();
+        assert!(js.contains(".ytp-watermark"));
+        assert!(js.contains("ytd-playlist-panel-renderer"));
+        assert!(js.contains("video.html5-main-video"));
+        assert!(js.contains("dataset.aronaLoop"));
+        assert!(js.contains("youtu\\.be"), "clipboard hook cleans youtu.be links");
+        // Turning the panel off releases the forced loop (only on videos we flagged) and
+        // drops the CSS rules again.
+        yt.enabled = false;
+        let off = compile_youtube_control_panel_js(&yt, "www.youtube.com").unwrap();
+        assert!(off.contains("video[data-arona-loop]"));
+        assert!(!off.contains(".ytp-watermark"));
+        assert!(!off.contains("ytd-playlist-panel-renderer"));
     }
 
     #[test]

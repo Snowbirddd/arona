@@ -597,6 +597,7 @@ pub fn render_top_bar(
         nav_vis,
         fav_vis,
         split_vis,
+        popout_vis,
         find_vis,
         devtools_vis,
         show_reader,
@@ -656,6 +657,7 @@ pub fn render_top_bar(
             data.is_top_bar_item_visible(TopBarItem::Navigation),
             data.is_top_bar_item_visible(TopBarItem::Favorite),
             data.is_top_bar_item_visible(TopBarItem::SplitView),
+            data.is_top_bar_item_visible(TopBarItem::PopOut),
             data.is_top_bar_item_visible(TopBarItem::FindInPage),
             data.is_top_bar_item_visible(TopBarItem::DevTools),
             data.is_top_bar_item_visible(TopBarItem::ReaderMode),
@@ -1342,6 +1344,25 @@ pub fn render_top_bar(
                             });
                         })),
                         Some(TopBarItem::SplitView),
+                        cx,
+                    ))
+                })
+                .when(popout_vis, |d| {
+                    d.child(attach_top_bar_ctx(
+                        svg_icon_btn(
+                            "top-popout-btn",
+                            Icon::Pip,
+                            15.0,
+                            hex_rgba(theme.text_muted, 1.0),
+                            hover_bg,
+                        )
+                        .tooltip(tip("Pop Out Tab"))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.controller.update(cx, |c, cx| {
+                                c.execute_action(BrowserAction::TogglePopOutTab, cx);
+                            });
+                        })),
+                        Some(TopBarItem::PopOut),
                         cx,
                     ))
                 })

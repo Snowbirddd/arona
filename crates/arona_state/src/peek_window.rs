@@ -281,6 +281,11 @@ impl Render for PeekWindow {
             .flex_col()
             .size_full()
             .text_color(hex_rgba(theme.text_primary, 1.0))
+            .on_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, _, cx| {
+                if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+                    this.controller.update(cx, |c, cx| c.close_peek_session(tab_id, cx));
+                }
+            }))
             .child(
                 div()
                     .flex()
