@@ -376,7 +376,7 @@ dependencies = [
 
 [[package]]
 name = "arona_android"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "aes-gcm",
  "arona_core",
@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "arona_app"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "arona_core",
  "arona_engine",
@@ -412,7 +412,7 @@ dependencies = [
 
 [[package]]
 name = "arona_core"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "adblock",
  "aes",
@@ -442,7 +442,7 @@ dependencies = [
 
 [[package]]
 name = "arona_engine"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "arona_core",
  "arona_vpn",
@@ -461,11 +461,11 @@ dependencies = [
 
 [[package]]
 name = "arona_motion"
-version = "0.4.5"
+version = "0.4.6"
 
 [[package]]
 name = "arona_pages"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "arona_core",
  "arona_motion",
@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "arona_state"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "arona_core",
  "arona_engine",
@@ -499,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "arona_sync_server"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "arona_core",
  "chrono",
@@ -511,7 +511,7 @@ dependencies = [
 
 [[package]]
 name = "arona_ui"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "arona_core",
  "arona_engine",
@@ -526,7 +526,7 @@ dependencies = [
 
 [[package]]
 name = "arona_ui_kit"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "arona_core",
  "arona_engine",
@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "arona_vpn"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "boringtun",
  "flume",
@@ -2941,7 +2941,7 @@ dependencies = [
 
 [[package]]
 name = "gpui_android"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "android-activity",
  "anyhow",

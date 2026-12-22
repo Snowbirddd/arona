@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.6
 
 ### New Features
 - **Userscripts in Boost Studio:** Scripts with a `==UserScript==` header now run with `@match`/`@include`, `@require`, `@resource`, `@grant`, `@connect` and the `GM_*` APIs. Script menu commands appear under **Script Actions**, and the name is taken from `@name` if left empty. Scripts without a header run as before.
