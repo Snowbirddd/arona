@@ -795,6 +795,8 @@ pub(super) fn render_extensions_section(
                 let rid = ext.runtime_id.clone();
                 let has_popup = ext.default_popup.is_some();
                 let has_options = ext.options_page.is_some();
+                let has_user_scripts = ext.has_user_scripts;
+                let user_scripts_allowed = ext.user_scripts_allowed;
                 let source_text = extension_source_label(&ext.source);
 
                 let icon_el = match icon_opt {
@@ -920,6 +922,19 @@ pub(super) fn render_extensions_section(
                                     ),
                                     &rid,
                                     Ctrl::open_extension_options,
+                                    cx,
+                                ))
+                            })
+                            .when(has_user_scripts, |d| {
+                                d.child(on_ext_click(
+                                    pill_btn(
+                                        SharedString::from(format!("ext-us-{i}")),
+                                        "Allow user scripts",
+                                        user_scripts_allowed,
+                                        theme,
+                                    ),
+                                    &rid,
+                                    Ctrl::toggle_extension_user_scripts,
                                     cx,
                                 ))
                             })

@@ -15,8 +15,8 @@ A fast, zero-AI, zero-telemetry, sidebar-first desktop browser for Windows. Writ
 ## Features
 
 - **Spaces and profiles**: separate colour themes, cookies and storage per profile; favorites, pinned tabs,
-  nested folders (keeping open tabs pinned cleanly when collapsed), inline tab renaming, "Today" tabs with
-  auto-archive, session snapshots, and Reopen Last Closed Tab.
+  nested folders (keeping open tabs pinned cleanly when collapsed), inline tab renaming, "Today" tabs,
+  session snapshots, and Reopen Last Closed Tab.
 - **Split view, Peek & Command Bar**: 2–4 pane split view, scoped Command Bar (`Ctrl+T` / `Ctrl+L` with
   `@tabs`, `@pins`, `@history`, `@closed` filters and `Ctrl+Shift+V` Paste & Go), in-window Peek popview
   (`Ctrl+O` to expand to a full tab), and Mini Window (`Ctrl+Alt+N`).

@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::Deserialize;
 
@@ -33,17 +33,6 @@ impl ImportedIconFormat {
             Self::Webp => "webp",
         }
     }
-}
-
-/// Discovered Zen Browser profile summary shown in the Settings import UI.
-#[derive(Debug, Clone)]
-pub struct ZenProfileInfo {
-    pub name: String,
-    pub path: PathBuf,
-    pub space_count: usize,
-    pub folder_count: usize,
-    pub essential_count: usize,
-    pub pinned_count: usize,
 }
 
 /// Summary & extracted favicon payloads produced by [`import_zen_profile`].
@@ -355,22 +344,6 @@ struct ContainerIdentity {
     name: String,
 }
 
-fn zen_root_dir() -> Option<PathBuf> {
-    if let Some(cfg) = dirs::config_dir() {
-        let candidate = cfg.join("zen");
-        if candidate.is_dir() {
-            return Some(candidate);
-        }
-    }
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        let candidate = PathBuf::from(appdata).join("zen");
-        if candidate.is_dir() {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
 fn is_supported_url(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
     lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://")
@@ -423,167 +396,6 @@ fn read_zen_recovery_tabs(profile_dir: &Path) -> Vec<ZenTab> {
         return Vec::new();
     };
     rec.windows.into_iter().flat_map(|w| w.tabs).collect()
-}
-
-/// Discovers local Zen Browser profiles containing workspace/session data (read-only).
-pub fn discover_zen_profiles() -> Vec<ZenProfileInfo> {
-    let Some(root) = zen_root_dir() else {
-        return Vec::new();
-    };
-
-    let mut default_rel: Option<String> = None;
-    let mut ini_entries: Vec<(String, PathBuf)> = Vec::new();
-
-    if let Ok(ini) = fs::read_to_string(root.join("profiles.ini")) {
-        let mut section = String::new();
-        let mut cur_name: Option<String> = None;
-        let mut cur_path: Option<String> = None;
-        let mut cur_rel = true;
-
-        let flush_profile = |sec: &str,
-                             name: &mut Option<String>,
-                             path: &mut Option<String>,
-                             rel: &mut bool,
-                             out: &mut Vec<(String, PathBuf)>| {
-            if sec.starts_with("Profile")
-                && let Some(p) = path.take()
-            {
-                let resolved = if *rel { root.join(&p) } else { PathBuf::from(&p) };
-                let label = name
-                    .take()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| {
-                        resolved
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("Zen Profile")
-                            .to_owned()
-                    });
-                out.push((label, resolved));
-            }
-            *name = None;
-            *path = None;
-            *rel = true;
-        };
-
-        for raw_line in ini.lines() {
-            let line = raw_line.trim();
-            if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-                continue;
-            }
-            if line.starts_with('[') && line.ends_with(']') {
-                flush_profile(
-                    &section,
-                    &mut cur_name,
-                    &mut cur_path,
-                    &mut cur_rel,
-                    &mut ini_entries,
-                );
-                section = line[1..line.len() - 1].to_owned();
-                continue;
-            }
-            let Some((k, v)) = line.split_once('=') else {
-                continue;
-            };
-            let k = k.trim();
-            let v = v.trim();
-            if section.starts_with("Install") && k == "Default" && default_rel.is_none() {
-                default_rel = Some(v.to_owned());
-            } else if section.starts_with("Profile") {
-                match k {
-                    "Name" => cur_name = Some(v.to_owned()),
-                    "Path" => cur_path = Some(v.to_owned()),
-                    "IsRelative" => cur_rel = v != "0",
-                    _ => {}
-                }
-            }
-        }
-        flush_profile(
-            &section,
-            &mut cur_name,
-            &mut cur_path,
-            &mut cur_rel,
-            &mut ini_entries,
-        );
-    }
-
-    if let Ok(entries) = fs::read_dir(root.join("Profiles")) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                let label = path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("Zen Profile")
-                    .to_owned();
-                ini_entries.push((label, path));
-            }
-        }
-    }
-
-    let default_target = default_rel.map(|r| root.join(r));
-    let mut seen: HashSet<PathBuf> = HashSet::new();
-    let mut out = Vec::new();
-
-    for (name, path) in ini_entries {
-        let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        if !path.is_dir() || !seen.insert(canon.clone()) {
-            continue;
-        }
-        let has_session = path.join("zen-sessions.jsonlz4").is_file()
-            || path
-                .join("sessionstore-backups")
-                .join("recovery.jsonlz4")
-                .is_file();
-        if !has_session {
-            continue;
-        }
-
-        let summary = read_zen_session(&path).ok();
-        let space_count = summary.as_ref().map(|s| s.spaces.len()).unwrap_or(0);
-        let folder_count = summary
-            .as_ref()
-            .map(|s| s.folders.iter().filter(|f| !f.split_view_group).count())
-            .unwrap_or(0);
-        let essential_count = summary
-            .as_ref()
-            .map(|s| {
-                s.tabs
-                    .iter()
-                    .filter(|t| !t.zen_is_empty && t.zen_essential)
-                    .count()
-            })
-            .unwrap_or(0);
-        let pinned_count = summary
-            .as_ref()
-            .map(|s| {
-                s.tabs
-                    .iter()
-                    .filter(|t| !t.zen_is_empty && t.pinned && !t.zen_essential)
-                    .count()
-            })
-            .unwrap_or(0);
-
-        let info = ZenProfileInfo {
-            name,
-            path: path.clone(),
-            space_count,
-            folder_count,
-            essential_count,
-            pinned_count,
-        };
-        let is_default = default_target
-            .as_ref()
-            .and_then(|d| fs::canonicalize(d).ok())
-            .is_some_and(|d| d == canon);
-        if is_default {
-            out.insert(0, info);
-        } else {
-            out.push(info);
-        }
-    }
-
-    out
 }
 
 fn space_theme_from_zen(space: &ZenSpace, fallback_idx: usize) -> SpaceTheme {
@@ -1244,29 +1056,5 @@ mod tests {
         assert_eq!(res2.favorites_imported, 0);
 
         let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn discover_and_dry_run_local_zen_profile_if_present() {
-        let profiles = discover_zen_profiles();
-        if profiles.is_empty() {
-            return;
-        }
-        let mut data = BrowserData::default_workspace();
-        let res = import_zen_profile(&profiles[0].path, &mut data).expect("local zen import");
-        assert!(res.spaces_imported >= 1);
-        assert!(
-            res.favorites_imported + res.pinned_tabs_imported + res.today_tabs_imported >= 1
-        );
-        eprintln!(
-            "ZEN_LOCAL_DRY_RUN profiles={} spaces={} folders={} favs={} pinned={} today={} icons={}",
-            profiles.len(),
-            res.spaces_imported,
-            res.folders_imported,
-            res.favorites_imported,
-            res.pinned_tabs_imported,
-            res.today_tabs_imported,
-            res.icons.len(),
-        );
     }
 }

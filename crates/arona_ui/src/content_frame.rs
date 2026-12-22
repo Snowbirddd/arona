@@ -675,7 +675,7 @@ pub fn render_top_bar(
         .collect();
     let hover_bg = subtle_white(0.08);
     let accent_gpui = to_gpui_rgba(accent);
-    let tip = |label: &'static str| text_tooltip(label, theme.sidebar_bg, theme.border, theme.text_primary);
+    let tip = |label: &'static str| text_tooltip(label, theme.sidebar_bg, theme.text_primary);
 
     let site_info_url = if settings_page_open {
         "arona://settings".to_owned()
@@ -1495,7 +1495,6 @@ pub fn render_top_bar(
                             .tooltip(text_tooltip(
                                 name,
                                 theme.sidebar_bg,
-                                theme.border,
                                 theme.text_primary,
                             ))
                             .child(match icon {
@@ -1828,7 +1827,7 @@ pub fn render_content_body(
     let hover_bg = subtle_white(0.08);
     let accent_gpui = to_gpui_rgba(accent);
     let frame_gpui = to_gpui_rgba(frame_bg);
-    let tip = |label: &'static str| text_tooltip(label, theme.sidebar_bg, theme.border, theme.text_primary);
+    let tip = |label: &'static str| text_tooltip(label, theme.sidebar_bg, theme.text_primary);
 
     let left_pad = left_bezel_pad(win.sidebar_width_spring.value());
     let [_, safe_l, safe_r, _] = safe_insets(window);

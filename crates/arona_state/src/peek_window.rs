@@ -214,7 +214,7 @@ impl Render for PeekWindow {
 
         let hover_bg = subtle_white(0.08);
         let tab_id = self.peek_tab_id;
-        let tip = |label: &'static str| text_tooltip(label, theme.sidebar_bg, theme.border, theme.text_primary);
+        let tip = |label: &'static str| text_tooltip(label, theme.sidebar_bg, theme.text_primary);
         let frame_gpui = hex_rgba(theme.frame_bg, 1.0);
         let bezel_line_col = hex_rgba(theme.border, 0.45);
 

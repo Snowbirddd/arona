@@ -395,6 +395,13 @@ pub enum WebEvent {
         profile_name: String,
         extension_id: String,
     },
+    /// Result of changing an extension's "Allow user scripts" permission.
+    ExtensionUserScripts {
+        profile_name: String,
+        extension_id: String,
+        allowed: bool,
+        error: Option<String>,
+    },
     ExtensionError {
         profile_name: String,
         message: String,
@@ -413,6 +420,14 @@ pub enum WebEvent {
         tab_id: TabId,
         width: u32,
         height: u32,
+    },
+    /// Message from the Boost Studio userscript runtime (`GM_*` calls and page boot).
+    Userscript {
+        tab_id: TabId,
+        url: String,
+        token: String,
+        op: String,
+        data: String,
     },
 }
 
@@ -488,6 +503,10 @@ pub trait WebEngine {
     fn start_download_url(&self, _tab_id: TabId, _url: &str) {}
     /// Applies spell-check prefs (`enabled`, dictionary codes like `en-US`) to every profile.
     fn set_spellcheck(&self, _enabled: bool, _languages: Vec<String>) {}
+
+    /// Sets Chromium's per-extension "Allow user scripts" permission. The outcome arrives as
+    /// [`WebEvent::ExtensionUserScripts`].
+    fn set_extension_user_scripts(&self, _profile: &str, _extension_id: &str, _allowed: bool) {}
     /// Switches a tab between the mobile and desktop user agent / viewport (Android only).
     fn set_desktop_mode(&self, _tab_id: TabId, _enabled: bool) {}
     /// Toggles remote WebView debugging (Android only).

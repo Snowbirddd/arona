@@ -1,5 +1,5 @@
 //! Main `BrowserWindow` root view driving GPUI spring motion, WebView2 bounds lockstep,
-//! async WebEvent consumption, auto-archive sweeps, and global browser shortcuts.
+//! async WebEvent consumption, and global browser shortcuts.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -9,7 +9,7 @@ use std::time::Duration;
 use arona_core::appearance::{active_theme, resolve};
 use arona_core::{COLLAPSED_SIDEBAR_WIDTH, FolderId, SpaceId, TabId, ToolbarLayout};
 use arona_engine::ShortcutKey;
-use arona_motion::{ColorRgba, ColorSpring, MotionClock, Spring, SpringPreset};
+use arona_motion::{ColorSpring, MotionClock, Spring, SpringPreset};
 use chrono::Utc;
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, InteractiveElement, KeyDownEvent, Keystroke,
@@ -381,6 +381,8 @@ impl BrowserWindow {
                         disp_bounds,
                     );
                     ctrl.update_main_window_placement(disp_id, win_bounds, disp_bounds);
+                } else {
+                    ctrl.hover_link_url = None;
                 }
                 let min = this_hwnd.is_some_and(|h| ctrl.engine.is_parent_minimized(h));
                 if let Some(h) = this_hwnd {
@@ -392,6 +394,9 @@ impl BrowserWindow {
                     .set_background_power_mode(min && ctrl.pip.is_none());
                 min
             });
+            if !active {
+                arona_ui_kit::win_util::sync_hover_link_pill(window, None, 0, 0, 0, 0.0);
+            }
             this.window_minimized = minimized;
             if active && !minimized {
                 sync_webview_bounds(this, window, cx);
@@ -1614,6 +1619,3 @@ impl Render for BrowserWindow {
             .into_any_element()
     }
 }
-
-/// Ensures unused imports (`TabId`, `ColorRgba`) remain referenced cleanly if needed.
-const _: Option<(TabId, ColorRgba)> = None;

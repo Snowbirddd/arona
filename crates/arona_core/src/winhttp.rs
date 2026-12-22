@@ -9,7 +9,7 @@ use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE,
     WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_REDIRECT_POLICY,
     WINHTTP_OPTION_CLIENT_CERT_CONTEXT, WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_ETAG, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_LAST_MODIFIED, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
+    WINHTTP_QUERY_LAST_MODIFIED, WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_QUERY_STATUS_CODE,
     WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
     WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
     WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
@@ -208,6 +208,107 @@ struct HttpResponse {
     etag: Option<String>,
     last_modified: Option<String>,
     location: Option<String>,
+    /// Status line plus headers; only filled when headers were asked for.
+    raw_headers: String,
+}
+
+pub(crate) struct Fetch<'a> {
+    pub agent: &'a str,
+    pub method: &'a str,
+    pub url: &'a str,
+    pub headers: &'a [(String, String)],
+    pub body: &'a [u8],
+    pub timeout_ms: i32,
+    pub max_redirects: usize,
+    pub max_bytes: usize,
+}
+
+pub(crate) struct Fetched {
+    pub status: u32,
+    pub final_url: String,
+    /// `Name: value` lines, without the status line.
+    pub headers: String,
+    pub body: Vec<u8>,
+}
+
+/// Browser-like request: `validate_url` sees every hop, credentials stay on their origin, and
+/// redirects turn into GET where browsers do that.
+pub(crate) fn fetch(
+    spec: Fetch<'_>,
+    mut validate_url: impl FnMut(Option<&Url>, &Url) -> Result<(), String>,
+) -> Result<Fetched, String> {
+    let mut url = Url::parse(spec.url).map_err(|e| format!("Invalid URL: {e}"))?;
+    validate_url(None, &url)?;
+    let mut method = spec.method;
+    let mut body = spec.body;
+    let mut headers = spec.headers.to_vec();
+    if headers
+        .iter()
+        .any(|(name, value)| name.contains(['\r', '\n', ':']) || value.contains(['\r', '\n']))
+    {
+        return Err("Invalid request header".to_owned());
+    }
+
+    for _hop in 0..=spec.max_redirects {
+        if !matches!(url.scheme(), "https" | "http") {
+            return Err(format!("Unsupported URL scheme: {}", url.scheme()));
+        }
+        let header_text: String =
+            headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
+        let resp = perform_hop(
+            &HttpRequest {
+                agent: spec.agent,
+                method,
+                url: url.as_str(),
+                headers: &header_text,
+                body,
+                timeouts: [spec.timeout_ms; 4],
+                // Non-zero makes the hop report `Location` instead of a body.
+                max_redirects: 1,
+                max_bytes: spec.max_bytes,
+                limit_label: "Response is too large",
+            },
+            &url,
+            true,
+        )?;
+        let Some(location) = resp.location else {
+            return Ok(Fetched {
+                status: resp.status_code,
+                final_url: url.into(),
+                headers: resp
+                    .raw_headers
+                    .split_once("\r\n")
+                    .map(|(_, rest)| rest.trim().to_owned())
+                    .unwrap_or_default(),
+                body: resp.body,
+            });
+        };
+        let next = url
+            .join(&location)
+            .map_err(|e| format!("Invalid redirect URL '{location}': {e}"))?;
+        validate_url(Some(&url), &next)?;
+        if next.origin() != url.origin() {
+            headers.retain(|(name, _)| {
+                !["cookie", "authorization", "proxy-authorization"]
+                    .contains(&name.to_ascii_lowercase().as_str())
+            });
+        }
+        if redirect_becomes_get(resp.status_code, method) {
+            method = "GET";
+            body = &[];
+            headers.retain(|(name, _)| !name.to_ascii_lowercase().starts_with("content-"));
+        }
+        url = next;
+    }
+    Err("Too many redirects".to_owned())
+}
+
+fn redirect_becomes_get(status: u32, method: &str) -> bool {
+    match status {
+        301 | 302 => method == "POST",
+        303 => method != "GET" && method != "HEAD",
+        _ => false,
+    }
 }
 
 pub(crate) fn request(
@@ -331,6 +432,7 @@ fn perform_hop(
             etag: None,
             last_modified: None,
             location: r.location,
+            raw_headers: String::new(),
         });
     }
     if status_code == 304 {
@@ -340,6 +442,7 @@ fn perform_hop(
             etag: None,
             last_modified: None,
             location: None,
+            raw_headers: String::new(),
         });
     }
     if r.body.len() > spec.max_bytes {
@@ -356,6 +459,7 @@ fn perform_hop(
         etag,
         last_modified,
         location: None,
+        raw_headers: String::new(),
     })
 }
 
@@ -499,6 +603,7 @@ fn perform_hop(
             etag: None,
             last_modified: None,
             location: query_string_header(req.0, WINHTTP_QUERY_LOCATION)?,
+            raw_headers: String::new(),
         });
     }
 
@@ -509,6 +614,7 @@ fn perform_hop(
             etag: None,
             last_modified: None,
             location: None,
+            raw_headers: String::new(),
         });
     }
 
@@ -521,6 +627,15 @@ fn perform_hop(
         )
     } else {
         (None, None)
+    };
+
+    let raw_headers = if capture_cache_headers {
+        query_string_header(req.0, WINHTTP_QUERY_RAW_HEADERS_CRLF)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    } else {
+        String::new()
     };
 
     let mut out = Vec::new();
@@ -555,5 +670,6 @@ fn perform_hop(
         etag,
         last_modified,
         location: None,
+        raw_headers,
     })
 }

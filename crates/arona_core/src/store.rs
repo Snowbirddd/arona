@@ -102,6 +102,14 @@ pub fn password_vault_path_for_state(store_path: &Path) -> PathBuf {
         .join("passwords.vault.json")
 }
 
+/// Userscript downloads and saved `GM_setValue` data.
+pub fn userscripts_dir_for_state(state_path: &Path) -> PathBuf {
+    state_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("userscripts")
+}
+
 /// Returns the sibling `extensions/` directory for a given state file path.
 pub fn extensions_dir_for_state(state_path: &Path) -> PathBuf {
     state_path

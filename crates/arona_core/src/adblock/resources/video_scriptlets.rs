@@ -18,15 +18,9 @@ fn video_scriptlet(name: &str, aliases: &[&str], js_template: &str) -> Resource 
     }
 }
 
-/// Returns uBlock Origin / AdGuard compatible video-ad scriptlets as `ResourceType::Template`
-/// entries using `{{1}}`, `{{2}}`, `{{3}}` argument placeholders.
-pub(crate) fn video_scriptlet_resources() -> Vec<Resource> {
-    vec![
-        // 1. json-prune-fetch-response: prunes ad keys from matching fetch() JSON responses
-        video_scriptlet(
-            "json-prune-fetch-response.js",
-            &["json-prune-fetch-response", "json-prune-fetch-response.js"],
-            r#"(() => {
+/// Argument parsing, request matching and pruning shared by the two `json-prune-*-response`
+/// scriptlets. Leaves the IIFE and its `try` open; each scriptlet appends its own hook and closes them.
+const JSON_PRUNE_PRELUDE: &str = r#"(() => {
   'use strict';
   try {
     const raw1 = "{{1}}";
@@ -198,7 +192,17 @@ pub(crate) fn video_scriptlet_resources() -> Vec<Resource> {
       }
       return changed;
     };
+"#;
 
+/// Returns uBlock Origin / AdGuard compatible video-ad scriptlets as `ResourceType::Template`
+/// entries using `{{1}}`, `{{2}}`, `{{3}}` argument placeholders.
+pub(crate) fn video_scriptlet_resources() -> Vec<Resource> {
+    vec![
+        // 1. json-prune-fetch-response: prunes ad keys from matching fetch() JSON responses
+        video_scriptlet(
+            "json-prune-fetch-response.js",
+            &["json-prune-fetch-response", "json-prune-fetch-response.js"],
+            &[JSON_PRUNE_PRELUDE, r#"
     const origFetch = window.fetch;
     if (typeof origFetch !== 'function') return;
     window.fetch = new Proxy(origFetch, {
@@ -244,185 +248,13 @@ pub(crate) fn video_scriptlet_resources() -> Vec<Resource> {
       }
     });
   } catch (_) {}
-})();"#,
+})();"#].concat(),
         ),
         // 2. json-prune-xhr-response: prunes ad keys from matching XMLHttpRequest JSON responses
         video_scriptlet(
             "json-prune-xhr-response.js",
             &["json-prune-xhr-response", "json-prune-xhr-response.js"],
-            r#"(() => {
-  'use strict';
-  try {
-    const raw1 = "{{1}}";
-    const raw2 = "{{2}}";
-    const raw3 = "{{3}}";
-    const arg = (s, n) => (!s || s === '{' + '{' + n + '}}') ? '' : s;
-    const propsArg = arg(raw1, 1);
-    if (!propsArg) return;
-    const matchArg = arg(raw2, 2);
-    const urlArg = arg(raw3, 3);
-
-    const parseRegex = (s) => {
-      const m = /^\/(.+)\/([gimsuy]*)$/.exec(s);
-      if (!m) return null;
-      try { return new RegExp(m[1], m[2]); } catch (_) { return null; }
-    };
-    const makeMatcher = (pat) => {
-      const neg = pat.startsWith('!');
-      const raw = neg ? pat.slice(1) : pat;
-      const re = parseRegex(raw);
-      return (val) => {
-        const hit = re ? re.test(val) : val.includes(raw);
-        return neg ? !hit : hit;
-      };
-    };
-
-    const prunePaths = propsArg.split(/\s+/).filter(Boolean).map((p) => p.split('.').filter(Boolean));
-    if (prunePaths.length === 0) return;
-
-    const reqProps = [];
-    const reqFilters = [];
-    const addReqToken = (tok, asUrlOnly) => {
-      if (!tok) return;
-      const neg = tok.startsWith('!');
-      const body = neg ? tok.slice(1) : tok;
-      if (body.startsWith('url:')) {
-        reqFilters.push({ kind: 'url', test: makeMatcher((neg ? '!' : '') + body.slice(4)) });
-      } else if (body.startsWith('method:')) {
-        reqFilters.push({ kind: 'method', test: makeMatcher((neg ? '!' : '') + body.slice(7).toUpperCase()) });
-      } else if (asUrlOnly) {
-        reqFilters.push({ kind: 'url', test: makeMatcher(tok) });
-      } else {
-        const eq = tok.indexOf('=');
-        if (eq > 0) {
-          const path = tok.slice(0, eq).split('.').filter(Boolean);
-          const v = tok.slice(eq + 1);
-          reqProps.push({ path, expected: parseRegex(v) || v });
-        } else {
-          reqProps.push({ path: tok.split('.').filter(Boolean), expected: null });
-        }
-      }
-    };
-
-    if (matchArg) {
-      for (const tok of matchArg.split(/\s+/).filter(Boolean)) addReqToken(tok, false);
-    }
-    if (urlArg) {
-      for (const tok of urlArg.split(/\s+/).filter(Boolean)) addReqToken(tok, true);
-    }
-
-    const matchRequest = (url, method) => {
-      if (reqFilters.length === 0) return true;
-      let abs = url;
-      try { abs = new URL(url, location.href).href; } catch (_) {}
-      for (const f of reqFilters) {
-        if (f.kind === 'method') {
-          if (!f.test(method)) return false;
-        } else {
-          if (!f.test(url) && !f.test(abs)) return false;
-        }
-      }
-      return true;
-    };
-
-    const isObj = (v) => v !== null && typeof v === 'object';
-    const matchVal = (val, expected) => {
-      if (expected === null) return val !== undefined;
-      const s = val == null ? String(val) : (typeof val === 'object' ? '' : String(val));
-      return expected instanceof RegExp ? expected.test(s) : s === expected;
-    };
-    const hasReqPath = (node, parts, idx, expected) => {
-      if (!isObj(node)) return false;
-      const part = parts[idx];
-      const last = idx === parts.length - 1;
-      if (part === '*' || part === '[]') {
-        if (Array.isArray(node)) {
-          for (let i = 0; i < node.length; i++) {
-            if (last ? matchVal(node[i], expected) : hasReqPath(node[i], parts, idx + 1, expected)) return true;
-          }
-          return false;
-        }
-        for (const k of Object.keys(node)) {
-          if (last ? matchVal(node[k], expected) : hasReqPath(node[k], parts, idx + 1, expected)) return true;
-        }
-        return false;
-      }
-      if (Array.isArray(node)) {
-        if (/^\d+$/.test(part)) {
-          const n = Number(part);
-          if (n >= node.length) return false;
-          return last ? matchVal(node[n], expected) : hasReqPath(node[n], parts, idx + 1, expected);
-        }
-        for (let i = 0; i < node.length; i++) {
-          if (hasReqPath(node[i], parts, idx, expected)) return true;
-        }
-        return false;
-      }
-      if (!Object.prototype.hasOwnProperty.call(node, part)) return false;
-      return last ? matchVal(node[part], expected) : hasReqPath(node[part], parts, idx + 1, expected);
-    };
-
-    const pruneAt = (node, parts, idx) => {
-      if (!isObj(node)) return false;
-      const part = parts[idx];
-      const last = idx === parts.length - 1;
-      if (part === '*' || part === '[]') {
-        let changed = false;
-        if (Array.isArray(node)) {
-          if (last) {
-            if (node.length > 0) { node.length = 0; return true; }
-            return false;
-          }
-          for (let i = 0; i < node.length; i++) {
-            if (pruneAt(node[i], parts, idx + 1)) changed = true;
-          }
-          return changed;
-        }
-        for (const k of Object.keys(node)) {
-          if (last) {
-            delete node[k];
-            changed = true;
-          } else if (pruneAt(node[k], parts, idx + 1)) {
-            changed = true;
-          }
-        }
-        return changed;
-      }
-      if (Array.isArray(node)) {
-        if (/^\d+$/.test(part)) {
-          const n = Number(part);
-          if (n < node.length) {
-            if (last) { node.splice(n, 1); return true; }
-            return pruneAt(node[n], parts, idx + 1);
-          }
-          return false;
-        }
-        let changed = false;
-        for (let i = 0; i < node.length; i++) {
-          if (pruneAt(node[i], parts, idx)) changed = true;
-        }
-        return changed;
-      }
-      if (!Object.prototype.hasOwnProperty.call(node, part)) return false;
-      if (last) {
-        delete node[part];
-        return true;
-      }
-      return pruneAt(node[part], parts, idx + 1);
-    };
-
-    const pruneObject = (root) => {
-      if (!isObj(root)) return false;
-      for (const req of reqProps) {
-        if (!hasReqPath(root, req.path, 0, req.expected)) return false;
-      }
-      let changed = false;
-      for (const parts of prunePaths) {
-        if (pruneAt(root, parts, 0)) changed = true;
-      }
-      return changed;
-    };
-
+            &[JSON_PRUNE_PRELUDE, r#"
     const xhrProto = typeof XMLHttpRequest === 'function' ? XMLHttpRequest.prototype : null;
     if (!xhrProto) return;
     const origOpen = xhrProto.open;
@@ -496,7 +328,7 @@ pub(crate) fn video_scriptlet_resources() -> Vec<Resource> {
       }
     });
   } catch (_) {}
-})();"#,
+})();"#].concat(),
         ),
         // 3. xml-prune: removes matching XML nodes from VAST/VMAP responses in fetch & XMLHttpRequest
         video_scriptlet(

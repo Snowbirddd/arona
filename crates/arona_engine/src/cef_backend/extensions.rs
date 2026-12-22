@@ -700,7 +700,22 @@ wrap_resource_handler! {
                 } else {
                     "Not Found"
                 })));
-                resp.set_mime_type(Some(&CefString::from(self.mime_type.as_str())));
+                // CEF expects a bare MIME type in `set_mime_type`; pass charset separately
+                // so `X-Content-Type-Options: nosniff` recognizes text/html, js, css, etc.
+                let (bare_mime, charset) = match self.mime_type.split_once(';') {
+                    Some((m, rest)) => (
+                        m.trim(),
+                        rest.trim()
+                            .strip_prefix("charset=")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty()),
+                    ),
+                    None => (self.mime_type.as_str(), None),
+                };
+                resp.set_mime_type(Some(&CefString::from(bare_mime)));
+                if let Some(cs) = charset {
+                    resp.set_charset(Some(&CefString::from(cs)));
+                }
                 resp.set_header_by_name(
                     Some(&CefString::from("X-Content-Type-Options")),
                     Some(&CefString::from("nosniff")),

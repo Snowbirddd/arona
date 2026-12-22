@@ -12,7 +12,6 @@ use arona_core::extensions::{ExtensionSource, InstalledExtension};
 use arona_core::sync::{SyncCollection, SyncServerPairing, build_sync_pairing_uri};
 use arona_core::url_util::display_host;
 use arona_core::{FolderId, SearchEngine, SidebarNode, Space, SpaceId, SpaceTheme, TopBarItem};
-use arona_motion::ColorRgba;
 use chrono::{DateTime, Local, Utc};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Image, InteractiveElement,
@@ -687,8 +686,6 @@ fn settings_compact(window: &Window, controller: &Entity<BrowserController>, cx:
 /// Renders the Linear-styled Settings tab (`arona://settings`) inside the content viewport.
 pub fn render_settings_page(
     win: &mut PagesView,
-    _frame_bg: ColorRgba,
-    _accent: ColorRgba,
     window: &mut Window,
     cx: &mut Context<PagesView>,
 ) -> AnyElement {

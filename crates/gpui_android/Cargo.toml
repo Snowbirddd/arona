@@ -20,7 +20,6 @@ raw-window-handle = { workspace = true }
 uuid = { workspace = true }
 gpui = { workspace = true }
 gpui_wgpu = { git = "https://github.com/zed-industries/zed", rev = "f75f0d5f5008a654213d25511ebade1ecabf090f" }
-gpui_util = { git = "https://github.com/zed-industries/zed", rev = "f75f0d5f5008a654213d25511ebade1ecabf090f" }
 android-activity = { version = "0.6", default-features = false, features = ["game-activity"] }
 jni = "0.21"
 ndk = "0.9"

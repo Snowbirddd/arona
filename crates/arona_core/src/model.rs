@@ -1,10 +1,10 @@
 //! Core browser domain model: Profiles, Spaces, Favorites, Pinned Folders,
-//! Today Tabs + Auto-Archive, Split View, Boosts, Userscripts, and History.
+//! Today Tabs, Split View, Boosts, Userscripts, and History.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -229,7 +229,7 @@ impl SearchEngine {
     }
 }
 
-/// Isolated browsing profile with its own WebView2 profile store, cookies, and archive policy.
+/// Isolated browsing profile with its own WebView2 profile store and cookies.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Profile {
     pub id: ProfileId,
@@ -238,7 +238,7 @@ pub struct Profile {
     pub incognito: bool,
     pub search_engine: SearchEngine,
     pub adblock_enabled: bool,
-    /// Hours before inactive Today tabs are auto-archived (`0` = Never).
+    /// Unused. Kept because older versions refuse saved or synced data without it.
     pub auto_archive_hours: u32,
 }
 
@@ -1082,7 +1082,7 @@ pub struct Favorite {
     pub profile_id: ProfileId,
 }
 
-/// Closed or auto-archived Today tab stored in the Library Archive.
+/// Closed Today tab stored in the Library Archive.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArchivedTab {
     pub id: Uuid,
@@ -1233,12 +1233,23 @@ impl BoostVisual {
     /// Curated Windows font families offered in Boost Studio.
     pub const FONTS: &'static [&'static str] = &[
         "Segoe UI",
+        "Google Sans",
+        "Inter",
+        "Roboto",
+        "Calibri",
         "Arial",
         "Verdana",
+        "Tahoma",
+        "Trebuchet MS",
         "Georgia",
+        "Cambria",
         "Times New Roman",
+        "Palatino Linotype",
+        "Garamond",
         "Consolas",
         "Cascadia Code",
+        "JetBrains Mono",
+        "Courier New",
     ];
 }
 
@@ -1756,34 +1767,6 @@ impl BrowserData {
         Some(normalized.to_owned())
     }
 
-    /// Adds a host or URL to a host-exclusion list, returning the normalized host if newly inserted.
-    pub fn add_excluded_host(list: &mut Vec<String>, raw: &str) -> Option<String> {
-        let normalized = Self::normalize_excluded_host(raw)?;
-        if list.contains(&normalized) {
-            return None;
-        }
-        list.push(normalized.clone());
-        Some(normalized)
-    }
-
-    /// Removes a host (raw or normalized) from a host-exclusion list, returning `true` if removed.
-    pub fn remove_excluded_host(list: &mut Vec<String>, host: &str) -> bool {
-        let target = Self::normalize_excluded_host(host);
-        let before = list.len();
-        list.retain(|entry| entry != host && (target.is_none() || Self::normalize_excluded_host(entry) != target));
-        list.len() != before
-    }
-
-    /// The one host-exclusion matcher: `url`'s host equals an entry or is a dot-bounded subdomain of one.
-    pub fn host_excluded(list: &[String], url: &str) -> bool {
-        let Some(host) = Self::host_key(url) else {
-            return false;
-        };
-        list.iter().filter_map(|e| Self::normalize_excluded_host(e)).any(|entry| {
-            host == entry || host.strip_suffix(&entry).is_some_and(|rest| rest.ends_with('.'))
-        })
-    }
-
     /// Normalized host of a web URL (`None` for internal pages and host-less URLs).
     fn host_key(url: &str) -> Option<String> {
         if crate::url_util::is_internal_page_url(url) {
@@ -1815,16 +1798,33 @@ impl BrowserData {
         zoom
     }
 
+    /// Excludes a host or URL, returning the normalized host if newly inserted.
     pub fn add_media_controls_excluded_host(&mut self, raw: &str) -> Option<String> {
-        Self::add_excluded_host(&mut self.media_controls_excluded_hosts, raw)
+        let normalized = Self::normalize_excluded_host(raw)?;
+        if self.media_controls_excluded_hosts.contains(&normalized) {
+            return None;
+        }
+        self.media_controls_excluded_hosts.push(normalized.clone());
+        Some(normalized)
     }
 
+    /// Removes a host (raw or normalized), returning `true` if removed.
     pub fn remove_media_controls_excluded_host(&mut self, host: &str) -> bool {
-        Self::remove_excluded_host(&mut self.media_controls_excluded_hosts, host)
+        let target = Self::normalize_excluded_host(host);
+        let list = &mut self.media_controls_excluded_hosts;
+        let before = list.len();
+        list.retain(|entry| entry != host && (target.is_none() || Self::normalize_excluded_host(entry) != target));
+        list.len() != before
     }
 
+    /// `url`'s host equals an excluded entry or is a dot-bounded subdomain of one.
     pub fn is_media_controls_excluded(&self, url: &str) -> bool {
-        Self::host_excluded(&self.media_controls_excluded_hosts, url)
+        let Some(host) = Self::host_key(url) else {
+            return false;
+        };
+        self.media_controls_excluded_hosts.iter().filter_map(|e| Self::normalize_excluded_host(e)).any(|entry| {
+            host == entry || host.strip_suffix(&entry).is_some_and(|rest| rest.ends_with('.'))
+        })
     }
 
     /// Returns the normalized selected app icon preset ID (`"default"` fallback).
@@ -2686,57 +2686,6 @@ impl BrowserData {
         to_clear
     }
 
-    /// Archives inactive Today tabs older than their Profile's `auto_archive_hours`.
-    pub fn sweep_auto_archive(&mut self, now: DateTime<Utc>) -> Vec<TabId> {
-        let mut archived_ids = Vec::new();
-        let active_vis: HashSet<TabId> = self.visible_tab_ids().into_iter().collect();
-        let profile_hours: HashMap<ProfileId, u32> = self
-            .profiles
-            .iter()
-            .map(|p| (p.id, p.auto_archive_hours))
-            .collect();
-
-        for space in &mut self.spaces {
-            let hours = profile_hours.get(&space.profile_id).copied().unwrap_or(12);
-            if hours == 0 {
-                continue;
-            }
-            let cutoff = now - Duration::hours(hours as i64);
-            let mut keep = Vec::with_capacity(space.today.len());
-            for &tab_id in &space.today {
-                let should_archive = !active_vis.contains(&tab_id)
-                    && space.active_tab != Some(tab_id)
-                    && self
-                        .tabs
-                        .get(&tab_id)
-                        .is_some_and(|t| t.last_active_at < cutoff && !t.is_playing_audio);
-                if should_archive {
-                    archived_ids.push((space.id, tab_id));
-                } else {
-                    keep.push(tab_id);
-                }
-            }
-            space.today = keep;
-        }
-
-        let mut removed = Vec::with_capacity(archived_ids.len());
-        for (space_id, tab_id) in archived_ids {
-            if let Some(tab) = self.tabs.remove(&tab_id) {
-                self.archived.push(ArchivedTab {
-                    id: Uuid::new_v4(),
-                    space_id,
-                    profile_id: tab.profile_id,
-                    url: tab.url,
-                    title: tab.title,
-                    archived_at: now,
-                });
-                removed.push(tab_id);
-            }
-        }
-        self.scrub_tab_refs(&removed, true);
-        removed
-    }
-
     /// Toggles Split View with `other_tab_id`, or creates a new blank/search pane if `None`.
     pub fn toggle_split_with_tab(&mut self, other_tab_id: Option<TabId>) -> Option<TabId> {
         if other_tab_id.is_some_and(|id| !self.tabs.contains_key(&id)) {
@@ -3241,26 +3190,6 @@ impl BrowserData {
         }
     }
 
-    /// Returns any background tab currently playing audio (for the Mini Media Player).
-    pub fn background_playing_tab(&self) -> Option<&Tab> {
-        let visible: HashSet<TabId> = self.visible_tab_ids().into_iter().collect();
-        self.tabs
-            .values()
-            .find(|t| t.is_playing_audio && !visible.contains(&t.id))
-    }
-
-    /// Returns the currently playing media tab (preferring the active/visible tab, then background tabs).
-    pub fn active_or_background_playing_tab(&self) -> Option<&Tab> {
-        for tid in self.visible_tab_ids() {
-            if let Some(t) = self.tabs.get(&tid)
-                && t.is_playing_audio
-            {
-                return Some(t);
-            }
-        }
-        self.background_playing_tab()
-    }
-
     /// Returns all persisted extensions belonging to `profile_id`.
     pub fn extensions_for_profile(&self, profile_id: ProfileId) -> Vec<&InstalledExtension> {
         self.extensions
@@ -3302,6 +3231,23 @@ impl BrowserData {
     }
 
     /// Updates the toolbar-pin state of `(profile_id, runtime_id)`, returning `true` if found.
+    pub fn set_extension_user_scripts(
+        &mut self,
+        profile_id: ProfileId,
+        runtime_id: &str,
+        allowed: bool,
+    ) -> bool {
+        let Some(ext) = self
+            .extensions
+            .iter_mut()
+            .find(|e| e.profile_id == profile_id && e.runtime_id == runtime_id)
+        else {
+            return false;
+        };
+        ext.user_scripts_allowed = allowed;
+        true
+    }
+
     pub fn set_extension_pinned(
         &mut self,
         profile_id: ProfileId,
@@ -3968,21 +3914,6 @@ mod tests {
     }
 
     #[test]
-    fn auto_archive_sweeps_stale_inactive_tabs() {
-        let mut data = BrowserData::default_workspace();
-        let stale = data.open_tab_in_active_space("https://stale.example".into(), "Stale".into(), false);
-        let fresh = data.open_tab_in_active_space("https://fresh.example".into(), "Fresh".into(), true);
-        let now = Utc::now();
-        data.tabs.get_mut(&stale).unwrap().last_active_at = now - Duration::hours(24);
-        data.tabs.get_mut(&fresh).unwrap().last_active_at = now - Duration::hours(24); // active tab stays!
-
-        let swept = data.sweep_auto_archive(now);
-        assert_eq!(swept, vec![stale]);
-        assert!(!data.tabs.contains_key(&stale));
-        assert!(data.tabs.contains_key(&fresh));
-    }
-
-    #[test]
     fn top_bar_items_and_folder_delete_work() {
         let mut data = BrowserData::default_workspace();
         assert!(data.is_top_bar_item_visible(TopBarItem::DevTools));
@@ -4430,6 +4361,8 @@ mod tests {
             source: ExtensionSource::Unpacked,
             badge_text: None,
             badge_color: None,
+            has_user_scripts: false,
+            user_scripts_allowed: false,
         };
 
         data.upsert_extension(make_ext(p0, "ext-a", "Ext A"));
@@ -4949,7 +4882,7 @@ mod tests {
             let mut d = BrowserData::default_workspace();
             for step in 0..50 {
                 let r = rng();
-                let ctx = format!("run {run} step {step} op {}", r % 19);
+                let ctx = format!("run {run} step {step} op {}", r % 18);
                 let tabs = known_tabs(&d);
                 let tab = if r % 23 == 0 || tabs.is_empty() {
                     TabId::new()
@@ -4958,7 +4891,7 @@ mod tests {
                 };
                 let space = d.spaces[(r >> 16) as usize % d.spaces.len()].id;
                 let profile = d.profiles[(r >> 24) as usize % d.profiles.len()].id;
-                match r % 19 {
+                match r % 18 {
                     0 => {
                         d.open_tab(space, format!("https://h{}.example/", r % 7), String::new(), r & 64 != 0);
                     }
@@ -5007,15 +4940,12 @@ mod tests {
                     12 => {
                         d.clear_today_tabs(space);
                     }
-                    13 => {
-                        d.sweep_auto_archive(Utc::now() + Duration::days(1000));
-                    }
-                    14 => d.close_split_pane(tab),
-                    15 => d.focus_split_pane((r >> 8) as usize % 4),
-                    16 => {
+                    13 => d.close_split_pane(tab),
+                    14 => d.focus_split_pane((r >> 8) as usize % 4),
+                    15 => {
                         d.move_tab_to_space(tab, space);
                     }
-                    17 => {
+                    16 => {
                         if let Some(t) = d.tabs.get_mut(&tab) {
                             t.is_playing_audio = !t.is_playing_audio;
                         }

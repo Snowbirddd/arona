@@ -223,7 +223,6 @@ pub fn render_new_tab_page(
                     .tooltip(text_tooltip(
                         tooltip_text,
                         theme.sidebar_bg,
-                        theme.border,
                         theme.text_primary,
                     ))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

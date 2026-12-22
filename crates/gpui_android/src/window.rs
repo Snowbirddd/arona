@@ -315,12 +315,6 @@ impl WindowState {
         self.back.with(|cb| cb());
         true
     }
-
-    pub fn fire_close(&self) {
-        if let Some(cb) = self.close.borrow_mut().take() {
-            cb();
-        }
-    }
 }
 
 pub(crate) struct AndroidWindow {

@@ -298,6 +298,37 @@ const ON_DEMAND_GENERIC_COSMETICS_JS: &str = r#"(() => {
   });
 })();"#;
 
+pub(super) const HOVER_LINK_JS: &str = r#"(() => {
+  if (window.__aronaHoverLink) return;
+  window.__aronaHoverLink = 1;
+  let last = '';
+  const send = (u) => {
+    if (u === last) return;
+    last = u;
+    try {
+      window.chrome && window.chrome.webview && window.chrome.webview.postMessage(
+        JSON.stringify({ type: 'hover_link', url: u })
+      );
+    } catch (_) {}
+  };
+  const findHref = (e) => {
+    const path = e.composedPath ? e.composedPath() : null;
+    if (path) {
+      for (let i = 0; i < path.length; i++) {
+        const n = path[i];
+        if (n && (n.tagName === 'A' || n.tagName === 'AREA') && n.href) return n.href;
+      }
+      return '';
+    }
+    const a = e.target && e.target.closest ? e.target.closest('a[href], area[href]') : null;
+    return a ? (a.href || '') : '';
+  };
+  window.addEventListener('pointerover', (e) => send(findHref(e)), { passive: true, capture: true });
+  window.addEventListener('mouseout', (e) => { if (!e.relatedTarget) send(''); }, { passive: true, capture: true });
+  window.addEventListener('blur', () => send(''), { passive: true });
+  window.addEventListener('scroll', () => send(''), { passive: true, capture: true });
+})();"#;
+
 pub(super) fn build_document_start_bundle(adblock: &AdblockEngine, url: &str) -> String {
     if !adblock.is_enabled() {
         return String::new();

@@ -133,7 +133,7 @@ mod win_hover_pill {
     use std::sync::Once;
 
     use parking_lot::Mutex;
-    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
+    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows::Win32::Graphics::Dwm::{
         DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUNDSMALL,
         DwmSetWindowAttribute,
@@ -147,9 +147,10 @@ mod win_hover_pill {
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, HWND_TOP, LWA_ALPHA, RegisterClassW, SW_HIDE,
-        SWP_NOACTIVATE, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
-        WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, GetCursorPos, GetForegroundWindow, HWND_TOP, IsIconic,
+        KillTimer, LWA_ALPHA, RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+        SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow, WNDCLASSW, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
     };
     use windows::core::PCWSTR;
 
@@ -170,6 +171,8 @@ mod win_hover_pill {
         owner: isize,
         visible: bool,
         text: String,
+        /// Set when auto-hidden on leave so returning to blank page space won't re-show a stale URL.
+        suppressed_text: Option<String>,
         rect: [i32; 4],
         bg_rgb: u32,
         accent_rgb: u32,
@@ -215,6 +218,45 @@ mod win_hover_pill {
         }
     }
 
+    const HIDE_TIMER_ID: usize = 1;
+    const HIDE_TIMER_MS: u32 = 80;
+
+    fn cursor_in_page_and_active(owner_raw: isize) -> bool {
+        let Some(page) = *PAGE_AREA.lock() else {
+            return false;
+        };
+        let [px_left, px_top, px_w, px_h] = page.page_screen_px;
+        if px_w < 80 || px_h < 40 {
+            return false;
+        }
+        unsafe {
+            let owner = HWND(owner_raw as *mut c_void);
+            if GetForegroundWindow() != owner || IsIconic(owner).as_bool() {
+                return false;
+            }
+            let mut pt = POINT::default();
+            GetCursorPos(&mut pt).is_ok()
+                && pt.x >= px_left
+                && pt.x < px_left + px_w
+                && pt.y >= px_top
+                && pt.y < px_top + px_h
+        }
+    }
+
+    fn hide_pill(st: &mut PillState, suppress_current: bool) {
+        if suppress_current && !st.text.is_empty() {
+            st.suppressed_text = Some(st.text.clone());
+        }
+        if st.visible {
+            st.visible = false;
+            let hwnd = HWND(st.hwnd as *mut c_void);
+            unsafe {
+                let _ = KillTimer(Some(hwnd), HIDE_TIMER_ID);
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
+
     unsafe extern "system" fn wnd_proc(
         hwnd: HWND,
         msg: u32,
@@ -223,8 +265,19 @@ mod win_hover_pill {
     ) -> LRESULT {
         const WM_PAINT: u32 = 0x000F;
         const WM_ERASEBKGND: u32 = 0x0014;
+        const WM_TIMER: u32 = 0x0113;
         if msg == WM_ERASEBKGND {
             return LRESULT(1);
+        }
+        if msg == WM_TIMER && wparam.0 == HIDE_TIMER_ID {
+            let mut guard = STATE.lock();
+            if let Some(st) = guard.as_mut()
+                && st.visible
+                && !cursor_in_page_and_active(st.owner)
+            {
+                hide_pill(st, true);
+            }
+            return LRESULT(0);
         }
         if msg == WM_PAINT {
             let snapshot = {
@@ -307,14 +360,9 @@ mod win_hover_pill {
             });
 
         let Some(display) = clean else {
-            let mut guard = STATE.lock();
-            if let Some(st) = guard.as_mut()
-                && st.visible
-            {
-                st.visible = false;
-                unsafe {
-                    let _ = ShowWindow(HWND(st.hwnd as *mut c_void), SW_HIDE);
-                }
+            if let Some(st) = STATE.lock().as_mut() {
+                st.suppressed_text = None;
+                hide_pill(st, false);
             }
             return;
         };
@@ -327,6 +375,22 @@ mod win_hover_pill {
         };
         let [px_left, px_top, px_w, px_h] = page.page_screen_px;
         if px_w < 80 || px_h < 40 {
+            return;
+        }
+        // Hide immediately if the cursor left the webpage (or the window lost focus / minimized)
+        // even when CEF didn't emit an empty status message.
+        if !cursor_in_page_and_active(owner_raw) {
+            if let Some(st) = STATE.lock().as_mut() {
+                hide_pill(st, true);
+            }
+            return;
+        }
+        // Returning to blank space inside the page after leaving must not re-show a stale URL.
+        if STATE
+            .lock()
+            .as_ref()
+            .is_some_and(|st| st.suppressed_text.as_deref() == Some(display))
+        {
             return;
         }
 
@@ -409,6 +473,7 @@ mod win_hover_pill {
                 owner: owner_raw,
                 visible: false,
                 text: String::new(),
+                suppressed_text: None,
                 rect: [0; 4],
                 bg_rgb: 0,
                 accent_rgb: 0,
@@ -432,6 +497,7 @@ mod win_hover_pill {
         }
         st.text.clear();
         st.text.push_str(display);
+        st.suppressed_text = None;
         st.rect = rect;
         st.bg_rgb = bg_rgb;
         st.accent_rgb = accent_rgb;
@@ -460,6 +526,7 @@ mod win_hover_pill {
                 pill_h,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
+            let _ = SetTimer(Some(hwnd), HIDE_TIMER_ID, HIDE_TIMER_MS, None);
             let _ = InvalidateRect(Some(hwnd), None, false);
         }
     }

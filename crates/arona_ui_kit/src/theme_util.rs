@@ -116,14 +116,6 @@ pub fn orbit_glass<E: Styled>(el: E) -> E {
         .shadow(orbit_raised_shadows())
 }
 
-/// Applies Orbit's active/elevated glass treatment for focused tabs and active tiles.
-pub fn orbit_glass_active<E: Styled>(el: E) -> E {
-    el.bg(rgba(glass_active()))
-        .border_1()
-        .border_color(rgba(glass_highlight()))
-        .shadow(orbit_raised_shadows())
-}
-
 /// Applies Orbit's floating glass surface over page content (Command Bar, Site Info, Tab Switcher).
 /// Flat: lit top rim only, no drop shadow.
 pub fn orbit_floating_glass<E: Styled>(el: E, base_rgb: u32) -> E {
@@ -394,10 +386,9 @@ fn open_tooltip_popup(
 pub fn text_tooltip(
     text: impl Into<SharedString>,
     bg_rgb: u32,
-    border_rgb: u32,
     text_rgb: u32,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    text_tooltip_gated(text, |_| true, bg_rgb, border_rgb, text_rgb)
+    text_tooltip_gated(text, |_| true, bg_rgb, text_rgb)
 }
 
 /// Like [`text_tooltip`], but opens no popup when `show` returns false at hover time
@@ -406,7 +397,6 @@ pub fn text_tooltip_gated(
     text: impl Into<SharedString>,
     show: impl Fn(&App) -> bool + 'static,
     bg_rgb: u32,
-    _border_rgb: u32,
     text_rgb: u32,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = text.into();
@@ -527,7 +517,6 @@ icons! {
     Split: r#"<path d="M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2z M12 5v14"/>"#,
     Pip: r#"<path d="M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2z M13 12h4a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1z"/>"#,
     Contrast: r##"<circle cx="12" cy="12" r="8"/><path fill="#000" d="M12 4a8 8 0 0 1 0 16z"/>"##,
-    Moon: r#"<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>"#,
     Cloud: r#"<path d="M7 19a5 5 0 0 1-.5-9.98A7 7 0 0 1 20 11a4 4 0 0 1-1 8z"/>"#,
     User: r#"<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>"#,
     Keyboard: r#"<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01 M10 10h.01 M14 10h.01 M18 10h.01 M7 14h10"/>"#,
@@ -541,7 +530,6 @@ icons! {
     Server: r#"<rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5h.01M8 16.5h.01"/>"#,
     Globe: r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>"#,
     Library: r#"<path d="M5 4h4v16H5zM13 4l4 1-3 15-4-1z"/>"#,
-    Easels: r#"<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M12 4v16M3 12h9"/>"#,
     Activity: r#"<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>"#,
     Spinner: r#"<path stroke-width="3" d="M12 3a9 9 0 1 1-6.36 2.64"/>"#,
     VolumeOn: r#"<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z M16 9a5 5 0 0 1 0 6 M19.364 18.364a9 9 0 0 0 0-12.728"/>"#,
@@ -875,22 +863,22 @@ mod tests {
     #[test]
     fn pure_black_is_never_clamped() {
         let black = hex_rgba(0x000000, 1.0);
-        assert_eq!(black.r, 0.0);
-        assert_eq!(black.g, 0.0);
-        assert_eq!(black.b, 0.0);
-        assert_eq!(black.a, 1.0);
+        assert_eq!(black.red, 0.0);
+        assert_eq!(black.green, 0.0);
+        assert_eq!(black.blue, 0.0);
+        assert_eq!(black.alpha, 1.0);
 
         let from_motion = to_gpui_rgba(ColorRgba::from_hex(0x000000));
-        assert_eq!(from_motion.r, 0.0);
-        assert_eq!(from_motion.g, 0.0);
-        assert_eq!(from_motion.b, 0.0);
-        assert_eq!(from_motion.a, 1.0);
+        assert_eq!(from_motion.red, 0.0);
+        assert_eq!(from_motion.green, 0.0);
+        assert_eq!(from_motion.blue, 0.0);
+        assert_eq!(from_motion.alpha, 1.0);
 
         let accent = hex_rgba(0xff8000, 0.5);
-        assert!((accent.r - 1.0).abs() < 1e-6);
-        assert!((accent.g - (128.0 / 255.0)).abs() < 1e-3);
-        assert_eq!(accent.b, 0.0);
-        assert_eq!(accent.a, 0.5);
+        assert!((accent.red - 1.0).abs() < 1e-6);
+        assert!((accent.green - (128.0 / 255.0)).abs() < 1e-3);
+        assert_eq!(accent.blue, 0.0);
+        assert_eq!(accent.alpha, 0.5);
 
         let clamped = to_gpui_rgba(ColorRgba {
             r: -0.5,
@@ -898,10 +886,10 @@ mod tests {
             b: 0.25,
             a: 2.0,
         });
-        assert_eq!(clamped.r, 0.0);
-        assert_eq!(clamped.g, 1.0);
-        assert_eq!(clamped.b, 0.25);
-        assert_eq!(clamped.a, 1.0);
+        assert_eq!(clamped.red, 0.0);
+        assert_eq!(clamped.green, 1.0);
+        assert_eq!(clamped.blue, 0.25);
+        assert_eq!(clamped.alpha, 1.0);
     }
 
     /// Icons come only from [`Icon`]: no raw arrow/symbol/emoji glyphs and no `<svg` outside this file.

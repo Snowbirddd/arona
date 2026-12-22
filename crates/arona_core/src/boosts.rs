@@ -407,21 +407,6 @@ if (window === window.top) {
     }
   };
 
-  // Stricter than isElementVisible: the field's centre is inside the viewport and not covered by
-  // another element, so a page can't harvest card/address values via off-screen or hidden fields.
-  const isOnScreenUncovered = (el) => {
-    try {
-      const r = el.getBoundingClientRect();
-      const x = r.left + r.width / 2;
-      const y = r.top + r.height / 2;
-      if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) return false;
-      const top = (el.ownerDocument || document).elementFromPoint(x, y);
-      return !!top && (top === el || el.contains(top) || top.contains(el));
-    } catch (_) {
-      return false;
-    }
-  };
-
   const labelTextForInput = (el) => {
     const parts = [];
     if (el.name) parts.push(el.name);
@@ -590,19 +575,6 @@ if (window === window.top) {
     }
     return classifyInput(el);
   };
-  const setSelectValue = (el, v) => {
-    const want = String(v).trim().toLowerCase();
-    const opts = Array.from(el.options || []);
-    const opt = opts.find((o) => o.value.toLowerCase() === want || o.text.trim().toLowerCase() === want)
-      || opts.find((o) => o.value !== '' && !isNaN(Number(o.value)) && Number(o.value) === Number(want))
-      || opts.find((o) => o.value.length === 2 && want.length === 4 && want.endsWith(o.value));
-    if (!opt) return false;
-    el.value = opt.value;
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    return true;
-  };
-
   const findLoginFields = (anchorEl) => {
     const inputs = allPageInputs();
     let userEl = null;
@@ -1041,24 +1013,6 @@ if (window === window.top) {
     }
   });
 
-  // Fills every detected address/card field in the focused field's form (explicit user pick only).
-  defineBridgeFn('__arcFillForm', (group, values) => {
-    const anchor = afActiveInput && afActiveInput.isConnected ? afActiveInput : document.activeElement;
-    const parts = String(values.name || '').trim().split(/\s+/);
-    const derived = { given: parts[0] || '', family: parts.slice(1).join(' ') };
-    let filled = 0;
-    for (const el of fillScope(anchor)) {
-      if (el.disabled || el.readOnly || !isElementVisible(el) || !isOnScreenUncovered(el)) continue;
-      const f = formFieldKind(el);
-      if (!f || fieldGroup(f) !== group) continue;
-      const v = values[f] !== undefined ? values[f] : derived[f];
-      if (!v) continue;
-      if (el.tagName === 'SELECT' ? setSelectValue(el, v) : setNativeValue(el, v)) filled++;
-    }
-    hideMenu();
-    return filled;
-  });
-
   defineBridgeFn('__arcFillGeneratedPassword', (pw) => {
     const anchor = afActiveInput && afActiveInput.isConnected ? afActiveInput : document.activeElement;
     if (!anchor) return;
@@ -1136,19 +1090,26 @@ pub fn compile_init_script(
             "  try {{ new Function({code_json})(); }} catch (e) {{ console.error('[arc boost]', e); }}\n"
         ));
     }
+    let mut userscript_bootstrap = "";
     for script in userscripts {
         if script.enabled && !script.js.trim().is_empty() {
+            if crate::userscript::has_header(&script.js) {
+                userscript_bootstrap = crate::userscript::BOOTSTRAP_JS;
+                continue;
+            }
             let code_json = json!(&script.js).to_string();
             user_code_runners.push_str(&format!(
                 "  try {{ new Function({code_json})(); }} catch (e) {{ console.error('[arc userscript]', e); }}\n"
             ));
         }
     }
-    let user_code_iife = if user_code_runners.is_empty() {
+    let user_code_iife = if user_code_runners.is_empty() && userscript_bootstrap.is_empty() {
         String::new()
+    } else if user_code_runners.is_empty() {
+        userscript_bootstrap.to_owned()
     } else {
         format!(
-            r#"
+            r#"{userscript_bootstrap}
 (() => {{
 if (window.__arcUserCodeRan) return;
 window.__arcUserCodeRan = true;
@@ -1550,20 +1511,6 @@ pub fn compile_autofill_candidates_script(candidates: &[AutofillCandidate]) -> S
     let payload = serde_json::to_string(candidates).unwrap_or_else(|_| "[]".to_owned());
     format!(
         "if (window.__arcSetAutofillCandidates) {{ window.__arcSetAutofillCandidates({payload}); }}"
-    )
-}
-
-/// Fills address (`group = "address"`) or card (`"card"`) fields after an explicit user pick.
-pub fn compile_form_fill_script(group: &str, fields: &[(&str, &str)]) -> String {
-    let values: serde_json::Map<String, serde_json::Value> = fields
-        .iter()
-        .filter(|(_, v)| !v.is_empty())
-        .map(|(k, v)| ((*k).to_owned(), json!(v)))
-        .collect();
-    format!(
-        "if (window.__arcFillForm) {{ window.__arcFillForm({}, {}); }}",
-        json!(group),
-        serde_json::Value::Object(values)
     )
 }
 
@@ -2492,7 +2439,6 @@ mod tests {
         assert!(init.contains("configurable: false"));
         assert!(!init.contains("window.__arcSetAutofillCandidates ="));
         assert!(!init.contains("window.__arcApplyAutofill ="));
-        assert!(!init.contains("window.__arcFillForm ="));
         assert!(!init.contains("window.__arcFillGeneratedPassword ="));
         assert!(init.contains("event.isTrusted !== true"));
         assert!(init.contains("e.isTrusted !== true"));
@@ -2535,6 +2481,20 @@ mod tests {
             "boost/userscript code must be outside the main bridge IIFE closure"
         );
         assert!(init[run_user_pos..].contains("new Function("));
+    }
+
+    #[test]
+    fn headered_userscript_uses_bootstrap_not_new_function() {
+        let us = Userscript {
+            id: crate::model::UserscriptId::new(),
+            name: "hdr".to_owned(),
+            host_pattern: "*".to_owned(),
+            enabled: true,
+            js: "// ==UserScript==\n// @match https://example.com/*\n// ==/UserScript==\nwindow.__hdr = 1;".to_owned(),
+        };
+        let init = compile_init_script("example.com", None, "", &[&us], false, false);
+        assert!(init.contains("__aronaUserscripts"));
+        assert!(!init.contains("window.__hdr"));
     }
 
     #[test]

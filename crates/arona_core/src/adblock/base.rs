@@ -230,38 +230,9 @@ impl CompiledBase {
         }
     }
 
-    /// Loads `CompiledBase` from `<cache_dir>/engine-v1.dat` + `popup-v1.dat` when the
-    /// `(SCHEMA_VERSION, enabled_list_hashes)` key matches, or compiles and writes the snapshot.
-    pub(crate) fn load_or_build_cached(
-        cache_dir: &Path,
-        filter_lists: &[String],
-        debug_rules: bool,
-    ) -> Arc<Self> {
-        if debug_rules {
-            return Arc::new(Self::build(filter_lists, true));
-        }
-        if filter_lists.is_empty() {
-            return Self::default_shared();
-        }
-
-        let lists_hash = compute_lists_hash(filter_lists);
-        let engine_path = cache_dir.join("engine-v1.dat");
-        let popup_path = cache_dir.join("popup-v1.dat");
-        let meta_path = cache_dir.join("engine-v1.meta.json");
-
-        if let Some(loaded) =
-            Self::try_load_cached(&meta_path, &engine_path, &popup_path, &lists_hash)
-        {
-            return Arc::new(loaded);
-        }
-
-        let compiled = Self::build(filter_lists, false);
-        Self::write_cache(&compiled, &meta_path, &engine_path, &popup_path, lists_hash);
-        Arc::new(compiled)
-    }
-
-    /// Like [`Self::load_or_build_cached`], but keyed on `fingerprint` (cheap file metadata) so
-    /// the list text is only read via `load` on a cache miss.
+    /// Loads `CompiledBase` from `<cache_dir>/engine-v1.dat` + `popup-v1.dat` when the schema
+    /// version and `fingerprint` (cheap file metadata) match; otherwise compiles the lists from
+    /// `load` and writes the snapshot.
     pub(crate) fn load_or_build_cached_fp(
         cache_dir: &Path,
         fingerprint: &str,
@@ -354,17 +325,6 @@ impl CompiledBase {
         let _ = atomic_write_bytes(popup_path, &popup_bytes);
         let _ = atomic_write_bytes(meta_path, &meta_bytes);
     }
-}
-
-fn compute_lists_hash(filter_lists: &[String]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(BASE_CACHE_SCHEMA_VERSION.to_le_bytes());
-    hasher.update((filter_lists.len() as u64).to_le_bytes());
-    for list in filter_lists {
-        hasher.update((list.len() as u64).to_le_bytes());
-        hasher.update(Sha256::digest(list.as_bytes()));
-    }
-    hex_digest(&hasher.finalize())
 }
 
 fn hex_digest(bytes: &[u8]) -> String {

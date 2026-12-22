@@ -164,21 +164,6 @@ impl BrowserController {
         key
     }
 
-    pub fn copy_sync_pairing_link(&mut self, cx: &mut Context<Self>) {
-        let pairing = SyncServerPairing {
-            server_url: self.sync_config.server_url.clone(),
-            auth_token: self.sync_config.auth_token.clone(),
-            passphrase: (!self.sync_config.passphrase.is_empty())
-                .then(|| self.sync_config.passphrase.clone()),
-            salt_b64: Some(self.sync_config.salt_b64.clone()),
-        };
-        let uri = build_sync_pairing_uri(&pairing);
-        // Contains the sync passphrase.
-        self.write_secret_to_clipboard(uri, cx);
-        self.sync_status_msg = Some("Copied arona://sync pairing link to clipboard".to_owned());
-        self.show_toast("Pairing link copied (contains passphrase!)", cx);
-    }
-
     pub fn test_sync_connection(&mut self, cx: &mut Context<Self>) {
         let url = self.sync_config.server_url.clone();
         let token = self.sync_config.auth_token.clone();
@@ -578,19 +563,6 @@ impl BrowserController {
         });
     }
 
-    pub fn refresh_zen_profiles(&mut self, cx: &mut Context<Self>) {
-        self.zen_profiles = discover_zen_profiles();
-        self.browser_profiles = discover_browser_profiles();
-        if self.zen_profiles.is_empty() && self.browser_profiles.is_empty() {
-            self.show_toast("No browser profiles detected locally", cx);
-        } else {
-            self.show_toast(
-                format!("Found {} browser profile(s)", self.browser_profiles.len()),
-                cx,
-            );
-        }
-    }
-
     pub fn import_zen_profile(&mut self, profile_dir: PathBuf, cx: &mut Context<Self>) {
         match run_zen_import(&profile_dir, &mut self.data) {
             Ok(res) => {
@@ -604,7 +576,6 @@ impl BrowserController {
                     res.pinned_tabs_imported,
                     res.today_tabs_imported,
                 );
-                self.last_zen_import_summary = Some(summary.clone());
                 self.last_import_summary = Some(summary.clone());
                 self.sync_adblock_to_engine(cx);
                 self.mark_dirty(cx);
@@ -613,7 +584,6 @@ impl BrowserController {
             }
             Err(err) => {
                 let msg = format!("Zen import failed: {err}");
-                self.last_zen_import_summary = Some(msg.clone());
                 self.last_import_summary = Some(msg.clone());
                 self.show_toast(msg, cx);
             }
@@ -622,7 +592,6 @@ impl BrowserController {
 
     pub fn refresh_browser_profiles(&mut self, cx: &mut Context<Self>) {
         self.browser_profiles = discover_browser_profiles();
-        self.zen_profiles = discover_zen_profiles();
         self.show_toast(
             format!("Detected {} browser profile(s)", self.browser_profiles.len()),
             cx,

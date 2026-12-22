@@ -6,16 +6,16 @@ use std::path::{Path, PathBuf};
 
 use arona_core::url_util::display_host;
 use arona_core::{EaselBoard, EaselCard, EaselCardKind, SpaceTheme};
-use arona_motion::ColorRgba;
 use chrono::{DateTime, Utc};
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, ElementId, Entity, FontWeight, InteractiveElement,
-    ObjectFit, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    AnyElement, ClickEvent, Context, Entity, FontWeight, InteractiveElement,
+    ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, img, prelude::*, px,
 };
 use uuid::Uuid;
 
 use crate::PagesView;
+use crate::downloads_page::pill_btn;
 use crate::state::BrowserController;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme_util::{
@@ -92,35 +92,11 @@ impl EaselsInputs {
         controller: &Entity<BrowserController>,
         cx: &mut Context<PagesView>,
     ) {
-        let theme = arona_core::appearance::active_theme(&controller.read(cx).data);
-
-        self.new_board_title.update(cx, |input, cx| {
-            input.set_colors(linear_card(), theme.border, theme.accent, ink(0xF5F6FA, false), ink(0x8A8F9E, true), cx);
-        });
+        crate::sync_field_colors(&self.new_board_title, linear_card(), controller, cx);
         for field in [&self.card_title, &self.card_content, &self.card_url] {
-            field.update(cx, |input, cx| {
-                input.set_colors(
-                    linear_canvas(),
-                    theme.border,
-                    theme.accent,
-                    ink(0xF5F6FA, false),
-                    ink(0x8A8F9E, true),
-                    cx,
-                );
-            });
+            crate::sync_field_colors(field, linear_canvas(), controller, cx);
         }
     }
-}
-
-fn pill_btn(
-    id: impl Into<ElementId>,
-    label: &str,
-    selected: bool,
-    theme: &SpaceTheme,
-) -> Stateful<Div> {
-    // ponytail: Android-only touch sizing (no Window here).
-    crate::theme_util::pill_btn(id, label, selected, 26., 10., theme)
-        .when(cfg!(target_os = "android"), |d| d.min_h(px(36.)))
 }
 
 fn format_timestamp(dt: DateTime<Utc>) -> String {
@@ -477,8 +453,6 @@ fn render_easel_card(
 /// Renders the full-viewport Linear-styled Easels page (`arona://easels`).
 pub fn render_easels_page(
     win: &mut PagesView,
-    _frame_bg: ColorRgba,
-    _accent: ColorRgba,
     window: &mut Window,
     cx: &mut Context<PagesView>,
 ) -> AnyElement {

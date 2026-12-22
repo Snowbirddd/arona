@@ -47,7 +47,8 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, IsIconic, IsZoomed, PW_RENDERFULLCONTENT, SW_HIDE, SW_MAXIMIZE, SW_RESTORE,
     SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER, SetParent,
-    SetWindowPos, ShowWindowAsync, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_TABSTOP,
+    SetWindowPos, ShowWindow, ShowWindowAsync, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_TABSTOP,
 };
 
 use self::extensions::{
@@ -259,6 +260,63 @@ wrap_task! {
             for ctx in contexts {
                 apply_spellcheck_prefs(&ctx, enabled, &languages);
             }
+        }
+    }
+}
+
+/// Writes `extensions.settings.<id>.user_scripts_enabled`, the pref behind Chromium's
+/// "Allow user scripts" switch. Must run on the CEF UI thread.
+fn write_user_scripts_pref(
+    ctx: &RequestContext,
+    extension_id: &str,
+    allowed: bool,
+) -> Result<(), String> {
+    let pref = CefString::from("extensions.settings");
+    let id = CefString::from(extension_id);
+    let settings = ctx
+        .preference(Some(&pref))
+        .and_then(|v| v.dictionary())
+        .and_then(|d| d.copy(0))
+        .ok_or("Chromium's extension settings are not readable")?;
+    let mut entry = settings
+        .dictionary(Some(&id))
+        .and_then(|d| d.copy(0))
+        .ok_or("Chromium has no saved settings for this extension")?;
+    entry.set_bool(Some(&CefString::from("user_scripts_enabled")), allowed as i32);
+    settings.set_dictionary(Some(&id), Some(&mut entry));
+
+    let mut settings = settings;
+    let mut value = value_create().ok_or("could not create a preference value")?;
+    value.set_dictionary(Some(&mut settings));
+    let mut error = CefString::default();
+    if ctx.set_preference(Some(&pref), Some(&mut value), Some(&mut error)) == 0 {
+        return Err(format!("Chromium refused the change: {error}"));
+    }
+    Ok(())
+}
+
+wrap_task! {
+    struct UserScriptsTask {
+        shared: Arc<CefSharedState>,
+        profile_name: String,
+        extension_id: String,
+        allowed: bool,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let error = match self.shared.get_or_create_context(&self.profile_name, false) {
+                Some(ctx) => {
+                    write_user_scripts_pref(&ctx, &self.extension_id, self.allowed).err()
+                }
+                None => Some("the browser profile is not ready".to_string()),
+            };
+            let _ = self.shared.tx.send(WebEvent::ExtensionUserScripts {
+                profile_name: self.profile_name.clone(),
+                extension_id: self.extension_id.clone(),
+                allowed: self.allowed,
+                error,
+            });
         }
     }
 }
@@ -528,12 +586,6 @@ impl CefEngine {
             initialized: AtomicBool::new(false),
             init_lock: Mutex::new(()),
         }
-    }
-
-    pub fn new(user_data_dir: PathBuf, adblock: Arc<AdblockEngine>) -> Self {
-        let engine = Self::new_deferred(user_data_dir, adblock);
-        engine.ensure_initialized();
-        engine
     }
 
     /// Initializes the Chromium (CEF) runtime once on the application thread.
@@ -1038,6 +1090,9 @@ impl WebEngine for CefEngine {
                         let _ = ShowWindowAsync(hwnd, if should_show { SW_SHOWNA } else { SW_HIDE });
                     }
                 }
+                if should_show {
+                    host.was_resized();
+                }
             }
         }
     }
@@ -1239,6 +1294,16 @@ impl WebEngine for CefEngine {
     fn set_spellcheck(&self, enabled: bool, languages: Vec<String>) {
         *self.shared.spellcheck.write() = (enabled, languages);
         let mut task = ApplySpellcheckTask::new(Arc::clone(&self.shared));
+        let _ = post_task(ThreadId::UI, Some(&mut task));
+    }
+
+    fn set_extension_user_scripts(&self, profile: &str, extension_id: &str, allowed: bool) {
+        let mut task = UserScriptsTask::new(
+            Arc::clone(&self.shared),
+            profile.to_string(),
+            extension_id.to_string(),
+            allowed,
+        );
         let _ = post_task(ThreadId::UI, Some(&mut task));
     }
 
@@ -1623,17 +1688,15 @@ fn apply_browser_bounds(
     let hwnd = HWND(raw_hwnd.cast());
     unsafe {
         if is_visible {
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                rect.x,
-                rect.y,
-                rect.width,
-                rect.height,
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | SWP_NOCOPYBITS,
-            );
+            // Apply size synchronously on visibility transitions so was_hidden(0)/was_resized()
+            // never race ahead of a 1x1 hidden HWND; keep async during continuous drag-resizes.
+            let mut flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS;
+            if !visibility_changed {
+                flags |= SWP_ASYNCWINDOWPOS;
+            }
+            let _ = SetWindowPos(hwnd, None, rect.x, rect.y, rect.width, rect.height, flags);
             if visibility_changed {
-                let _ = ShowWindowAsync(hwnd, SW_SHOWNA);
+                let _ = ShowWindow(hwnd, SW_SHOWNA);
             }
         } else if visibility_changed {
             let _ = ShowWindowAsync(hwnd, SW_HIDE);

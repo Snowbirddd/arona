@@ -8,7 +8,7 @@ use gpui::{
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    ParentElement, Pixels, Point, Render, ShapedLine, SharedString, Style, Styled, Subscription,
+    ParentElement, Pixels, Point, Render, ScrollHandle, ShapedLine, SharedString, Style, Styled, Subscription,
     TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, div, point, prelude::*, px,
     relative, size,
 };
@@ -107,6 +107,10 @@ pub struct TextField {
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
     is_selecting: bool,
+    /// Vertical scroll of multiline fields, which keep a fixed height.
+    scroll_y: ScrollHandle,
+    /// Caret offset the view last scrolled to; a change scrolls it into view.
+    followed_caret: usize,
     scroll_offset_x: Pixels,
     preferred_x: Option<Pixels>,
     last_lines: Option<Arc<Vec<ShapedTextLine>>>,
@@ -156,6 +160,8 @@ impl TextField {
             selection_reversed: false,
             marked_range: None,
             is_selecting: false,
+            scroll_y: ScrollHandle::new(),
+            followed_caret: 0,
             scroll_offset_x: Pixels::ZERO,
             preferred_x: None,
             last_lines: None,
@@ -255,6 +261,8 @@ impl TextField {
         self.selection_reversed = false;
         self.marked_range = None;
         self.scroll_offset_x = Pixels::ZERO;
+        self.scroll_y.set_offset(point(px(0.), px(0.)));
+        self.followed_caret = self.cursor_offset();
         self.preferred_x = None;
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
@@ -293,6 +301,27 @@ impl TextField {
         let start = self.snap_offset(range.start);
         let end = self.snap_offset(range.end);
         start.min(end)..start.max(end)
+    }
+
+    /// Scrolls a multiline field just far enough to show the caret's line,
+    /// only when the caret moved, so wheel scrolling is left alone.
+    fn scroll_caret_into_view(&mut self) {
+        let caret = self.cursor_offset();
+        let view = self.scroll_y.bounds().size.height;
+        if caret == self.followed_caret || view <= px(0.) {
+            return;
+        }
+        self.followed_caret = caret;
+        let row = self.content[..caret].matches('\n').count();
+        let top = self.last_line_height * row as f32;
+        let bottom = top + self.last_line_height;
+        let mut offset = self.scroll_y.offset();
+        if top < -offset.y {
+            offset.y = -top;
+        } else if bottom > view - offset.y {
+            offset.y = view - bottom;
+        }
+        self.scroll_y.set_offset(offset);
     }
 
     fn move_to_internal(
@@ -1575,13 +1604,23 @@ impl Render for TextField {
             .min_w_0()
             .overflow_hidden()
             .child(TextElement { input: cx.entity() });
+        if self.multiline {
+            self.scroll_caret_into_view();
+        }
 
         if self.multiline {
             container
                 .items_start()
-                .min_h(px(84.))
+                .h(px(84.))
+                .flex_shrink_0()
                 .py(px(6.))
-                .child(inner)
+                .child(
+                    inner
+                        .id("text-field-scroll")
+                        .h_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll_y),
+                )
         } else {
             let h = if self.compact { spx(22.) } else { spx(34.) };
             container.items_center().h(h).child(inner)

@@ -46,7 +46,11 @@ pub(crate) fn cosmetic_and_scriptlets_with_generichide(
             .hide_selectors
             .iter()
             .map(String::as_str)
-            .filter(|s| !overlay_res.exceptions.contains(*s) && is_plain_css_selector(s))
+            .filter(|s| {
+                !overlay_res.exceptions.contains(*s)
+                    && is_plain_css_selector(s)
+                    && !is_slow_unindexed_selector(s)
+            })
             .chain(
                 overlay_res
                     .hide_selectors
@@ -198,6 +202,25 @@ fn is_plain_css_selector(sel: &str) -> bool {
         ":shadow(",
     ];
     !EXTENDED.iter().any(|tok| s.contains(tok))
+}
+
+/// Rejects generic unindexed substring-attribute and `:has(...)` selectors that `adblock-rust`
+/// emits on every URL (causing heavy style recalc on animations/hover with near-zero hit rates).
+fn is_slow_unindexed_selector(sel: &str) -> bool {
+    const SLOW: &[&str] = &[
+        ":has(",
+        "[class^=",
+        "[class$=",
+        "[class*=",
+        "[id^=",
+        "[id$=",
+        "[id*=",
+        "[style=",
+        "[style^=",
+        "[style$=",
+        "[style*=",
+    ];
+    SLOW.iter().any(|tok| sel.contains(tok))
 }
 
 /// Formats element-hiding selectors as one rule per selector so Blink's `RuleSet` indexes

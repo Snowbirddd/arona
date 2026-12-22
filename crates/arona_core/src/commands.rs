@@ -80,6 +80,7 @@ impl BrowserAction {
         Self::ToggleFolderCounts,
         Self::ToggleSplitView,
         Self::SwapSplitPanes,
+        Self::OpenBoostStudio,
         Self::OpenAdblockPanel,
         Self::OpenSpaceTheme,
         Self::ResetAppearance,
@@ -417,11 +418,6 @@ pub fn query_palette(data: &BrowserData, index: &PaletteIndex, raw_query: &str, 
     };
     index.query(query, 13, hits);
     Some(CommandItem { title, subtitle: resolved, badge: badge.into(), shortcut: "Enter".into(), score, kind })
-}
-
-/// Case-insensitive match score; higher is better, `None` if `query` isn't a subsequence of `candidate`.
-pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
-    match_score(&query.trim().to_lowercase(), &candidate.to_lowercase(), true)
 }
 
 /// Tiered scorer, both sides already lowercased, allocation-free. Tiers never overlap:

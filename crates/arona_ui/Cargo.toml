@@ -14,8 +14,5 @@ arona_pages = { path = "../arona_pages" }
 gpui.workspace = true
 chrono.workspace = true
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
-rfd.workspace = true
-
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

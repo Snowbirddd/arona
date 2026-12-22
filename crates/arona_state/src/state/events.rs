@@ -656,7 +656,7 @@ impl BrowserController {
                 self.mark_dirty(cx);
                 cx.notify();
             }
-            BrowserAction::OpenBoostStudio => self.toggle_drawer(DrawerTab::SpaceTheme, cx),
+            BrowserAction::OpenBoostStudio => self.toggle_drawer(DrawerTab::BoostStudio, cx),
             BrowserAction::OpenAdblockPanel => self.toggle_drawer(DrawerTab::Adblock, cx),
             BrowserAction::OpenSpaceTheme => self.toggle_drawer(DrawerTab::SpaceTheme, cx),
             BrowserAction::ResetAppearance => self.reset_appearance_to_defaults(cx),
@@ -808,7 +808,7 @@ impl BrowserController {
                     self.expand_peek_to_tab(tid, false, cx);
                 }
             }
-            ShortcutKey::ToggleBoostStudio => {}
+            ShortcutKey::ToggleBoostStudio => self.toggle_drawer(DrawerTab::BoostStudio, cx),
             ShortcutKey::ToggleReaderMode => self.toggle_reader_mode(cx),
             ShortcutKey::OpenDownloads => self.toggle_downloads_page(cx),
             ShortcutKey::OpenSettings => self.toggle_settings_page(None, cx),
@@ -964,6 +964,9 @@ impl BrowserController {
                 }
             }
             WebEvent::NavigationStarting { tab_id, url } => {
+                if self.data.active_tab_id() == Some(tab_id) {
+                    self.hover_link_url = None;
+                }
                 self.tab_blocked_counts.remove(&tab_id);
                 if let Some(peek) = self.peek_sessions.get_mut(&tab_id) {
                     peek.url = url;
@@ -1501,6 +1504,9 @@ impl BrowserController {
                         let updated = match existing {
                             Some(mut prev) => {
                                 prev.enabled = rt.is_enabled;
+                                if let Ok(m) = parse_extension_manifest(Path::new(&prev.folder_path)) {
+                                    prev.has_user_scripts = m.has_user_scripts;
+                                }
                                 if prev.name.trim().is_empty() && !rt.name.trim().is_empty() {
                                     prev.name = rt.name;
                                 }
@@ -1549,6 +1555,10 @@ impl BrowserController {
                                         .as_ref()
                                         .and_then(|p| p.default_badge.clone()),
                                     badge_color: None,
+                                    has_user_scripts: parsed
+                                        .as_ref()
+                                        .is_some_and(|p| p.has_user_scripts),
+                                    user_scripts_allowed: false,
                                 }
                             }
                         };
@@ -1588,6 +1598,7 @@ impl BrowserController {
                             icon_rel_path: None,
                             default_badge: None,
                             manifest_version: 3,
+                            has_user_scripts: false,
                         });
                         let managed = !folder_path.is_empty()
                             && is_strict_subpath(p, &self.extensions_dir);
@@ -1606,6 +1617,7 @@ impl BrowserController {
                     .iter()
                     .find(|e| e.profile_id == profile_id && e.runtime_id == extension.id);
                 let prev_pinned = prev.map(|e| e.pinned_to_toolbar);
+                let prev_user_scripts = prev.is_some_and(|e| e.user_scripts_allowed);
                 // An update installs into a new folder; the old managed copy is no longer used.
                 let old_folder = prev
                     .filter(|e| e.managed_by_app && e.folder_path != folder_path)
@@ -1635,6 +1647,8 @@ impl BrowserController {
                     source,
                     badge_text: parsed.default_badge,
                     badge_color: None,
+                    has_user_scripts: parsed.has_user_scripts,
+                    user_scripts_allowed: prev_user_scripts,
                 };
                 let new_version = installed.version.clone();
                 self.cache_extension_icon(&installed);
@@ -1652,6 +1666,31 @@ impl BrowserController {
                     self.mark_dirty(cx);
                     self.show_toast(format!("Installed extension \"{name}\""), cx);
                 } else {
+                    cx.notify();
+                }
+            }
+            WebEvent::ExtensionUserScripts {
+                profile_name,
+                extension_id,
+                allowed,
+                error,
+            } => {
+                if let Some(e) = error {
+                    self.show_toast(format!("Couldn't change user scripts: {e}"), cx);
+                } else if let Some(pid) = self.profile_id_for_webview(&profile_name)
+                    && self
+                        .data
+                        .set_extension_user_scripts(pid, &extension_id, allowed)
+                {
+                    self.mark_dirty(cx);
+                    self.show_toast(
+                        if allowed {
+                            "User scripts allowed - restart Arona to apply"
+                        } else {
+                            "User scripts blocked - restart Arona to apply"
+                        },
+                        cx,
+                    );
                     cx.notify();
                 }
             }
@@ -1747,6 +1786,75 @@ impl BrowserController {
                 width,
                 height,
             } => self.pip_video_size(tab_id, width, height, cx),
+            WebEvent::Userscript {
+                tab_id,
+                url,
+                token,
+                op,
+                data,
+            } => self.handle_userscript_event(tab_id, url, token, op, data, cx),
+        }
+    }
+
+    fn handle_userscript_event(
+        &mut self,
+        tab_id: TabId,
+        url: String,
+        token: String,
+        op: String,
+        data: String,
+        cx: &mut Context<Self>,
+    ) {
+        if op == "boot" {
+            let jobs = self
+                .userscript_runtime
+                .boot(&self.data.userscripts, tab_id, &url, &data);
+            for job in jobs {
+                let build = cx.background_executor().spawn(async move { job.build() });
+                cx.spawn(async move |this, cx| {
+                    let result = build.await;
+                    let _ = this.update(cx, |c, cx| match result {
+                        Ok(js) => c.engine.execute_script(tab_id, &js),
+                        Err(e) => c.show_toast(format!("Userscript failed: {e}"), cx),
+                    });
+                })
+                .detach();
+            }
+            return;
+        }
+        let persist = !self
+            .data
+            .tabs
+            .get(&tab_id)
+            .and_then(|t| self.data.profiles.iter().find(|p| p.id == t.profile_id))
+            .is_some_and(|p| p.incognito);
+        match self.userscript_runtime.call(
+            &self.data.userscripts,
+            tab_id,
+            &url,
+            &token,
+            &op,
+            &data,
+            persist,
+        ) {
+            arona_core::userscript::Action::None => {}
+            arona_core::userscript::Action::MenuChanged => cx.notify(),
+            arona_core::userscript::Action::OpenTab { url, active } => {
+                self.open_url_in_new_tab(url, active, cx);
+            }
+            arona_core::userscript::Action::Clipboard(text) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            }
+            arona_core::userscript::Action::Http(call) => {
+                let work = cx.background_executor().spawn(async move { call.perform() });
+                cx.spawn(async move |this, cx| {
+                    let js = work.await;
+                    let _ = this.update(cx, |c, _| {
+                        c.engine.execute_script(tab_id, &js);
+                    });
+                })
+                .detach();
+            }
         }
     }
 }

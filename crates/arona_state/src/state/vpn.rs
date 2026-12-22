@@ -33,19 +33,6 @@ impl BrowserController {
         v
     }
 
-    /// Steps the chosen location through the city list.
-    pub fn vpn_cycle_city(&mut self, step: i32, cx: &mut Context<Self>) {
-        let cities = self.vpn_cities();
-        if cities.is_empty() {
-            return;
-        }
-        let cur = cities.iter().position(|c| *c == self.data.vpn_city).unwrap_or(0) as i32;
-        let n = cities.len() as i32;
-        self.data.vpn_city = cities[(cur + step).rem_euclid(n) as usize].clone();
-        self.mark_dirty(cx);
-        cx.notify();
-    }
-
     pub fn vpn_set_city(&mut self, city: String, cx: &mut Context<Self>) {
         self.data.vpn_city = city;
         self.mark_dirty(cx);

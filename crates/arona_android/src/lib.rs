@@ -99,7 +99,6 @@ mod android_entry {
             protect: android_vault_protect,
             unprotect: android_vault_unprotect,
         });
-        arona_core::appearance::register_platform_dark_mode(gpui_android::bridge::is_night_mode);
 
         arona_state::register_platform_reauth(android_reauth);
         arona_state::register_platform_share(gpui_android::bridge::share_text);

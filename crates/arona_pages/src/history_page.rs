@@ -5,8 +5,7 @@ use std::sync::Arc;
 use crate::theme_util::spx;
 use crate::theme_util::ink;
 use arona_core::url_util::display_host;
-use arona_core::{HistoryEntry, SpaceTheme};
-use arona_motion::ColorRgba;
+use arona_core::HistoryEntry;
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, InteractiveElement, ParentElement, SharedString,
@@ -16,7 +15,6 @@ use gpui::{
 
 use crate::PagesView;
 use crate::downloads_page::{linear_canvas, linear_card, pill_btn};
-use crate::state::BrowserController;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme_util::{Icon, ctrl_svg, hex_rgba, icon_btn, obsidian_or, subtle_white};
 
@@ -44,17 +42,6 @@ impl HistoryInputs {
             vec![sub],
         )
     }
-
-    fn sync_colors(&self, controller: &Entity<BrowserController>, cx: &mut Context<PagesView>) {
-        let theme = active_theme(controller, cx);
-        self.search.update(cx, |input, cx| {
-            input.set_colors(linear_card(), theme.border, theme.accent, ink(0xF5F6FA, false), ink(0x8A8F9E, true), cx);
-        });
-    }
-}
-
-fn active_theme(controller: &Entity<BrowserController>, cx: &Context<PagesView>) -> SpaceTheme {
-    arona_core::appearance::active_theme(&controller.read(cx).data)
 }
 
 /// Zero-allocation ASCII case-insensitive substring check.
@@ -78,8 +65,6 @@ fn day_label(day: NaiveDate, today: NaiveDate) -> String {
 /// Renders the full-viewport History page.
 pub fn render_history_page(
     win: &mut PagesView,
-    _frame_bg: ColorRgba,
-    _accent: ColorRgba,
     window: &mut Window,
     cx: &mut Context<PagesView>,
 ) -> AnyElement {
@@ -91,10 +76,8 @@ pub fn render_history_page(
             inputs.closed_expanded,
         )
     };
-    if let Some(inputs) = win.history_inputs.as_ref() {
-        inputs.sync_colors(&win.controller, cx);
-    }
-    let theme = active_theme(&win.controller, cx);
+    crate::sync_field_colors(&search_input, linear_card(), &win.controller, cx);
+    let theme = arona_core::appearance::active_theme(&win.controller.read(cx).data);
     let compact = crate::is_compact(window);
     let touch = crate::touch_ui(window);
     let (query_is_empty, total, confirm_clear, match_count, matches, recently_closed): (

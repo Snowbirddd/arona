@@ -143,12 +143,12 @@ pub fn render_drawer(
             .active_space()
             .map(|s| s.theme.clone())
             .unwrap_or_else(|| SpaceTheme::presets()[0].clone());
-        (ctrl.active_drawer.unwrap_or(DrawerTab::SpaceTheme), theme)
+        (ctrl.active_drawer.unwrap_or(DrawerTab::BoostStudio), theme)
     };
     let hover_bg = subtle_white(0.08);
     // Finger-size tap targets on touch; phones get the full width so inputs aren't squeezed.
     let (touch, panel_w) = (win.touch_ui, if win.compact_ui { drawer_w } else { DRAWER_PANEL_WIDTH });
-    let tip = |label: &'static str| text_tooltip(label, theme.sidebar_bg, theme.border, theme.text_primary);
+    let tip = |label: &'static str| text_tooltip(label, theme.sidebar_bg, theme.text_primary);
 
     let make_tab_btn = |id: &'static str,
                         label: &'static str,
@@ -182,6 +182,7 @@ pub fn render_drawer(
     };
 
     let tab_space = make_tab_btn("dr-tab-space", "Space", "Space Theme & Icon", DrawerTab::SpaceTheme, cx);
+    let tab_boost = make_tab_btn("dr-tab-boost", "Boost", "Boost Studio (Ctrl+B)", DrawerTab::BoostStudio, cx);
     let tab_shield = make_tab_btn("dr-tab-shield", "Shield", "Adblock Shield", DrawerTab::Adblock, cx);
     let tab_lib = make_tab_btn("dr-tab-lib", "Library", "History & Downloads", DrawerTab::Library, cx);
     let tab_settings = svg_icon_btn(
@@ -199,8 +200,9 @@ pub fn render_drawer(
     }));
 
     let body = match active_tab {
-        DrawerTab::BoostStudio | DrawerTab::SpaceTheme => render_space_panel(win, &theme, cx),
+        DrawerTab::BoostStudio => render_boost_panel(win, &theme, cx),
         DrawerTab::Adblock => render_adblock_panel(win, &theme, cx),
+        DrawerTab::SpaceTheme => render_space_panel(win, &theme, cx),
         DrawerTab::Library => render_library_panel(win, &theme, cx),
     };
     let drawer_alpha = ((drawer_w - 24.0) / (DRAWER_PANEL_WIDTH * 0.45)).clamp(0.0, 1.0);
@@ -235,6 +237,7 @@ pub fn render_drawer(
                                 .items_center()
                                 .gap(px(4.))
                                 .child(tab_space)
+                                .child(tab_boost)
                                 .child(tab_shield)
                                 .child(tab_lib)
                                 .child(tab_settings),
@@ -484,6 +487,11 @@ fn render_boost_panel(
         .unwrap_or_default();
     let zap_active = ctrl.zap_mode_active;
     let userscripts = ctrl.data.userscripts.clone();
+    let menu_cmds: Vec<_> = ctrl
+        .data
+        .active_tab_id()
+        .map(|tid| ctrl.userscript_runtime.menu_for(tid).cloned().collect())
+        .unwrap_or_default();
     let hover_bg = subtle_white(0.08);
 
     let tint_btns: Vec<_> = BoostTint::ALL
@@ -604,6 +612,7 @@ fn render_boost_panel(
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.controller.update(cx, |c, cx| {
                                         c.data.userscripts.retain(|x| x.id != uid);
+                                        c.userscript_runtime.forget(uid);
                                         c.apply_boost_live_to_active_tab();
                                         c.save_now();
                                         cx.notify();
@@ -611,6 +620,27 @@ fn render_boost_panel(
                                 })),
                         ),
                 )
+        })
+        .collect();
+
+    let menu_rows: Vec<_> = menu_cmds
+        .into_iter()
+        .enumerate()
+        .map(|(i, cmd)| {
+            icon_btn(
+                SharedString::from(format!("us-menu-{i}")),
+                SharedString::from(cmd.label.clone()),
+                hover_bg,
+            )
+            .justify_start()
+            .bg(hex_rgba(theme.surface_bg, 0.85))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.controller.update(cx, |c, _| {
+                    if let Some(js) = c.userscript_runtime.menu_js(&cmd) {
+                        c.engine.execute_script(cmd.tab_id, &js);
+                    }
+                });
+            }))
         })
         .collect();
 
@@ -765,7 +795,10 @@ fn render_boost_panel(
                             let js = userscript_js_add.read(cx).text().to_owned();
                             if !js.trim().is_empty() {
                                 let label = if name.trim().is_empty() {
-                                    "Userscript".to_owned()
+                                    arona_core::userscript::parse_metadata(&js)
+                                        .map(|m| m.name)
+                                        .filter(|n| !n.is_empty())
+                                        .unwrap_or_else(|| "Userscript".to_owned())
                                 } else {
                                     name
                                 };
@@ -775,7 +808,23 @@ fn render_boost_panel(
                             }
                         })),
                 )
-                .children(script_rows),
+                .children(script_rows)
+                .when(!menu_rows.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .pt_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(hex_rgba(theme.text_muted, 1.0))
+                                    .child("Script Actions"),
+                            )
+                            .children(menu_rows),
+                    )
+                }),
         )
         .into_any_element()
 }
@@ -800,7 +849,7 @@ fn render_adblock_panel(
         .map(|h| h.strip_prefix("www.").unwrap_or(&h).to_owned())
         .unwrap_or_else(|| "No active site".to_owned());
     let site_allowlisted = ctrl.adblock.read().is_host_allowlisted(&host);
-    let total_blocked = ctrl.adblock.read().total_blocked();
+    let total_blocked = ctrl.adblock.read().blocked_count();
     let custom_rules = ctrl.data.adblock_rules.clone();
     let blocked_log: Vec<(String, String)> = ctrl.recent_blocked.iter().cloned().collect();
     let hover_bg = subtle_white(0.08);

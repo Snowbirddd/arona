@@ -1366,7 +1366,7 @@ fn tab_row(
     let is_selected = win.selected_tabs.contains(&tid);
     let row_tip = {
         let weak = cx.weak_entity();
-        let (bg, border, fg) = pal.tip_rgb;
+        let (bg, fg) = pal.tip_rgb;
         text_tooltip_gated(
             super::tab_tooltip_for(s, tab),
             move |cx| {
@@ -1374,7 +1374,6 @@ fn tab_row(
                     .is_none_or(|w| w.read(cx).row_actions_hovered != Some(tid))
             },
             bg,
-            border,
             fg,
         )
     };

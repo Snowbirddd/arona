@@ -268,14 +268,6 @@ impl BrowserController {
         self.show_toast("Cleared all saved passwords", cx);
     }
 
-    pub fn matching_passwords_for_url(&self, url: &str) -> Vec<PasswordEntry> {
-        self.password_vault
-            .matches_for_url(url)
-            .into_iter()
-            .cloned()
-            .collect()
-    }
-
     pub fn active_pending_password_save(&self) -> Option<&PendingPasswordSave> {
         let active_id = self.data.active_tab_id()?;
         self.pending_password_save

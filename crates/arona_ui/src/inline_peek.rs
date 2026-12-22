@@ -114,7 +114,7 @@ pub fn render_inline_peek_overlay(
     let frame_gpui = to_gpui_rgba(frame_bg);
     let accent_rim_glow = to_gpui_rgba(accent.with_alpha(0.18));
     let copy_url = url.clone();
-    let tip = |s: &'static str| text_tooltip(s, theme.surface_bg, theme.border, theme.text_primary);
+    let tip = |s: &'static str| text_tooltip(s, theme.surface_bg, theme.text_primary);
 
     let inline_icon_btn = |id: &'static str, icon: Icon, color: gpui::Rgba, label: &'static str| {
         div()

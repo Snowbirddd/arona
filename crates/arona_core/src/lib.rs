@@ -30,6 +30,7 @@ pub mod store;
 pub mod sync;
 pub mod updater;
 pub mod url_util;
+pub mod userscript;
 pub(crate) mod winhttp;
 pub mod zen_import;
 

@@ -27,11 +27,6 @@ impl Ease {
             Self::Poured => poured_spring_curve(t),
         }
     }
-
-    /// Whether the curve can leave `0..=1` (overshoot); callers must clamp what they lay out with it.
-    pub const fn overshoots(self) -> bool {
-        matches!(self, Self::Poured)
-    }
 }
 
 /// `1 - (1 - t)^5`.
@@ -284,7 +279,7 @@ mod tests {
             for i in -10..=110 {
                 let v = e.apply(i as f32 / 100.0);
                 assert!(v.is_finite() && (-0.5..=1.5).contains(&v), "{e:?} {v}");
-                assert!(e.overshoots() || (-1e-4..=1.0001).contains(&v), "{e:?} {v}");
+                assert!(matches!(e, Ease::Poured) || (-1e-4..=1.0001).contains(&v), "{e:?} {v}");
             }
         }
     }

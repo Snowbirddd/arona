@@ -28,14 +28,12 @@ use arona_core::password_vault::{
     AddressEntry, CardEntry, PasswordEntry, PasswordGenOptions, PasswordVault, generate_password,
 };
 use arona_core::sync::{
-    SyncCollection, SyncConfig, SyncServerPairing, build_sync_pairing_uri,
+    SyncCollection, SyncConfig, SyncServerPairing,
     normalize_sync_server_url, parse_sync_pairing_input, run_sync_cycle, sync_register_server,
     sync_test_server,
 };
 use arona_core::url_util::{EASELS_URL, HISTORY_URL, display_host, extract_host, resolve_input};
-use arona_core::zen_import::{
-    ImportedIconFormat, ZenProfileInfo, discover_zen_profiles, import_zen_profile as run_zen_import,
-};
+use arona_core::zen_import::{ImportedIconFormat, import_zen_profile as run_zen_import};
 use arona_core::adblock::{AdblockLogAction, AdblockLogEntry};
 use arona_core::{
     AdblockEngine, AirTrafficRuleId, BoostTint, BrowserAction, BrowserData, CloseTabOutcome,
@@ -588,14 +586,13 @@ pub struct BrowserController {
     favicon_cache_dir: PathBuf,
     pub extensions_dir: PathBuf,
     pub extension_icons: HashMap<String, Arc<Image>>,
+    pub userscript_runtime: arona_core::userscript::Runtime,
     pub assets_prewarmed: bool,
     pub discovered_browser_extensions: Vec<DiscoveredBrowserExtension>,
     pub pending_extension_installs:
         HashMap<(String, String), (ProfileId, ParsedManifest, ExtensionSource, Option<String>, bool)>,
     pub extension_status_msg: Option<String>,
     pub extension_install_busy: bool,
-    pub zen_profiles: Vec<ZenProfileInfo>,
-    pub last_zen_import_summary: Option<String>,
     pub sync_config: SyncConfig,
     pub sync_config_path: PathBuf,
     pub sync_status_msg: Option<String>,
@@ -736,6 +733,7 @@ impl BrowserController {
         let favicons = HashMap::new();
         let extensions_dir = store::extensions_dir_for_state(&store_path);
         let extension_icons = HashMap::new();
+        let userscript_runtime = arona_core::userscript::Runtime::new(&store_path);
         let password_vault_path = store::password_vault_path_for_state(&store_path);
         let password_vault = PasswordVault::default();
         let sync_config_path = SyncConfig::vault_path_for_state(&store_path);
@@ -836,13 +834,12 @@ impl BrowserController {
             favicon_cache_dir,
             extensions_dir,
             extension_icons,
+            userscript_runtime,
             assets_prewarmed: false,
             discovered_browser_extensions: Vec::new(),
             pending_extension_installs: HashMap::new(),
             extension_status_msg: None,
             extension_install_busy: false,
-            zen_profiles: Vec::new(),
-            last_zen_import_summary: None,
             sync_config,
             sync_config_path,
             sync_status_msg: None,
@@ -1037,11 +1034,6 @@ impl BrowserController {
         }
         self.restore_active_tab_focus();
         cx.notify();
-    }
-
-    /// True while an in-window popup or Peek covers the page (input should not reach the webview).
-    pub fn has_blocking_overlay(&self) -> bool {
-        self.inline_overlay.is_some() || self.inline_peek.is_some()
     }
 
     fn back_state(&self) -> BackState {

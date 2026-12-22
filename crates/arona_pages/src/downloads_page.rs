@@ -6,7 +6,6 @@ use std::path::Path;
 
 use arona_core::url_util::display_host;
 use arona_core::{DownloadEntry, DownloadStatus, SpaceTheme};
-use arona_motion::ColorRgba;
 use chrono::{DateTime, Utc};
 use gpui::{
     AnyElement, ClickEvent, Context, Div, ElementId, Entity, InteractiveElement, ParentElement,
@@ -14,7 +13,6 @@ use gpui::{
 };
 
 use crate::PagesView;
-use crate::state::BrowserController;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme_util::{
     Icon, linear_ctrl, linear_rail, ctrl_svg, format_bytes, hex_rgba, icon_btn, obsidian_or,
@@ -40,20 +38,6 @@ impl DownloadsInputs {
             }
         });
         (Self { search }, vec![sub_search])
-    }
-
-    pub fn sync_colors(&self, controller: &Entity<BrowserController>, cx: &mut Context<PagesView>) {
-        let theme = arona_core::appearance::active_theme(&controller.read(cx).data);
-        self.search.update(cx, |input, cx| {
-            input.set_colors(
-                linear_card(),
-                theme.border,
-                theme.accent,
-                ink(0xF5F6FA, false),
-                ink(0x8A8F9E, true),
-                cx,
-            );
-        });
     }
 }
 
@@ -97,8 +81,6 @@ fn file_badge_icon(filename: &str) -> Icon {
 /// Renders the full-viewport Linear-styled Downloads page (`arona://downloads`).
 pub fn render_downloads_page(
     win: &mut PagesView,
-    _frame_bg: ColorRgba,
-    _accent: ColorRgba,
     window: &mut Window,
     cx: &mut Context<PagesView>,
 ) -> AnyElement {
@@ -108,7 +90,7 @@ pub fn render_downloads_page(
             .downloads_inputs
             .as_ref()
             .expect("downloads_inputs initialized");
-        inputs.sync_colors(&win.controller, cx);
+        crate::sync_field_colors(&inputs.search, linear_card(), &win.controller, cx);
         inputs.search.clone()
     };
 

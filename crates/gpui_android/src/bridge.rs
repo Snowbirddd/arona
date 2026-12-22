@@ -356,11 +356,6 @@ pub fn is_night_mode() -> bool {
     .unwrap_or(true)
 }
 
-/// Soft-keyboard height in physical px (0 when hidden or not yet reported).
-pub fn ime_bottom_px() -> i32 {
-    insets_px().map_or(0, |i| i[4])
-}
-
 fn activity_call(method: &str, sig: &str, args: &[JValue]) {
     if let Err(e) = with_env(|env, act, _| env.call_method(act, method, sig, args).map(|_| ())) {
         log::error!("{method}: {e}");

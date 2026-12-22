@@ -216,7 +216,6 @@ impl Render for ExtensionClusterWindow {
             .tooltip(text_tooltip(
                 "Manage Extensions",
                 theme.sidebar_bg,
-                theme.border,
                 theme.text_primary,
             ))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -298,7 +297,6 @@ impl Render for ExtensionClusterWindow {
                 .tooltip(text_tooltip(
                     name,
                     theme.sidebar_bg,
-                    theme.border,
                     theme.text_primary,
                 ))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

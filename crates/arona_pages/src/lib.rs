@@ -43,6 +43,26 @@ pub(crate) const THIS_DEVICE: &str = if cfg!(target_os = "android") {
     "this computer"
 };
 
+/// Applies the active theme to a page text field drawn on `bg`.
+pub(crate) fn sync_field_colors(
+    field: &Entity<TextField>,
+    bg: u32,
+    controller: &Entity<BrowserController>,
+    cx: &mut Context<PagesView>,
+) {
+    let theme = active_theme(&controller.read(cx).data);
+    field.update(cx, |input, cx| {
+        input.set_colors(
+            bg,
+            theme.border,
+            theme.accent,
+            theme_util::ink(0xF5F6FA, false),
+            theme_util::ink(0x8A8F9E, true),
+            cx,
+        );
+    });
+}
+
 /// Which internal full-viewport page `PagesView` is currently displaying.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActivePage {
@@ -254,16 +274,16 @@ impl Render for PagesView {
         let accent = self.accent;
         let content = match self.active_page {
             ActivePage::Settings => {
-                settings_page::render_settings_page(self, frame_bg, accent, window, cx)
+                settings_page::render_settings_page(self, window, cx)
             }
             ActivePage::Downloads => {
-                downloads_page::render_downloads_page(self, frame_bg, accent, window, cx)
+                downloads_page::render_downloads_page(self, window, cx)
             }
             ActivePage::History => {
-                history_page::render_history_page(self, frame_bg, accent, window, cx)
+                history_page::render_history_page(self, window, cx)
             }
             ActivePage::Easels => {
-                easels_page::render_easels_page(self, frame_bg, accent, window, cx)
+                easels_page::render_easels_page(self, window, cx)
             }
             ActivePage::NewTab => {
                 new_tab_page::render_new_tab_page(self, frame_bg, accent, window, cx)

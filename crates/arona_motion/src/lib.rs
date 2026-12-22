@@ -42,12 +42,6 @@ impl SpringConfig {
         }
     }
 
-    /// Creates a critically damped configuration (`damping = 2 * sqrt(stiffness * mass)`).
-    pub fn critically_damped(stiffness: f32, mass: f32) -> Self {
-        let damping = 2.0 * (stiffness * mass).sqrt();
-        Self::new(stiffness, damping, mass)
-    }
-
     /// Overrides the rest position and velocity thresholds (useful for pixel vs 0..1 scales).
     pub const fn with_epsilon(mut self, rest_epsilon: f32, velocity_epsilon: f32) -> Self {
         self.rest_epsilon = rest_epsilon;
@@ -67,8 +61,6 @@ pub enum SpringPreset {
     Sidebar,
     /// Ambient Space transitions: theme color morphing and Space carousel feel.
     SpaceSwipe,
-    /// Split View divider snaps and pane swaps.
-    SplitDivider,
     /// Subtle status toast entrance/exit.
     Toast,
 }
@@ -81,7 +73,6 @@ impl SpringPreset {
             Self::Poured => SpringConfig::new(438.65, 31.83, 1.0),
             Self::Sidebar => SpringConfig::new(240.0, 31.0, 1.0).with_epsilon(0.05, 0.2),
             Self::SpaceSwipe => SpringConfig::new(200.0, 28.3, 1.0),
-            Self::SplitDivider => SpringConfig::new(300.0, 34.6, 1.0),
             Self::Toast => SpringConfig::new(280.0, 33.0, 1.0),
         }
     }
@@ -118,18 +109,6 @@ pub fn poured_spring_curve(t: f32) -> f32 {
         raw / end_raw
     } else {
         raw
-    }
-}
-
-/// Orbit's 480ms reload icon nudge: turns swiftly to +0.2 turn in the first third, then eases back.
-pub fn reload_nudge_turn(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    if t < 0.34 {
-        let p = t / 0.34;
-        0.2 * ease_out_cubic(p)
-    } else {
-        let p = (t - 0.34) / 0.66;
-        0.2 * (1.0 - ease_out_cubic(p))
     }
 }
 
@@ -187,24 +166,12 @@ impl Spring {
         self.snap(self.target);
     }
 
-    /// Adds an instantaneous velocity impulse (e.g. from drag release).
-    pub fn impulse(&mut self, delta_velocity: f32) {
-        self.velocity += delta_velocity;
-        if self.velocity.abs() >= self.config.velocity_epsilon {
-            self.settled = false;
-        }
-    }
-
     pub const fn value(&self) -> f32 {
         self.value
     }
 
     pub const fn target(&self) -> f32 {
         self.target
-    }
-
-    pub const fn velocity(&self) -> f32 {
-        self.velocity
     }
 
     pub const fn is_settled(&self) -> bool {
@@ -286,14 +253,6 @@ impl ColorRgba {
     pub const fn with_alpha(mut self, a: f32) -> Self {
         self.a = a;
         self
-    }
-
-    /// Converts back to `0xRRGGBB`, clamping channels cleanly.
-    pub fn to_u32_rgb(self) -> u32 {
-        let r = (self.r.clamp(0.0, 1.0) * 255.0).round() as u32;
-        let g = (self.g.clamp(0.0, 1.0) * 255.0).round() as u32;
-        let b = (self.b.clamp(0.0, 1.0) * 255.0).round() as u32;
-        (r << 16) | (g << 8) | b
     }
 
     /// Linearly interpolates between `self` and `other` at `t` in `0.0..=1.0`.
@@ -447,22 +406,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn critically_damped_converges_without_overshoot() {
-        let cfg = SpringConfig::critically_damped(300.0, 1.0).with_epsilon(0.01, 0.05);
-        let mut s = Spring::with_config(0.0, cfg);
-        s.set_target(100.0);
-
-        let mut max_val = 0.0_f32;
-        for _ in 0..300 {
-            s.step(1.0 / 60.0);
-            max_val = max_val.max(s.value());
-        }
-        assert!(s.is_settled(), "spring did not settle");
-        assert!((s.value() - 100.0).abs() < 1e-4);
-        assert!(max_val <= 100.05, "unexpected overshoot: {max_val}");
-    }
-
-    #[test]
     fn underdamped_overshoots_then_settles() {
         let cfg = SpringConfig::new(400.0, 12.0, 1.0).with_epsilon(0.01, 0.05);
         let mut s = Spring::with_config(0.0, cfg);
@@ -500,27 +443,26 @@ mod tests {
         let mut saw_intermediate = false;
         for _ in 0..180 {
             cs.step(1.0 / 60.0);
-            let cur = cs.value().to_u32_rgb();
-            if cur != 0x101428 && cur != 0x281038 {
+            let cur = cs.value();
+            if cur != ColorRgba::from_hex(0x101428) && cur != ColorRgba::from_hex(0x281038) {
                 saw_intermediate = true;
             }
         }
         assert!(saw_intermediate);
         assert!(cs.is_settled());
-        assert_eq!(cs.value().to_u32_rgb(), 0x281038);
+        assert_eq!(cs.value(), ColorRgba::from_hex(0x281038));
     }
 
     #[test]
     fn snap_immediately_settles() {
         let mut s = Spring::new(0.0, SpringPreset::Snappy);
         s.set_target(250.0);
-        s.impulse(500.0);
         assert!(!s.is_settled());
         s.snap(120.0);
         assert!(s.is_settled());
         assert_eq!(s.value(), 120.0);
         assert_eq!(s.target(), 120.0);
-        assert_eq!(s.velocity(), 0.0);
+        assert_eq!(s.velocity, 0.0);
     }
 
     #[test]
@@ -545,10 +487,6 @@ mod tests {
             .map(|i| poured_spring_curve(i as f32 / 20.0))
             .fold(0.0_f32, f32::max);
         assert!(peak > 1.005, "expected slight poured curve overshoot, got {peak}");
-
-        assert_eq!(reload_nudge_turn(0.0), 0.0);
-        assert!((reload_nudge_turn(0.34) - 0.2).abs() < 1e-3);
-        assert!(reload_nudge_turn(1.0).abs() < 1e-4);
     }
 
     #[test]
@@ -568,7 +506,7 @@ mod tests {
         let mut cs = ColorSpring::from_hex(0x000000, SpringPreset::SpaceSwipe);
         cs.set_target_hex(0xFFFFFF);
         assert!(!cs.step_scaled(1.0 / 60.0, 0.0, false));
-        assert_eq!(cs.value().to_u32_rgb(), 0xFFFFFF);
+        assert_eq!(cs.value(), ColorRgba::from_hex(0xFFFFFF));
     }
 
     #[test]

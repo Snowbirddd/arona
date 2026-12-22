@@ -1645,9 +1645,6 @@ impl BrowserController {
             if self.settings_section == SettingsSection::Import || self.browser_profiles.is_empty() {
                 self.browser_profiles = discover_browser_profiles();
             }
-            if self.zen_profiles.is_empty() {
-                self.zen_profiles = discover_zen_profiles();
-            }
         }
         self.mark_dirty(cx);
         self.sync_adblock_to_engine(cx);

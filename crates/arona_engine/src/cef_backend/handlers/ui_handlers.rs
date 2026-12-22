@@ -83,12 +83,22 @@ pub(super) enum BridgeMessage {
     PipVideoSize { width: u32, height: u32 },
     #[serde(rename = "setup_done")]
     SetupDone(crate::SetupChoices),
+    #[serde(rename = "hover_link")]
+    HoverLink { url: String },
     #[serde(rename = "cosmetic_query")]
     CosmeticQuery {
         #[serde(default)]
         classes: Vec<String>,
         #[serde(default)]
         ids: Vec<String>,
+    },
+    #[serde(rename = "userscript")]
+    Userscript {
+        #[serde(default)]
+        token: String,
+        op: String,
+        #[serde(default)]
+        data: serde_json::Value,
     },
 }
 
@@ -211,7 +221,17 @@ wrap_display_handler! {
             });
         }
 
-        fn on_status_message(&self, _browser: Option<&mut Browser>, value: Option<&CefString>) {
+        fn on_status_message(&self, browser: Option<&mut Browser>, value: Option<&CefString>) {
+            // Web pages drive the hover pill via DOM pointer events (`HOVER_LINK_JS`) because
+            // CEF Alloy can skip empty status messages when leaving a link; keep this callback
+            // only for non-web pages (chrome://, file://, PDFs).
+            let is_web = browser
+                .and_then(|b| b.main_frame())
+                .map(|f| cef_userfree_to_string(&f.url()))
+                .is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"));
+            if is_web {
+                return;
+            }
             let text = value.map(cef_str_to_string).unwrap_or_default();
             {
                 let mut last = self.last_status.lock();
@@ -533,6 +553,15 @@ wrap_load_handler! {
                 );
             }
 
+            // Inject hover-link tracking on every http(s) page (even when adblock is disabled/allowlisted).
+            if url.starts_with("http://") || url.starts_with("https://") {
+                frame.execute_java_script(
+                    Some(&CefString::from(super::app::HOVER_LINK_JS)),
+                    Some(&CefString::from(url.as_str())),
+                    0,
+                );
+            }
+
             // Inject Arona's page bridge / Boosts / Autofill init script.
             let script = Arc::clone(&*self.init_script.read());
             if !script.is_empty() {
@@ -558,6 +587,11 @@ wrap_load_handler! {
             }
             let url = cef_userfree_to_string(&frame.url());
             check_cookie_bloat(browser.as_deref(), &url);
+
+            // Cold-loaded pages can keep a black compositor surface until clicked; poke resize.
+            if let Some(host) = browser.as_ref().and_then(|b| b.host()) {
+                host.was_resized();
+            }
 
             if let Some(b) = browser.as_ref()
                 && let Some(urls) = pending_collapse_urls().lock().remove(&b.identifier())
@@ -1179,6 +1213,15 @@ wrap_client! {
                             host.start_download(Some(&CefString::from(url.as_str())));
                         }
                     }
+                    BridgeMessage::Userscript { token, op, data } => {
+                        let _ = self.shared.tx.send(WebEvent::Userscript {
+                            tab_id: self.tab_id,
+                            url: cef_userfree_to_string(&frame.url()),
+                            token,
+                            op,
+                            data: data.to_string(),
+                        });
+                    }
                     other => dispatch_bridge_message(self.tab_id, other, &self.shared.tx),
                 }
             }
@@ -1189,9 +1232,12 @@ wrap_client! {
 
 fn dispatch_bridge_message(tab_id: TabId, msg: BridgeMessage, tx: &flume::Sender<WebEvent>) {
     let ev = match msg {
-        BridgeMessage::CosmeticQuery { .. } | BridgeMessage::Download { .. } => return,
+        BridgeMessage::CosmeticQuery { .. }
+        | BridgeMessage::Download { .. }
+        | BridgeMessage::Userscript { .. } => return,
         BridgeMessage::Peek { url, auto } => WebEvent::PeekRequested { tab_id, url, auto },
         BridgeMessage::SetupDone(choices) => WebEvent::SetupFinished { tab_id, choices },
+        BridgeMessage::HoverLink { url } => WebEvent::StatusMessage { tab_id, text: url },
         BridgeMessage::Zapped { selector, nonce } => WebEvent::ElementZapped {
             tab_id,
             selector,

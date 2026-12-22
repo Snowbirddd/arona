@@ -58,6 +58,12 @@ pub struct InstalledExtension {
     pub badge_text: Option<String>,
     #[serde(default)]
     pub badge_color: Option<u32>,
+    /// The manifest asks for the `userScripts` permission.
+    #[serde(default)]
+    pub has_user_scripts: bool,
+    /// The user turned on "Allow user scripts" for this extension.
+    #[serde(default)]
+    pub user_scripts_allowed: bool,
 }
 
 /// Normalized metadata parsed from an extension's `manifest.json` and `_locales`.
@@ -72,6 +78,9 @@ pub struct ParsedManifest {
     #[serde(default)]
     pub default_badge: Option<String>,
     pub manifest_version: u32,
+    /// `userScripts` is listed as a required or optional permission.
+    #[serde(default)]
+    pub has_user_scripts: bool,
 }
 
 /// Extension discovered inside an installed local Chromium browser profile.
@@ -161,6 +170,12 @@ pub fn parse_extension_manifest(dir: &Path) -> Result<ParsedManifest, String> {
         .or_else(|| val.pointer("/options_ui/page").and_then(|v| v.as_str()))
         .and_then(clean_rel_path);
 
+    let has_user_scripts = ["permissions", "optional_permissions"]
+        .iter()
+        .filter_map(|key| val.get(*key)?.as_array())
+        .flatten()
+        .any(|p| p.as_str() == Some("userScripts"));
+
     Ok(ParsedManifest {
         name,
         version,
@@ -170,6 +185,7 @@ pub fn parse_extension_manifest(dir: &Path) -> Result<ParsedManifest, String> {
         icon_rel_path,
         default_badge,
         manifest_version,
+        has_user_scripts,
     })
 }
 

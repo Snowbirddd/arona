@@ -524,6 +524,8 @@ impl BrowserController {
     }
 
     pub fn add_userscript(&mut self, name: String, pattern: String, js: String, cx: &mut Context<Self>) {
+        let preload = arona_core::userscript::has_header(&js)
+            .then(|| self.userscript_runtime.preload(&js));
         self.data.userscripts.push(Userscript {
             id: UserscriptId::new(),
             name,
@@ -535,6 +537,18 @@ impl BrowserController {
             enabled: true,
             js,
         });
+        if let Some(job) = preload {
+            let work = cx.background_executor().spawn(async move { job() });
+            cx.spawn(async move |this, cx| {
+                let res = work.await;
+                let _ = this.update(cx, |c, cx| {
+                    if let Err(e) = res {
+                        c.show_toast(format!("Userscript download failed: {e}"), cx);
+                    }
+                });
+            })
+            .detach();
+        }
         self.apply_boost_live_to_active_tab();
         self.mark_dirty(cx);
         self.show_toast("Userscript added", cx);
@@ -922,6 +936,30 @@ impl BrowserController {
             self.mark_dirty(cx);
             cx.notify();
         }
+    }
+
+    /// Flips Chromium's "Allow user scripts" permission for `runtime_id`. The new state is saved
+    /// once the engine confirms it.
+    pub fn toggle_extension_user_scripts(&mut self, runtime_id: String, cx: &mut Context<Self>) {
+        let profile = self.data.active_profile().clone();
+        if profile.incognito {
+            self.show_toast(
+                "Extensions are unavailable in Private/Incognito profiles",
+                cx,
+            );
+            return;
+        }
+        let Some(allowed) = self
+            .data
+            .extensions_for_profile(profile.id)
+            .into_iter()
+            .find(|e| e.runtime_id == runtime_id)
+            .map(|e| e.user_scripts_allowed)
+        else {
+            return;
+        };
+        self.engine
+            .set_extension_user_scripts(&profile.webview_profile, &runtime_id, !allowed);
     }
 
     /// Requests WebView2 to uninstall and remove `runtime_id` from the active profile.

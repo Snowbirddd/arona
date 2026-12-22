@@ -1,5 +1,57 @@
 # Changelog
 
+## Unreleased
+
+### New Features
+- **Userscripts in Boost Studio:** Scripts with a `==UserScript==` header now run with `@match`/`@include`, `@require`, `@resource`, `@grant`, `@connect` and the `GM_*` APIs. Script menu commands appear under **Script Actions**, and the name is taken from `@name` if left empty. Scripts without a header run as before.
+- **Boost Studio is back:** Restored the entry points removed in 0.4.5.
+- **Allow user scripts (Tampermonkey):** Added a button in Settings > Extensions, for the toggle Chromium does not show here.
+
+### Fixes
+- Userscript code box keeps a fixed height and scrolls inside, as do other multiline fields.
+- Extension pages are served with a correct MIME type and charset, fixing Tampermonkey pages.
+- Pages no longer stay black until clicked after loading or switching to them.
+- The hover link preview hides when the cursor leaves the link or the page, or the window loses focus.
+
+### Performance
+- Skip slow generic cosmetic selectors (`:has(...)` and substring attribute matches) that caused heavy style recalculation.
+
+### Removals & Cleanup
+- **Removed tab auto-archive.** The stored setting is kept so older versions can still read the data.
+- Removed dead code and unused dependencies across the workspace, plus `scripts/proof.py`, the sync design doc and the palette benchmark.
+
+## 0.4.5
+
+### New Features
+- **Pop Out Tab:** Open a tab in its own picture-in-picture style window from the toolbar, sidebar or context menu. It stays in the sidebar list, and clicking it focuses the window.
+- **Escape to close** Peek, extension popups, and pop-out windows.
+- **YouTube Tweaks:** Loop video, hide the playlist panel, hide watermarks, and more.
+- **Always on top:** New window toggle in Settings > General.
+
+### Ad Blocking & Performance
+- YouTube ad data is now stripped at the network level (player responses and initial page HTML).
+- Updated `adblock` to 0.13.11 and added the uBlock Origin Unbreak list.
+- Fixed a severe style-recalculation slowdown from cosmetic filter CSS.
+- Cosmetic scans now run when the page is idle, keeping painting and input responsive.
+
+### Removals
+- Removed the Boost Studio entry points.
+
+## 0.4.4
+
+### New Features
+- **Saved themes:** Save and delete named custom themes.
+- **Backdrop color** for favorite tiles and address bar pills.
+- **OLED font smoothing** toggle (grayscale text antialiasing).
+- **Google Sans** added to the UI fonts.
+- **Settings search** now scrolls to and highlights the chosen setting.
+- The updater moved to a pinned card in Settings, with an optional changelog.
+
+### Fixes & Engine
+- Migrated to gpui-ce 0.3.0.
+- Web pages now render above the app surface while the Command Bar and menus stay transparent.
+- Hardened trimming of oversized cookies.
+
 ## 0.4.3
 
 ### Animations & Motion

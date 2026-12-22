@@ -60,7 +60,7 @@ struct Palette {
     accent: Rgba,
     on_accent: Rgba,
     /// Tooltip colours (`sidebar_bg`, `border`, `text_primary`).
-    tip_rgb: (u32, u32, u32),
+    tip_rgb: (u32, u32),
 }
 
 impl Palette {
@@ -87,13 +87,13 @@ impl Palette {
             guide: t(0.136),
             accent,
             on_accent: hex_rgba(tok(|t| t.on_accent), 1.0),
-            tip_rgb: (theme.sidebar_bg, theme.border, theme.text_primary),
+            tip_rgb: (theme.sidebar_bg, theme.text_primary),
         }
     }
 
     fn tip(self, text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
-        let (bg, border, fg) = self.tip_rgb;
-        text_tooltip(text, bg, border, fg)
+        let (bg, fg) = self.tip_rgb;
+        text_tooltip(text, bg, fg)
     }
 }
 

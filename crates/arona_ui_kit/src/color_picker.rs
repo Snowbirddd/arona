@@ -180,7 +180,7 @@ pub fn render_color_picker<V: 'static>(
     let cur_s = hsv.1.clamp(0.0, 1.0);
     let cur_v = hsv.2.clamp(0.0, 1.0);
     let hover_bg = subtle_white(0.08);
-    let tip = |label: String| text_tooltip(label, theme.sidebar_bg, theme.border, theme.text_primary);
+    let tip = |label: String| text_tooltip(label, theme.sidebar_bg, theme.text_primary);
 
     // 1. Target slot pills row.
     let mut target_pills = Vec::with_capacity(ColorTarget::ALL.len());

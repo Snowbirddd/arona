@@ -14,7 +14,6 @@ mod popups;
 mod preprocess;
 mod resources;
 
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -133,34 +132,6 @@ impl AdblockEngine {
         Self::with_lists_debug(enabled, custom_rules, allowlist, filter_lists, false)
     }
 
-    pub fn with_lists_and_options(
-        enabled: bool,
-        block_popups: bool,
-        cosmetic_filtering: bool,
-        custom_rules: &[String],
-        allowlist: &[String],
-        filter_lists: &[String],
-    ) -> Self {
-        let base = if filter_lists.is_empty() {
-            CompiledBase::default_shared()
-        } else {
-            Arc::new(CompiledBase::build(filter_lists, false))
-        };
-        let overlay = Arc::new(CompiledOverlay::build(
-            enabled,
-            block_popups,
-            cosmetic_filtering,
-            custom_rules,
-            allowlist,
-        ));
-        Self {
-            base,
-            overlay,
-            source_key: 0,
-            blocked_count: AtomicU64::new(0),
-        }
-    }
-
     pub fn with_lists_debug(
         enabled: bool,
         custom_rules: &[String],
@@ -173,34 +144,25 @@ impl AdblockEngine {
         } else {
             Arc::new(CompiledBase::build(filter_lists, debug_rules))
         };
-        let overlay = Arc::new(CompiledOverlay::build(
-            enabled,
-            true,
-            true,
-            custom_rules,
-            allowlist,
-        ));
+        Self::from_base(base, enabled, custom_rules, allowlist)
+    }
+
+    fn from_base(
+        base: Arc<CompiledBase>,
+        enabled: bool,
+        custom_rules: &[String],
+        allowlist: &[String],
+    ) -> Self {
         Self {
             base,
-            overlay,
+            overlay: Arc::new(CompiledOverlay::build(enabled, true, true, custom_rules, allowlist)),
             source_key: 0,
             blocked_count: AtomicU64::new(0),
         }
     }
 
-    /// Builds `AdblockEngine` using the default `<data_dir>/filter-lists/` binary `.dat` snapshot cache.
-    pub fn with_lists_cached(
-        enabled: bool,
-        custom_rules: &[String],
-        allowlist: &[String],
-        filter_lists: &[String],
-    ) -> Self {
-        let cache_dir = crate::store::default_data_dir().join("filter-lists");
-        Self::with_lists_cached_in(&cache_dir, enabled, custom_rules, allowlist, filter_lists)
-    }
-
-    /// Like [`Self::with_lists_cached`], keyed on a cheap list `fingerprint`; `load` reads the
-    /// list text only when the compiled snapshot is missing or stale.
+    /// Builds the engine from the `<data_dir>/filter-lists/` snapshot cache, keyed on a cheap list
+    /// `fingerprint`; `load` reads the list text only when the snapshot is missing or stale.
     pub fn with_lists_cached_fp(
         enabled: bool,
         custom_rules: &[String],
@@ -210,38 +172,7 @@ impl AdblockEngine {
     ) -> Self {
         let cache_dir = crate::store::default_data_dir().join("filter-lists");
         let base = CompiledBase::load_or_build_cached_fp(&cache_dir, fingerprint, load);
-        let overlay = Arc::new(CompiledOverlay::build(enabled, true, true, custom_rules, allowlist));
-        Self {
-            base,
-            overlay,
-            source_key: 0,
-            blocked_count: AtomicU64::new(0),
-        }
-    }
-
-    /// Builds `AdblockEngine` using `cache_dir` for `engine-v1.dat` / `popup-v1.dat` snapshots.
-    /// Automatically falls back to full compile and rewrites the cache on miss, hash mismatch, or corruption.
-    pub fn with_lists_cached_in(
-        cache_dir: &Path,
-        enabled: bool,
-        custom_rules: &[String],
-        allowlist: &[String],
-        filter_lists: &[String],
-    ) -> Self {
-        let base = CompiledBase::load_or_build_cached(cache_dir, filter_lists, false);
-        let overlay = Arc::new(CompiledOverlay::build(
-            enabled,
-            true,
-            true,
-            custom_rules,
-            allowlist,
-        ));
-        Self {
-            base,
-            overlay,
-            source_key: 0,
-            blocked_count: AtomicU64::new(0),
-        }
+        Self::from_base(base, enabled, custom_rules, allowlist)
     }
 
     /// Reuses `Arc::clone(&self.base)` and recompiles only the tiny user overlay (<1 ms, zero disk I/O).
@@ -292,10 +223,6 @@ impl AdblockEngine {
         self.blocked_count.load(Ordering::Relaxed)
     }
 
-    pub fn total_blocked(&self) -> u64 {
-        self.blocked_count()
-    }
-
     pub fn is_host_allowlisted(&self, host: &str) -> bool {
         let norm = normalize_host(host);
         !norm.is_empty()
@@ -305,11 +232,6 @@ impl AdblockEngine {
 
     /// Evaluates whether a network request should be blocked.
     /// Never blocks non-HTTP(S) schemes, same-host navigations, or allowlisted pages.
-    pub fn should_block(&self, request_url: &str, page_host: &str) -> bool {
-        self.should_block_kind(request_url, page_host, RequestKind::Unknown)
-    }
-
-    /// [`Self::should_block`] with the browser-reported request type.
     pub fn should_block_kind(&self, request_url: &str, page_host: &str, kind: RequestKind) -> bool {
         matches!(
             self.check_network_decision(request_url, page_host, kind),
@@ -329,17 +251,6 @@ impl AdblockEngine {
     ) -> NetworkDecision {
         self.evaluate_network_decision(url, page_host, kind, false)
             .decision
-    }
-
-    /// Detailed variant of [`Self::check_network_decision`] that also returns the matched
-    /// filter rule string for the uBO Request Logger.
-    pub fn check_network_decision_detailed(
-        &self,
-        request_url: &str,
-        page_host: &str,
-        kind: RequestKind,
-    ) -> NetworkOutcome {
-        self.evaluate_network_decision(request_url, page_host, kind, true)
     }
 
     /// Evaluates a request and returns `(decision, matched_rule)` for Phase 5 request logging.
@@ -633,27 +544,7 @@ impl AdblockEngine {
             return String::new();
         }
         let url = format!("https://{norm}/");
-        self.cosmetic_and_scriptlets_for_url(&url).0
-    }
-
-    /// Returns Brave's `##+js(...)` scriptlet JS to inject at `document_start` for `url`.
-    pub fn scriptlets_for_url(&self, url: &str) -> String {
-        if !self.overlay.enabled {
-            return String::new();
-        }
-        if let Some(host) = extract_host(url)
-            && self.is_host_allowlisted(&host)
-        {
-            return String::new();
-        }
-        self.cosmetic_and_scriptlets_for_url(url).1
-    }
-
-    /// Returns `(cosmetic_css, scriptlet_js)` from Brave's `url_cosmetic_resources(url)`
-    /// without unconditional generic class/id CSS megasheets.
-    pub fn cosmetic_and_scriptlets_for_url(&self, url: &str) -> (String, String) {
-        let (css, script, _) = self.cosmetic_and_scriptlets_with_generichide_for_url(url);
-        (css, script)
+        self.cosmetic_and_scriptlets_with_generichide_for_url(&url).0
     }
 
     /// Returns `(cosmetic_css, scriptlet_js, generichide)` from a single Brave
@@ -696,6 +587,17 @@ mod tests {
 
     use super::preprocess::{host_matches_set, same_site};
     use super::*;
+
+    impl AdblockEngine {
+        fn should_block(&self, request_url: &str, page_host: &str) -> bool {
+            self.should_block_kind(request_url, page_host, RequestKind::Unknown)
+        }
+    }
+
+    fn cached_in(dir: &std::path::Path, fingerprint: &str, lists: &[String]) -> AdblockEngine {
+        let base = CompiledBase::load_or_build_cached_fp(dir, fingerprint, || lists.to_vec());
+        AdblockEngine::from_base(base, true, &[], &[])
+    }
 
     #[test]
     fn blocks_known_trackers_and_respects_allowlist() {
@@ -961,13 +863,13 @@ mod tests {
              firstparty.example#%#//scriptlet(\"prevent-window-open\")\n\
              firstparty.example#%#//scriptlet('set-constant', '_n_app.popunder', 'null')\n",
         );
-        let js = e.scriptlets_for_url("https://streaming.example/watch/1");
+        let js = e.cosmetic_and_scriptlets_with_generichide_for_url("https://streaming.example/watch/1").1;
         assert!(
             js.contains("window.open"),
             "nowoif scriptlet should inject: {js}"
         );
         assert!(js.contains("_pop"), "aopr scriptlet should inject: {js}");
-        assert!(e.scriptlets_for_url("https://other.example/").is_empty());
+        assert!(e.cosmetic_and_scriptlets_with_generichide_for_url("https://other.example/").1.is_empty());
 
         // First-party $popup rule + AdGuard #%#//scriptlet translation
         assert!(e.should_block_popup(
@@ -976,7 +878,7 @@ mod tests {
             true,
             false
         ));
-        let ag_js = e.scriptlets_for_url("https://firstparty.example/g/1/");
+        let ag_js = e.cosmetic_and_scriptlets_with_generichide_for_url("https://firstparty.example/g/1/").1;
         assert!(
             ag_js.contains("window.open"),
             "AdGuard prevent-window-open should inject: {ag_js}"
@@ -1075,7 +977,7 @@ mod tests {
                 other => panic!("expected JS Redirect for {url}, got {other:?}"),
             }
         }
-        let (_, script) = e.cosmetic_and_scriptlets_for_url("https://stream.example/watch");
+        let (_, script, _) = e.cosmetic_and_scriptlets_with_generichide_for_url("https://stream.example/watch");
         assert!(
             script.contains("adBreaks playerAds"),
             "json-prune-fetch-response missing"
@@ -1095,7 +997,7 @@ mod tests {
              example.com##+js(cookie-remover, tracking_id)\n\
              ||tracker.example/pixel.js$script\n";
         let e = list_engine(rules);
-        let (_, script) = e.cosmetic_and_scriptlets_for_url("https://example.com/feed");
+        let (_, script, _) = e.cosmetic_and_scriptlets_with_generichide_for_url("https://example.com/feed");
         assert!(
             script.contains("has-text"),
             "procedural :has-text should compile"
@@ -1122,18 +1024,17 @@ mod tests {
             &[],
             &[],
         );
-        let (_, script) = user.cosmetic_and_scriptlets_for_url("https://example.com/feed");
+        let (_, script, _) = user.cosmetic_and_scriptlets_with_generichide_for_url("https://example.com/feed");
         assert!(
             script.contains("adBlocked"),
             "trusted-set-constant should inject"
         );
         assert!(script.contains("tracking_id"), "cookie-remover should inject");
 
-        let outcome = e.check_network_decision_detailed(
+        let outcome = e.evaluate_network_decision(
             "https://tracker.example/pixel.js",
             "example.com",
-            RequestKind::Script,
-        );
+            RequestKind::Script, true);
         assert_eq!(outcome.decision, NetworkDecision::Block);
         assert!(
             outcome.matched_rule.is_none(),
@@ -1141,11 +1042,10 @@ mod tests {
         );
 
         let e_dbg = AdblockEngine::with_lists_debug(true, &[], &[], &[rules.to_owned()], true);
-        let dbg_out = e_dbg.check_network_decision_detailed(
+        let dbg_out = e_dbg.evaluate_network_decision(
             "https://tracker.example/pixel.js",
             "example.com",
-            RequestKind::Script,
-        );
+            RequestKind::Script, true);
         assert_eq!(dbg_out.decision, NetworkDecision::Block);
         assert!(
             dbg_out.matched_rule.is_some(),
@@ -1224,7 +1124,7 @@ mod tests {
              shop.example##+js(abort-on-property-read, ads)\n\
              shop.example##div.card:has-text(Sponsored):remove()\n",
         );
-        let (css, js) = e.cosmetic_and_scriptlets_for_url("https://www.shop.example/item");
+        let (css, js, _) = e.cosmetic_and_scriptlets_with_generichide_for_url("https://www.shop.example/item");
         assert!(
             css.contains(".shop-promo"),
             "domain-specific rule should be emitted: {css}"
@@ -1240,7 +1140,7 @@ mod tests {
         assert!(js.contains("abort-on-property-read") || js.contains("ads"));
         assert!(js.contains("Sponsored"));
 
-        let (other_css, other_js) = e.cosmetic_and_scriptlets_for_url("https://other.example/");
+        let (other_css, other_js, _) = e.cosmetic_and_scriptlets_with_generichide_for_url("https://other.example/");
         assert!(!other_css.contains(".shop-promo"));
         assert!(!other_css.contains(".generic-banner-ad"));
         assert!(!other_css.contains("#generic-ad-box"));
@@ -1401,7 +1301,7 @@ mod tests {
             let fast_delta = e.blocked_count() - before_fast;
 
             let before_det = e.blocked_count();
-            let detailed = e.check_network_decision_detailed(url, host, kind);
+            let detailed = e.evaluate_network_decision(url, host, kind, true);
             let det_delta = e.blocked_count() - before_det;
 
             assert_eq!(fast, detailed.decision, "mismatch for {url} on {host}");
@@ -1463,7 +1363,7 @@ mod tests {
         // block_popups=false disables popup blocking without touching base
         assert!(!updated.should_block_popup("https://pop-base.example/p", "news.org", true, false));
         // Trusted scriptlet allowed in overlay
-        let (_, script) = updated.cosmetic_and_scriptlets_for_url("https://news.org/");
+        let (_, script, _) = updated.cosmetic_and_scriptlets_with_generichide_for_url("https://news.org/");
         assert!(script.contains("userFlag"));
 
         // Toggling enabled=false allows everything instantly
@@ -1481,7 +1381,7 @@ mod tests {
                     site.example##.cached-cosmetic\n";
 
         // 1. Cold compile writes engine-v1.dat + popup-v1.dat + engine-v1.meta.json
-        let e1 = AdblockEngine::with_lists_cached_in(&dir, true, &[], &[], &[list.to_owned()]);
+        let e1 = cached_in(&dir, "v1", &[list.to_owned()]);
         assert!(dir.join("engine-v1.dat").is_file());
         assert!(dir.join("popup-v1.dat").is_file());
         assert!(dir.join("engine-v1.meta.json").is_file());
@@ -1495,7 +1395,7 @@ mod tests {
         assert!(e1.cosmetic_css("site.example").contains(".cached-cosmetic"));
 
         // 2. Warm reload from .dat preserves all rules
-        let e2 = AdblockEngine::with_lists_cached_in(&dir, true, &[], &[], &[list.to_owned()]);
+        let e2 = cached_in(&dir, "v1", &[list.to_owned()]);
         assert!(e2.should_block("https://cached-ad.example/a.js", "site.example"));
         assert!(e2.should_block_popup("https://cached-pop.example/p", "site.example", true, false));
         assert!(e2.is_host_allowlisted("allow-doc.example"));
@@ -1507,13 +1407,13 @@ mod tests {
 
         // 3. Corrupt engine-v1.dat triggers clean fallback recompile and heals the file
         std::fs::write(dir.join("engine-v1.dat"), b"corrupted-garbage-bytes").unwrap();
-        let e3 = AdblockEngine::with_lists_cached_in(&dir, true, &[], &[], &[list.to_owned()]);
+        let e3 = cached_in(&dir, "v1", &[list.to_owned()]);
         assert!(e3.should_block("https://cached-ad.example/a.js", "site.example"));
         assert!(std::fs::read(dir.join("engine-v1.dat")).unwrap().len() > 32);
 
-        // 4. List change invalidates hash and recompiles
+        // 4. Fingerprint change invalidates hash and recompiles
         let new_list = "||new-ad.example^\n";
-        let e4 = AdblockEngine::with_lists_cached_in(&dir, true, &[], &[], &[new_list.to_owned()]);
+        let e4 = cached_in(&dir, "v2", &[new_list.to_owned()]);
         assert!(!e4.should_block("https://cached-ad.example/a.js", "site.example"));
         assert!(e4.should_block("https://new-ad.example/a.js", "site.example"));
 
@@ -1672,10 +1572,10 @@ mod tests {
         let cache_dir =
             std::env::temp_dir().join(format!("arona_perf_dat_{}", uuid::Uuid::new_v4()));
         let t_dat_cold = std::time::Instant::now();
-        let _ = AdblockEngine::with_lists_cached_in(&cache_dir, true, &[], &[], &lists);
+        let _ = cached_in(&cache_dir, "v1", &lists);
         let dat_cold_elapsed = t_dat_cold.elapsed();
         let t_dat_warm = std::time::Instant::now();
-        let _ = AdblockEngine::with_lists_cached_in(&cache_dir, true, &[], &[], &lists);
+        let _ = cached_in(&cache_dir, "v1", &lists);
         let dat_warm_elapsed = t_dat_warm.elapsed();
         let dat_bytes = std::fs::metadata(cache_dir.join("engine-v1.dat"))
             .map(|m| m.len())
@@ -1686,7 +1586,7 @@ mod tests {
         );
 
         let t_doc_start = std::time::Instant::now();
-        let (css, js) = engine.cosmetic_and_scriptlets_for_url("https://www.amazon.com/");
+        let (css, js, _) = engine.cosmetic_and_scriptlets_with_generichide_for_url("https://www.amazon.com/");
         let doc_start_elapsed = t_doc_start.elapsed();
         println!(
             "perf_measure_real_filter_lists_amazon_payload: build={build_elapsed:?}, doc_start={doc_start_elapsed:?}, amazon_css_bytes={}, amazon_js_bytes={}",
