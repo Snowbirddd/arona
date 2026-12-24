@@ -11,8 +11,6 @@ members = [
     "crates/arona_ui",
     "crates/arona_app",
     "crates/arona_sync_server",
-    "crates/gpui_android",
-    "crates/arona_android",
 ]
 
 [workspace.package]

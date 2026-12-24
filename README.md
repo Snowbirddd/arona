@@ -8,7 +8,7 @@ A fast, zero-AI, zero-telemetry, sidebar-first desktop browser for Windows. Writ
 [GPUI](https://www.gpui.rs/) for the interface and spring-physics animation, and
 [Chromium Embedded Framework (CEF)](https://bitbucket.org/chromiumembedded/cef) for web pages.
 
-> Active development (**v0.4.6**). Primary target is Windows; an experimental Android client lives in `android/`, `crates/gpui_android`, and `crates/arona_android`.
+> Active development (**v0.4.6**). Windows only.
 >
 > **Download:** grab `AronaSetup.exe` from the [latest release](https://github.com/Snowbirddd/arona/releases/latest). Installed copies update themselves.
 
@@ -61,7 +61,6 @@ No AI features, no telemetry, and Chromium's background services are switched of
 | `crates/arona_ui` | Thin GPUI browser shell (`BrowserWindow`, `content_frame`, `sidebar`, `drawer`, inline Peek) |
 | `crates/arona_app` | The `arona` executable and bundled assets (icon, first-run setup page) |
 | `crates/arona_sync_server` | Self-hosted sync server |
-| `crates/gpui_android`, `crates/arona_android`, `android/` | Experimental Android GPUI platform & WebView client |
 | `installer/` | Self-extracting Windows installer scripts |
 | `docs/`, `PLAN.md` | Design notes and the feature plan |
 
@@ -155,11 +154,6 @@ Bump the version in `Cargo.toml`, `APP_VERSION` in `crates/arona_core/src/update
 Everything the browser stores about you lives outside the repository, in `%LOCALAPPDATA%\arc-gpui`
 (state, password vault, sync settings, cache, CEF profile). Nothing there belongs in version control, and
 `.gitignore` keeps `target/`, `dist/`, `.cef/` and any state/vault files out of git.
-
-## Android
-
-An experimental Android port lives in `android/`, `crates/gpui_android`, and `crates/arona_android` (using
-Android System WebView + JNI bridge). Windows remains the primary supported platform.
 
 ## Notes
 

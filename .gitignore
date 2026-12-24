@@ -14,11 +14,10 @@
 
 
 # --- keep personal/local and generated stuff out of the repo ---
-# Android build output + Gradle caches (contain local paths, ~100 MB)
-/android/.gradle/
-/android/build/
-/android/app/build/
-/android/local.properties
+# The Android port is kept locally and not published.
+/android/
+/crates/arona_android/
+/crates/gpui_android/
 *.apk
 *.aab
 *.jks

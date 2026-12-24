@@ -19,6 +19,3 @@ url.workspace = true
 cef.workspace = true
 tracing.workspace = true
 windows.workspace = true
-
-[target.'cfg(target_os = "android")'.dependencies]
-jni = "0.21"
