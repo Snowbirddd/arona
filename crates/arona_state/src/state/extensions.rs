@@ -121,7 +121,7 @@ impl BrowserController {
     /// filter-list subscriptions changed or haven't been loaded yet.
     pub fn sync_adblock_to_engine(&self, cx: &mut Context<Self>) {
         // Space switches etc. call this often; only rebuild when the inputs actually changed.
-        self.apply_startup_adblock_if_ready(false);
+        self.apply_startup_adblock_if_ready();
         let key = self.data.adblock_source_key();
         if self.adblock.read().source_key() == key || self.adblock_pending_key.get() == key {
             return;
@@ -161,11 +161,17 @@ impl BrowserController {
                 // already running. Otherwise the old engine stays for the whole session.
                 if c.data.adblock_source_key() != key {
                     c.sync_adblock_to_engine(cx);
-                    return;
+                } else {
+                    *c.adblock.write() = Arc::clone(&next);
+                    c.engine.update_adblock(next);
+                    c.adblock_base_loaded_key.set(built_subs_key);
+                    if let Some(tab_id) = c.adblock_reload_tab.take() {
+                        c.engine.reload(tab_id);
+                    }
                 }
-                *c.adblock.write() = Arc::clone(&next);
-                c.engine.update_adblock(next);
-                c.adblock_base_loaded_key.set(built_subs_key);
+                // Creates the views held back by `startup_adblock_pending`.
+                c.ensure_visible_views_created();
+                cx.notify();
             });
         })
         .detach();
@@ -174,6 +180,17 @@ impl BrowserController {
     /// Downloads filter lists off the UI thread. `only`: refresh just that URL/path;
     /// otherwise every enabled list (all when `force`, else only ones older than 7 days).
     pub fn refresh_filter_lists(&mut self, only: Option<String>, force: bool, cx: &mut Context<Self>) {
+        let announce = force || only.is_some();
+        self.fetch_filter_lists(only, force, announce, cx);
+    }
+
+    /// Asks every enabled list's server for changes (unchanged lists answer `304`), silently.
+    pub fn check_filter_lists_on_startup(&mut self, cx: &mut Context<Self>) {
+        arona_core::filter_lists::auto_refresh_due(Utc::now()); // hold off the periodic check
+        self.fetch_filter_lists(None, true, false, cx);
+    }
+
+    fn fetch_filter_lists(&mut self, only: Option<String>, force: bool, announce: bool, cx: &mut Context<Self>) {
         let now = Utc::now();
         let subs: Vec<_> = self
             .data
@@ -188,14 +205,17 @@ impl BrowserController {
         if subs.is_empty() {
             return;
         }
-        if force || only.is_some() {
+        if announce {
             self.show_toast(format!("Updating {} filter list(s)…", subs.len()), cx);
         }
         let (tx, rx) = flume::bounded(1);
         std::thread::spawn(move || {
             let res: Vec<_> = subs
-                .iter()
-                .map(|s| (s.url.clone(), arona_core::filter_lists::download(s)))
+                .into_iter()
+                .map(|mut s| {
+                    let r = arona_core::filter_lists::fetch_and_cache(&mut s);
+                    (s, r)
+                })
                 .collect();
             let _ = tx.send(res);
         });
@@ -203,14 +223,16 @@ impl BrowserController {
             if let Ok(res) = rx.recv_async().await {
                 let _ = this.update(cx, |c, cx| {
                     let mut errors = Vec::new();
-                    for (url, r) in res {
+                    for (new, r) in res {
                         match r {
-                            Ok(count) => {
+                            Ok(_) => {
                                 if let Some(s) =
-                                    c.data.filter_subscriptions.iter_mut().find(|s| s.url == url)
+                                    c.data.filter_subscriptions.iter_mut().find(|s| s.url == new.url)
                                 {
-                                    s.rule_count = count;
-                                    s.last_updated = Some(Utc::now());
+                                    s.rule_count = new.rule_count;
+                                    s.last_updated = new.last_updated;
+                                    s.etag = new.etag;
+                                    s.last_modified = new.last_modified;
                                 }
                             }
                             Err(e) => errors.push(e),
@@ -219,7 +241,7 @@ impl BrowserController {
                     c.sync_adblock_to_engine(cx);
                     c.apply_boost_live_to_active_tab();
                     c.mark_dirty(cx);
-                    if force || only.is_some() {
+                    if announce {
                         match errors.first() {
                             Some(e) => c.show_toast(format!("Filter list update failed: {e}"), cx),
                             None => c.show_toast("Filter lists updated", cx),
@@ -272,6 +294,25 @@ impl BrowserController {
         self.apply_boost_live_to_active_tab();
         self.mark_dirty(cx);
         cx.notify();
+    }
+
+    /// Sets the blocking level for the site `host` shown in `tab_id` and reloads that tab.
+    pub fn set_site_block_level(
+        &mut self,
+        tab_id: TabId,
+        host: &str,
+        level: arona_core::site_controls::BlockLevel,
+        cx: &mut Context<Self>,
+    ) {
+        if self.data.adblock_extra.level_for(host) == level {
+            return;
+        }
+        self.update_adblock_extra(|e| e.set_site_level(host, level), cx);
+        if self.adblock_pending_key.get() != 0 {
+            self.adblock_reload_tab.set(Some(tab_id));
+        } else if self.engine.has_view(tab_id) {
+            self.engine.reload(tab_id);
+        }
     }
 
     pub fn blocked_count_for_tab(&self, tab_id: TabId) -> usize {
@@ -1131,44 +1172,5 @@ impl BrowserController {
         self.apply_site_controls_to_open_tabs();
         self.mark_dirty(cx);
         cx.notify();
-    }
-
-    /// Toggles a curated AdGuard / EasyList preset filter subscription, adding and downloading it on first enable.
-    pub fn toggle_preset_filter_list(
-        &mut self,
-        name: &str,
-        url: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let now_enabled = if let Some(sub) = self
-            .data
-            .filter_subscriptions
-            .iter_mut()
-            .find(|s| s.url == url)
-        {
-            sub.enabled = !sub.enabled;
-            sub.enabled
-        } else {
-            self.data
-                .filter_subscriptions
-                .push(arona_core::filter_lists::FilterSubscription::new(
-                    name, url, true,
-                ));
-            true
-        };
-        self.sync_adblock_to_engine(cx);
-        self.mark_dirty(cx);
-        cx.notify();
-        if now_enabled {
-            let needs_fetch = self
-                .data
-                .filter_subscriptions
-                .iter()
-                .find(|s| s.url == url)
-                .is_some_and(|s| s.load_cached().is_none() || s.last_updated.is_none());
-            if needs_fetch {
-                self.refresh_filter_lists(Some(url.to_owned()), true, cx);
-            }
-        }
     }
 }

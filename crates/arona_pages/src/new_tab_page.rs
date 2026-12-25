@@ -178,7 +178,7 @@ pub fn render_new_tab_page(
         } else {
             subtle_white(0.10)
         })
-        .bg(hex_rgba(theme.surface_bg, 0.85))
+        .bg(hex_rgba(theme.surface_bg, (0.85 * crate::theme_util::surface_alphas().3).clamp(0.14, 0.85)))
         .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
             let m = &ev.keystroke.modifiers;
             if (m.control || m.platform)
@@ -347,7 +347,7 @@ pub fn render_new_tab_page(
         .items_center()
         .justify_center()
         .overflow_hidden()
-        .bg(frame_gpui)
+        .when(frame_bg.a >= 0.99, |d| d.bg(frame_gpui))
         .px(px(if crate::is_compact(window) { 14. } else { 28. }))
         .py(px(24.))
         .child(

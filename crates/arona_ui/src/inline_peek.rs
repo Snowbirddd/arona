@@ -111,7 +111,7 @@ pub fn render_inline_peek_overlay(
     // Touch: as tall as the header allows (the web view below it is placed in arona_state).
     let btn = if win.touch_ui { INLINE_PEEK_HEADER_HEIGHT } else { 24.0 };
 
-    let frame_gpui = to_gpui_rgba(frame_bg);
+    let frame_gpui = to_gpui_rgba(frame_bg.with_alpha(1.0));
     let accent_rim_glow = to_gpui_rgba(accent.with_alpha(0.18));
     let copy_url = url.clone();
     let tip = |s: &'static str| text_tooltip(s, theme.surface_bg, theme.text_primary);

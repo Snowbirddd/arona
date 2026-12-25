@@ -14,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.6"
+version = "0.4.7"
 edition = "2024"
 license = "MIT"
 
@@ -55,7 +55,7 @@ windows = { version = "0.62", features = [
 windows-core = "0.62"
 raw-window-handle = "0.6"
 
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 aes-gcm = "0.10"
 aes = "0.8"
 cbc = "0.1"
@@ -64,7 +64,7 @@ pbkdf2 = "0.12"
 hmac = "0.12"
 sha1 = "0.10"
 sha2 = "0.10"
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 base64 = "0.23"
 flate2 = "1"
 rfd = "0.18"
@@ -77,7 +77,7 @@ psl = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "7"
-parking_lot = "0.12"
+parking_lot = "0.13"
 flume = "0.12"
 boringtun = { version = "0.7", default-features = false }
 smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-dns", "socket-tcp", "socket-dns"] }

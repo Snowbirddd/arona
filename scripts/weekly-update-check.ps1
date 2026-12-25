@@ -26,28 +26,14 @@ foreach ($line in $main -split "`r?`n") {
     }
 }
 
-# CEF is held on 150 (owner decision, 2026-12-07): official newer builds lack the H.264/AAC codecs.
-# Stay until a codec-enabled 158 or newer exists. OBS publishes such builds from "<branch>_obsproject".
-$obsBase = 7871  # Chromium 150
-$held = "- **cef**: stay on 150 until a build with video codecs exists for 158 or newer."
-$needs.RemoveAll({ param($n) $n.StartsWith('- **cef**') }) | Out-Null
-$refs = & git ls-remote --heads https://github.com/obsproject/cef '*_obsproject' 2>$null
-if ($LASTEXITCODE -eq 0 -and $refs) {
-    $newest = ($refs | ForEach-Object { if ($_ -match 'refs/heads/(\d+)_obsproject$') { [int]$Matches[1] } } | Measure-Object -Maximum).Maximum
-    if ($newest -gt $obsBase) {
-        $needs.Insert(0, "- **cef**: OBS now has branch $newest (newer than 150). Check that its build plays H.264/AAC before updating.")
-    }
-} else {
-    $failed.Add('OBS CEF branches')
-}
-
 # 2. The other direct crates: report only versions Cargo.toml would not pick up by itself.
 $cargoToml = Get-Content -LiteralPath (Join-Path $RepoRoot 'Cargo.toml') -Raw
 $section = [regex]::Match($cargoToml, '(?ms)^\[workspace\.dependencies\](.*?)(^\[(?!workspace\.dependencies)|\z)').Groups[1].Value
-$covered = 'cef', 'adblock', 'rusqlite', 'windows'
+$covered = 'cef', 'gpui', 'adblock', 'rusqlite', 'windows'
 foreach ($m in [regex]::Matches($section, '(?m)^([A-Za-z0-9_-]+)\s*=\s*(?:"([^"]+)"|\{[^\r\n]*?\bversion\s*=\s*"([^"]+)")')) {
     $name = $m.Groups[1].Value
     if ($covered -contains $name) { continue }
+    if ($m.Value -match 'package\s*=\s*"([^"]+)"') { $name = $Matches[1] }  # renamed dependency
     $current = $m.Groups[2].Value + $m.Groups[3].Value
     try {
         $info = Invoke-RestMethod -Uri "https://crates.io/api/v1/crates/$name" -Headers @{ 'User-Agent' = 'dependency-check' } -TimeoutSec 20
@@ -71,8 +57,8 @@ Pop-Location
 $compatibleUpdates = @($dry | Where-Object { $_ -match '^\s*Updating \S+ v\S+ -> v\S+' } | ForEach-Object { $_.Trim() -replace '^Updating ', '- ' })
 if (-not $cargoOk) { $failed.Add('cargo update --dry-run') }
 
-# Other updates held back on purpose (decided 2026-12-07): listed under "On hold" with the CEF
-# line above, and they do not raise a notification. CEF itself is handled by the OBS check above.
+# Other updates held back on purpose (decided 2026-12-07): listed under "On hold" and they do not
+# raise a notification.
 $why = @{
     'windows'      = 'large code change, and it has to match the GPUI and CEF versions'
     'windows-core' = 'moves together with windows'
@@ -81,7 +67,6 @@ foreach ($crypto in 'aes-gcm', 'aes', 'cbc', 'des', 'pbkdf2', 'hmac', 'sha1', 's
     $why[$crypto] = 'protects saved passwords and sync; update the set together, with care'
 }
 $onHold = New-Object System.Collections.Generic.List[string]
-$onHold.Add($held)
 foreach ($entry in @($needs)) {
     if ($entry -match '^- \*\*([^*]+)\*\*' -and $why.ContainsKey($Matches[1])) {
         $onHold.Add("$entry (held: $($why[$Matches[1]]))")
@@ -96,7 +81,7 @@ $lines.Add("Checked $(Get-Date -Format 'yyyy-MM-dd HH:mm'). Nothing was changed.
 $lines.Add('')
 $lines.Add('## On hold')
 $lines.Add('')
-$onHold | ForEach-Object { $lines.Add($_) }
+if ($onHold.Count) { $onHold | ForEach-Object { $lines.Add($_) } } else { $lines.Add('Nothing.') }
 $lines.Add('')
 $lines.Add('## Needs updating')
 $lines.Add('')

@@ -181,6 +181,8 @@ enum State {
     Resolving(dns::QueryHandle, u16),
     Connecting(SocketHandle),
     Piping(SocketHandle),
+    /// Terminal state after a DNS query handle has already been freed by `get_query_result`.
+    Closed,
 }
 
 struct Conn {
@@ -292,11 +294,14 @@ fn run(
             let alive = step(c, &mut iface, &mut sockets, dns_h, &mut next_port, &mut busy);
             if !alive {
                 match c.state {
+                    State::Resolving(h, _) => {
+                        sockets.get_mut::<dns::Socket>(dns_h).cancel_query(h);
+                    }
                     State::Connecting(h) | State::Piping(h) => {
                         sockets.get_mut::<tcp::Socket>(h).abort();
                         sockets.remove(h);
                     }
-                    _ => {}
+                    State::Handshake | State::Closed => {}
                 }
             }
             alive
@@ -390,12 +395,30 @@ fn step(
         State::Resolving(h, port) => {
             let dns = sockets.get_mut::<dns::Socket>(dns_h);
             match dns.get_query_result(h) {
-                Err(dns::GetQueryResultError::Pending) => true,
+                Err(dns::GetQueryResultError::Pending) => {
+                    let mut tmp = [0u8; 1];
+                    match c.client.peek(&mut tmp) {
+                        Ok(0) => false,
+                        Err(e)
+                            if e.kind() == ErrorKind::WouldBlock
+                                || e.kind() == ErrorKind::Interrupted =>
+                        {
+                            true
+                        }
+                        Err(_) => false,
+                        Ok(_) => true,
+                    }
+                }
                 Err(_) => {
+                    // `get_query_result` already freed the DNS query slot.
+                    c.state = State::Closed;
                     reply(&mut c.client, 4);
                     false
                 }
                 Ok(addrs) => {
+                    // `get_query_result` already freed the DNS query slot; leave `Resolving`
+                    // before any failure path so `retain_mut` never double-cancels `h`.
+                    c.state = State::Closed;
                     let ip = addrs.iter().find_map(|a| match a {
                         IpAddress::Ipv4(v4) => Some(*v4),
                     });
@@ -465,6 +488,7 @@ fn step(
             }
             true
         }
+        State::Closed => false,
     }
 }
 
@@ -548,12 +572,16 @@ fn direct_inner(c: &mut TcpStream) -> std::io::Result<()> {
     c.set_read_timeout(None)?;
     let (mut c2, mut up2) = (c.try_clone()?, up.try_clone()?);
     let mut up = up;
-    std::thread::spawn(move || {
-        let _ = std::io::copy(&mut up2, &mut c2);
-        let _ = c2.shutdown(std::net::Shutdown::Both);
-    });
+    let rx_thread = std::thread::Builder::new()
+        .name("arona-direct-rx".into())
+        .spawn(move || {
+            let _ = std::io::copy(&mut up2, &mut c2);
+            let _ = c2.shutdown(std::net::Shutdown::Both);
+        })?;
     let _ = std::io::copy(c, &mut up);
     let _ = up.shutdown(std::net::Shutdown::Both);
+    let _ = c.shutdown(std::net::Shutdown::Both);
+    let _ = rx_thread.join();
     Ok(())
 }
 

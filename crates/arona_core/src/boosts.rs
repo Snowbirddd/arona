@@ -1068,7 +1068,21 @@ if (window === window.top) {
 }
 "#;
 
+const INIT_SCRIPT_HOST_TAG: &str = "// arona-host:";
+
+/// Whether an init script from [`compile_init_script`] was built for `host` (the
+/// `extract_host` of the page URL, or "" when it has none). Untagged scripts match any host.
+/// A tab's stored script can still be the previous site's when a new page starts loading,
+/// and running it there would apply that site's Boost and lock out the right one.
+pub fn init_script_matches_host(script: &str, host: &str) -> bool {
+    script
+        .strip_prefix(INIT_SCRIPT_HOST_TAG)
+        .and_then(|rest| rest.split_once('\n'))
+        .is_none_or(|(tagged, _)| tagged == host)
+}
+
 /// Compiles the full document-start script injected via `AddScriptToExecuteOnDocumentCreated`.
+/// The first line tags the host it was built for; see [`init_script_matches_host`].
 pub fn compile_init_script(
     host: &str,
     boost: Option<&Boost>,
@@ -1128,7 +1142,8 @@ if (document.readyState === 'loading') {{
     let host_json = json!(host).to_string();
 
     format!(
-        r#"(() => {{
+        r#"{INIT_SCRIPT_HOST_TAG}{host}
+(() => {{
 window.__arcAutoPeek = {auto_peek};
 if (window.__arcBridgeInstalled) return;
 window.__arcBridgeInstalled = true;
@@ -2408,6 +2423,17 @@ mod tests {
         assert!(js.contains("Exit Reader (Alt+R)"));
         assert!(!js.contains("fetch("));
         assert!(!js.contains("XMLHttpRequest"));
+    }
+
+    #[test]
+    fn init_script_is_gated_to_its_host() {
+        let init = compile_init_script("example.com", None, "", &[], false, false);
+        assert!(init_script_matches_host(&init, "example.com"));
+        assert!(!init_script_matches_host(&init, "other.com"));
+        assert!(!init_script_matches_host(&init, ""));
+        let blank = compile_init_script("", None, "", &[], false, false);
+        assert!(init_script_matches_host(&blank, ""));
+        assert!(init_script_matches_host("console.log(1)", "any.com"));
     }
 
     #[test]

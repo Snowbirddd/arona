@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.4.7
+
+### New Features
+- **Blocking levels:** Choose how strict the ad blocker is, for all sites or per site (shield icon). Light blocks trackers only, Standard leaves each site's own content alone so fewer sites break, Strict blocks as before and stays the default.
+- **Transparent and Frosted Glass windows:** New window background options in Settings > Appearance, with adjustable opacity and frost. Off by default.
+- **Unload inactive tabs:** New option in Settings > Performance. Off by default.
+
+### Ad Blocking
+- Ad and tracker lists are now built in as one "Arona Filters" set, always on, including HaGeZi Multi PRO and h1toru's list.
+- More tracker and ad hosts are blocked out of the box (Quantcast, PostHog, RudderStack, Klaviyo, Dynamic Yield and others).
+- Filter lists are checked for updates at every start; unchanged lists are not downloaded again.
+- Ad blocking scripts and hiding rules now also apply inside embedded frames such as video players, and one video pre-roll ad source gets an empty reply.
+- Pages opened right after start or after switching profiles now wait until the ad blocker is ready.
+- Fixed YouTube ad stripping not applying to video pages.
+
+### Fixes
+- Pages that stayed black until clicked or resized now draw on their own.
+- Fixed one site's Boost script running on the next site.
+- Userscript files are no longer deleted when the saved workspace cannot be read.
+- The updater only accepts full installers from Arona's own release page.
+- VPN: connections that close during a name lookup are cleaned up.
+
+### Performance
+- Back and Forward restore pages from cache instead of reloading them.
+- No more freeze at startup while ad-block rules rebuild.
+- The loading spinner no longer redraws the window at full refresh rate; History and Downloads pages do less work.
+- Closing a tab no longer pushes other pages out of memory.
+- Userscript code is stored in separate files, so saving while browsing writes much less. A one-time backup is kept as `state.json.pre-script-files`.
+- Lighter ad hiding and site tweaks on scrolling feeds.
+
 ## 0.4.6
 
 ### New Features

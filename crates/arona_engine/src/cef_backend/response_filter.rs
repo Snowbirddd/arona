@@ -66,7 +66,7 @@ fn is_youtube_ad_json_url(url: &str) -> bool {
     })
 }
 
-fn is_youtube_html_url(url: &str) -> bool {
+pub(super) fn is_youtube_html_url(url: &str) -> bool {
     is_youtube_host(url).is_some_and(|parsed| {
         let path = parsed.path();
         path.starts_with("/watch") || path.starts_with("/shorts") || path.starts_with("/embed")
@@ -520,6 +520,12 @@ fn prune_youtube_html(bytes: &[u8]) -> Vec<u8> {
 /// Removes top-level YouTube ad payload keys from `youtubei/v1/{player,next}` JSON responses
 /// (mirroring uBlock Origin's `json-prune` before page scripts read them).
 fn prune_youtube_ad_json(bytes: &[u8]) -> Vec<u8> {
+    // Most player/next responses carry no ads: skip the full parse and re-serialize.
+    let has_ad_key = std::str::from_utf8(bytes)
+        .is_ok_and(|text| YOUTUBE_AD_JSON_KEYS.iter().any(|k| text.contains(k)));
+    if !has_ad_key {
+        return bytes.to_vec();
+    }
     let Ok(mut val) = serde_json::from_slice::<serde_json::Value>(bytes) else {
         return bytes.to_vec();
     };

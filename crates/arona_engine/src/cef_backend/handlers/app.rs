@@ -15,11 +15,13 @@ pub(super) const BRIDGE_MSG_NAME: &str = "arona_bridge";
 pub(super) const SCRIPTLET_MSG_NAME: &str = "arona_scriptlets";
 
 const BASE_ENABLED_FEATURES: &str = "OverlayScrollbar,FluentOverlayScrollbar,\
-    CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,\
+    IntensiveWakeUpThrottling,\
     DocumentPictureInPictureAPI";
 
-const BASE_DISABLED_FEATURES: &str = "AutofillServerCommunication,OptimizationHints,MediaRouter,\
-    PasswordManagerOnboarding,BackForwardCache,SegmentationPlatform,\
+// CalculateNativeWinOcclusion: it wrongly decides embedded page windows are covered and stops
+// drawing them, leaving a black page until a click or resize.
+const BASE_DISABLED_FEATURES: &str = "CalculateNativeWinOcclusion,AutofillServerCommunication,OptimizationHints,MediaRouter,\
+    PasswordManagerOnboarding,SegmentationPlatform,\
     OptimizationGuideModelDownloading,OptimizationTargetPrediction,PrivacySandboxSettings4,\
     InterestFeedV2,SafeBrowsing,Translate,LensStandalone,SpeechSynthesis,\
     CompressionDictionaryTransport";
@@ -188,7 +190,8 @@ const BLOCKED_ELEMENT_COLLAPSER_JS: &str = r#"(() => {
 /// Lightweight on-demand generic cosmetic injector (~1.5 KB): collects unseen DOM
 /// `class` tokens and `id`s on `DOMContentLoaded` and `MutationObserver` (skipping
 /// hidden tabs), queries the browser process in idle batches of up to 256, and
-/// appends returned CSS into `<style id="__arona_cosmetic_css">`.
+/// puts each batch's CSS in its own `<style data-arona-generic>` so Blink parses only the
+/// new rules instead of re-parsing one ever-growing sheet.
 const ON_DEMAND_GENERIC_COSMETICS_JS: &str = r#"(() => {
   'use strict';
   if (window.__aronaAppendCosmeticCss) return;
@@ -196,13 +199,10 @@ const ON_DEMAND_GENERIC_COSMETICS_JS: &str = r#"(() => {
     if (!css) return;
     const parent = document.head || document.documentElement;
     if (!parent) return;
-    let s = document.getElementById('__arona_cosmetic_css');
-    if (!s) {
-      s = document.createElement('style');
-      s.id = '__arona_cosmetic_css';
-      parent.appendChild(s);
-    }
-    s.appendChild(document.createTextNode('\n' + css));
+    const s = document.createElement('style');
+    s.dataset.aronaGeneric = '';
+    s.textContent = css;
+    parent.appendChild(s);
   };
   const seenClasses = new Set();
   const seenIds = new Set();
@@ -346,8 +346,8 @@ pub(super) fn build_document_start_bundle(adblock: &AdblockEngine, url: &str) ->
         BLOCKED_ELEMENT_COLLAPSER_JS.len() + ON_DEMAND_GENERIC_COSMETICS_JS.len() + 1024,
     );
     bundle.push_str(
-        "(() => { if (window.__aronaScriptletsRan === location.href) return; \
-         window.__aronaScriptletsRan = location.href;\n",
+        "(() => { if (window.__aronaScriptletsRan === document) return; \
+         window.__aronaScriptletsRan = document;\n",
     );
     bundle.push_str(BLOCKED_ELEMENT_COLLAPSER_JS);
     bundle.push('\n');

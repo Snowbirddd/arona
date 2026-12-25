@@ -50,7 +50,6 @@ const DEFAULT_BLOCK_DOMAINS: &[&str] = &[
     "pixel.facebook.com",
     "ads-twitter.com",
     "analytics.twitter.com",
-    "ads.tiktok.com",
     "analytics.tiktok.com",
     "ads.linkedin.com",
     "snap.licdn.com",
@@ -142,6 +141,46 @@ const DEFAULT_BLOCK_DOMAINS: &[&str] = &[
     "zeroredirect1.com",
 ];
 
+/// Blocked on other sites only (`$third-party`): most belong to services people also visit
+/// directly, and e.g. instagram.com needs `i.instagram.com` itself.
+const DEFAULT_BLOCK_THIRD_PARTY: &[&str] = &[
+    "servicer.mgid.com",
+    "inmobi.com",
+    "ironsource.mobi",
+    "s.youtube.com",
+    "tagmanager.google.com",
+    "quantcast.com",
+    "eu.posthog.com",
+    "rudderstack.com",
+    "graph.facebook.com",
+    "graph.instagram.com",
+    "i.instagram.com",
+    "widgets.pinterest.com",
+    "xp.apple.com",
+    "ngfts.lge.com",
+    "settings-win.data.microsoft.com",
+    "redirect.viglink.com",
+    "cdn.dynamicyield.com",
+    "st.dynamicyield.com",
+    "clientstream.launchdarkly.com",
+    "click.mailchimp.com",
+    "widget.intercom.io",
+    "static.klaviyo.com",
+    "dai.google.com",
+    "bea4.v.fwmrm.net",
+    "2975c.v.fwmrm.net",
+    // uBO cancels a plain `||ads.tiktok.com^` with `$badfilter`; this form is not affected.
+    "ads.tiktok.com",
+];
+
+/// Built-in rules that need more than a domain.
+const DEFAULT_EXTRA_RULES: &[&str] = &[
+    // Video pre-rolls: an empty VAST reply lets the player go straight to the video.
+    "||adtng.com/get/$xmlhttprequest,redirect=noopvast-2.0",
+    // `important`: uBO allows this host's video requests.
+    "||vid.connatix.com^$third-party,important",
+];
+
 /// Default conservative cosmetic selectors that hide common ad containers cleanly.
 pub(crate) const DEFAULT_COSMETIC_SELECTORS: &[&str] = &[
     "ins.adsbygoogle",
@@ -165,6 +204,8 @@ pub(crate) struct CompiledBase {
     pub(crate) popup_engine: BraveEngine,
     pub(crate) allowlisted_hosts: HashSet<String>,
     pub(crate) response_header_rules: Vec<ResponseHeaderRule>,
+    /// Contains the built-in ad domains and selectors (`false` for the trackers-only engine).
+    pub(crate) builtin: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -185,6 +226,10 @@ impl CompiledBase {
     }
 
     pub(crate) fn build(filter_lists: &[String], debug_rules: bool) -> Self {
+        Self::build_with(filter_lists, debug_rules, true)
+    }
+
+    fn build_with(filter_lists: &[String], debug_rules: bool, builtin: bool) -> Self {
         let mut filter_set = FilterSet::new(debug_rules);
         let mut popup_set = FilterSet::new(debug_rules);
         let mut popup_rules: Vec<String> = Vec::new();
@@ -197,10 +242,14 @@ impl CompiledBase {
         let builtin_text: String = DEFAULT_BLOCK_DOMAINS
             .iter()
             .map(|d| format!("||{d}^"))
+            .chain(DEFAULT_BLOCK_THIRD_PARTY.iter().map(|d| format!("||{d}^$third-party")))
             .chain(DEFAULT_COSMETIC_SELECTORS.iter().map(|s| format!("##{s}")))
+            .chain(DEFAULT_EXTRA_RULES.iter().map(|r| (*r).to_owned()))
             .collect::<Vec<_>>()
             .join("\n");
-        filter_set.add_filter_list(builtin_text, opts);
+        if builtin {
+            filter_set.add_filter_list(builtin_text, opts);
+        }
 
         // 2. Subscribed filter lists (uBlock Origin, AdGuard, EasyList, EasyPrivacy, etc.)
         for list_text in filter_lists {
@@ -227,6 +276,7 @@ impl CompiledBase {
             popup_engine,
             allowlisted_hosts,
             response_header_rules,
+            builtin,
         }
     }
 
@@ -238,25 +288,53 @@ impl CompiledBase {
         fingerprint: &str,
         load: impl FnOnce() -> Vec<String>,
     ) -> Arc<Self> {
+        Self::load_or_build_named(cache_dir, "", true, fingerprint, load)
+    }
+
+    /// Same as [`Self::load_or_build_cached_fp`] for the trackers-only engine
+    /// (`light-engine-v1.dat`), without the built-in ad domains and selectors.
+    pub(crate) fn load_or_build_light(
+        cache_dir: &Path,
+        fingerprint: &str,
+        load: impl FnOnce() -> Vec<String>,
+    ) -> Arc<Self> {
+        Self::load_or_build_named(cache_dir, "light-", false, fingerprint, load)
+    }
+
+    fn load_or_build_named(
+        cache_dir: &Path,
+        prefix: &str,
+        builtin: bool,
+        fingerprint: &str,
+        load: impl FnOnce() -> Vec<String>,
+    ) -> Arc<Self> {
         let mut hasher = Sha256::new();
         hasher.update(BASE_CACHE_SCHEMA_VERSION.to_le_bytes());
+        // A changed built-in list must not be hidden by an older snapshot.
+        for rule in DEFAULT_BLOCK_DOMAINS
+            .iter()
+            .chain(DEFAULT_BLOCK_THIRD_PARTY)
+            .chain(DEFAULT_EXTRA_RULES)
+        {
+            hasher.update(rule.as_bytes());
+        }
         hasher.update(b"fp:");
         hasher.update(fingerprint.as_bytes());
         let lists_hash = hex_digest(&hasher.finalize());
-        let engine_path = cache_dir.join("engine-v1.dat");
-        let popup_path = cache_dir.join("popup-v1.dat");
-        let meta_path = cache_dir.join("engine-v1.meta.json");
+        let engine_path = cache_dir.join(format!("{prefix}engine-v1.dat"));
+        let popup_path = cache_dir.join(format!("{prefix}popup-v1.dat"));
+        let meta_path = cache_dir.join(format!("{prefix}engine-v1.meta.json"));
 
         if let Some(loaded) =
             Self::try_load_cached(&meta_path, &engine_path, &popup_path, &lists_hash)
         {
-            return Arc::new(loaded);
+            return Arc::new(Self { builtin, ..loaded });
         }
         let lists = load();
-        if lists.is_empty() {
+        if lists.is_empty() && builtin {
             return Self::default_shared();
         }
-        let compiled = Self::build(&lists, false);
+        let compiled = Self::build_with(&lists, false, builtin);
         Self::write_cache(&compiled, &meta_path, &engine_path, &popup_path, lists_hash);
         Arc::new(compiled)
     }
@@ -294,6 +372,7 @@ impl CompiledBase {
             popup_engine,
             allowlisted_hosts: meta.allowlisted_hosts.into_iter().collect(),
             response_header_rules: meta.response_header_rules,
+            builtin: true,
         })
     }
 

@@ -11,7 +11,7 @@ mod ui_handlers;
 
 pub(super) use app::AronaCefApp;
 pub(super) use network::AronaRequestContextHandler;
-pub(super) use ui_handlers::AronaCefClient;
+pub(super) use ui_handlers::{AronaCefClient, run_init_script};
 
 #[cfg(test)]
 mod setup_message_tests {

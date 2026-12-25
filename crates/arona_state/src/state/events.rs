@@ -284,7 +284,6 @@ impl BrowserController {
                         self.tab_init_script_hashes.remove(&closed_id);
                         self.engine.close_view(closed_id);
                         self.mark_dirty(cx);
-                        self.apply_startup_adblock_if_ready(true);
                 self.ensure_visible_views_created();
                         self.show_toast("Tab closed (Ctrl+Shift+T to reopen)", cx);
                     }
@@ -292,7 +291,6 @@ impl BrowserController {
                         self.mru_tabs.retain(|&id| id != tid);
                         self.tab_init_script_hashes.remove(&tid);
                         self.mark_dirty(cx);
-                        self.apply_startup_adblock_if_ready(true);
                 self.ensure_visible_views_created();
                         cx.notify();
                     }
@@ -325,7 +323,6 @@ impl BrowserController {
                 if let Some(new_id) = self.data.duplicate_tab(tid) {
                     self.record_mru(new_id);
                     self.mark_dirty(cx);
-                    self.apply_startup_adblock_if_ready(true);
                 self.ensure_visible_views_created();
                     cx.notify();
                 }
@@ -928,8 +925,8 @@ impl BrowserController {
                     }
                     self.engine.list_extensions(&wv_profile);
                 }
-                self.apply_startup_adblock_if_ready(true);
                 self.ensure_visible_views_created();
+                self.wait_for_startup_adblock(cx);
                 cx.notify();
             }
             WebEvent::EnvironmentError(err) => {
@@ -998,7 +995,10 @@ impl BrowserController {
             }
             WebEvent::UrlChanged { tab_id, url } => {
                 if let Some(peek) = self.peek_sessions.get_mut(&tab_id) {
-                    peek.url = url;
+                    peek.url = url.clone();
+                    // Page scripts only run on the host they were built for.
+                    let init = self.build_init_script_for_url(&url);
+                    self.engine.update_init_script(tab_id, &init);
                 } else if let Some(tab) = self.data.tabs.get_mut(&tab_id) {
                     let url_changed = tab.url != url;
                     tab.url = url.clone();

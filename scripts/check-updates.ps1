@@ -182,7 +182,7 @@ function Get-CargoDepValue {
 }
 
 $curCefCrate = Get-CargoDepValue -Text $cargoText -DepName 'cef'      -Field 'version'
-$curGpuiRev  = Get-CargoDepValue -Text $cargoText -DepName 'gpui'     -Field 'rev'
+$curGpui     = Get-CargoDepValue -Text $cargoText -DepName 'gpui'     -Field 'version'
 $curAdblock  = Get-CargoDepValue -Text $cargoText -DepName 'adblock'  -Field 'version'
 $curRusqlite = Get-CargoDepValue -Text $cargoText -DepName 'rusqlite' -Field 'version'
 $curWindows  = Get-CargoDepValue -Text $cargoText -DepName 'windows'  -Field 'version'
@@ -279,41 +279,9 @@ $rows.Add([PSCustomObject]@{
     Source     = $rustNotes
 })
 
-# 3c. GPUI (zed-industries/zed)
-$curGpuiShort = $curGpuiRev
-if ($curGpuiRev.Length -ge 12) {
-    $curGpuiShort = $curGpuiRev.Substring(0, 12)
-}
-$latestGpui = 'error'
-$gpuiStatus = 'unknown'
-$gpuiNotes  = 'zed-industries/zed'
-try {
-    $zedCommit = Invoke-GitHubJson -ApiPath 'repos/zed-industries/zed/commits/main' -UseGh $useGh
-    $zedRel    = Get-GitHubLatestRelease -OwnerRepo 'zed-industries/zed' -UseGh $useGh
-    $latestSha = [string]$zedCommit.sha
-    $latestShort = $latestSha
-    if ($latestSha.Length -ge 12) {
-        $latestShort = $latestSha.Substring(0, 12)
-    }
-    $latestGpui = "$latestShort ($($zedRel.Tag))"
-    if ($curGpuiRev -eq $latestSha) {
-        $gpuiStatus = 'up-to-date'
-    } else {
-        $gpuiStatus = 'pinned-rev'
-    }
-} catch {
-    $gpuiNotes = "Query failed: $($_.Exception.Message)"
-}
-$rows.Add([PSCustomObject]@{
-    Dependency = 'gpui'
-    Current    = $curGpuiShort
-    Latest     = $latestGpui
-    Status     = $gpuiStatus
-    Source     = $gpuiNotes
-})
-
-# 3d. Crates.io dependencies (adblock, rusqlite, windows)
+# 3c. Crates.io dependencies (gpui-ce, adblock, rusqlite, windows)
 $crateSpecs = @(
+    @{ Name = 'gpui-ce';  Current = $curGpui },
     @{ Name = 'adblock';  Current = $curAdblock },
     @{ Name = 'rusqlite'; Current = $curRusqlite },
     @{ Name = 'windows';  Current = $curWindows }

@@ -45,7 +45,7 @@ use windows::Win32::System::Threading::{
     ProcessPowerThrottling, SetProcessInformation,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, IsIconic, IsZoomed, PW_RENDERFULLCONTENT, SW_HIDE, SW_MAXIMIZE, SW_RESTORE,
+    GetClientRect, IsIconic, IsWindowVisible, IsZoomed, SWP_NOMOVE, PW_RENDERFULLCONTENT, SW_HIDE, SW_MAXIMIZE, SW_RESTORE,
     SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER, SetParent,
     SetWindowPos, ShowWindow, ShowWindowAsync, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
     WS_TABSTOP,
@@ -57,7 +57,7 @@ use self::extensions::{
     normalize_ext_dir_key, parse_unpacked_extension, profile_cache_dir,
     resolve_extension_for_hot_inject, save_profile_extensions,
 };
-use self::handlers::{AronaCefApp, AronaCefClient, AronaRequestContextHandler};
+use self::handlers::{AronaCefApp, AronaCefClient, AronaRequestContextHandler, run_init_script};
 use crate::{
     ParentWindowHandle, RuntimeBrowserExtension, WebEngine, WebEvent, WebRect, WebViewConfig,
 };
@@ -828,6 +828,7 @@ impl WebEngine for CefEngine {
             init_script,
             current_host,
             Arc::new(Mutex::new(None)),
+            Arc::default(),
             Arc::clone(&self.shared),
         );
 
@@ -1378,11 +1379,7 @@ impl WebEngine for CefEngine {
             *live.init_script.write() = Arc::from(js);
             if let Some(frame) = live.browser.0.main_frame() {
                 let url = cef_userfree_to_string(&frame.url());
-                frame.execute_java_script(
-                    Some(&CefString::from(js)),
-                    Some(&CefString::from(url.as_str())),
-                    0,
-                );
+                run_init_script(&frame, &url, js);
             }
             return;
         }
@@ -1428,7 +1425,6 @@ impl WebEngine for CefEngine {
         {
             apply_browser_bounds(&host, WebRect::default(), false, None);
             host.close_browser(1);
-            schedule_working_set_trim();
         }
     }
 
@@ -1657,21 +1653,6 @@ fn trim_working_sets() {
     }
 }
 
-/// Trim a few seconds after a view closes (tab hibernated or closed), once Chromium has freed
-/// the renderer. One pending trim at a time so closing many tabs does not spawn many threads.
-fn schedule_working_set_trim() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static PENDING: AtomicBool = AtomicBool::new(false);
-    if PENDING.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    std::thread::spawn(|| {
-        std::thread::sleep(std::time::Duration::from_secs(4));
-        trim_working_sets();
-        PENDING.store(false, Ordering::Release);
-    });
-}
-
 fn apply_browser_bounds(
     host: &BrowserHost,
     rect: WebRect,
@@ -1705,14 +1686,27 @@ fn apply_browser_bounds(
     // Notify Chromium's compositor only on visibility transitions so animations skip redundant IPC.
     if visibility_changed {
         host.was_hidden(i32::from(!is_visible));
-        // A tab shown while loading can keep a black, never-repainted surface until clicked;
-        // force the compositor to resize/repaint.
-        if is_visible {
-            host.was_resized();
-        }
     }
     // Heavy page: applying bounds blocks, so fall back to the throttle until it is cheap again.
     crate::RESIZE_SLOW.store(started.elapsed() > Duration::from_millis(8), Ordering::Relaxed);
+}
+
+/// Shrinks a visible page window by 1px and restores it. A new view can stay black (never
+/// presenting a frame) until its window size really changes; `was_resized` is off-screen only.
+fn nudge_repaint(host: &BrowserHost) {
+    let hwnd = HWND(host.window_handle().0.cast());
+    unsafe {
+        if hwnd.0.is_null() || !IsWindowVisible(hwnd).as_bool() {
+            return;
+        }
+        let mut r = RECT::default();
+        if GetClientRect(hwnd, &mut r).is_err() || r.bottom < 2 {
+            return;
+        }
+        let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+        let _ = SetWindowPos(hwnd, None, 0, 0, r.right, r.bottom - 1, flags);
+        let _ = SetWindowPos(hwnd, None, 0, 0, r.right, r.bottom, flags);
+    }
 }
 
 fn zoom_factor_to_cef_level(factor: f64) -> f64 {

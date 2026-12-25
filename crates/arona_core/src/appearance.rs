@@ -35,12 +35,90 @@ impl UiStyle {
     }
 }
 
+/// OS-level translucent window material behind browser chrome.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowBackdrop {
+    #[default]
+    Opaque,
+    Transparent,
+    FrostedGlass,
+}
+
+impl WindowBackdrop {
+    pub const ALL: [Self; 3] = [Self::Opaque, Self::Transparent, Self::FrostedGlass];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Opaque => "Off",
+            Self::Transparent => "Transparent",
+            Self::FrostedGlass => "Frosted Glass",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::Opaque
+    }
+
+    /// True when the material relies on Windows' "Transparency effects" setting (Acrylic).
+    pub fn needs_windows_transparency(self) -> bool {
+        matches!(self, Self::FrostedGlass)
+    }
+}
+
+/// Acrylic frost density when `WindowBackdrop::FrostedGlass` is active.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrostIntensity {
+    Light,
+    #[default]
+    Medium,
+    Heavy,
+}
+
+impl FrostIntensity {
+    pub const ALL: [Self; 3] = [Self::Light, Self::Medium, Self::Heavy];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Light => "Light",
+            Self::Medium => "Medium",
+            Self::Heavy => "Heavy",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::Medium
+    }
+
+    /// DWM Acrylic gradient alpha (`1..=255`).
+    pub fn acrylic_alpha(self) -> u8 {
+        match self {
+            Self::Light => 1,
+            Self::Medium => 85,
+            Self::Heavy => 165,
+        }
+    }
+}
+
 /// Global appearance. `None` everywhere (the default) is today's look and is not written to disk.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
     #[serde(deserialize_with = "lenient", skip_serializing_if = "UiStyle::is_default")]
     pub ui_style: UiStyle,
+    /// Translucent OS window backdrop behind chrome (Transparent / Frosted Glass).
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "WindowBackdrop::is_default")]
+    pub window_backdrop: WindowBackdrop,
+    /// Acrylic frost density when `window_backdrop` is `FrostedGlass`.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "FrostIntensity::is_default")]
+    pub frost_intensity: FrostIntensity,
+    /// Chrome tint opacity (`0.0..=0.95`) when `window_backdrop` is not `Opaque` (`None` = 0.58).
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub backdrop_opacity: Option<f32>,
+    /// Surface opacity (`0.0..=1.0`) for sidebar tiles, address bar, drawer, and built-in pages (`None` = 0.68).
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub surface_opacity: Option<f32>,
     /// Colour pins for every Space; a Space's own `SpaceTheme::overrides` win over these.
     #[serde(deserialize_with = "de_colors", skip_serializing_if = "ColorOverrides::is_empty")]
     pub colors: ColorOverrides,
@@ -169,6 +247,12 @@ pub struct Tokens {
     pub top_bar_h: f32,
     pub frame_pad: f32,
     pub ui_style: UiStyle,
+    pub window_backdrop: WindowBackdrop,
+    pub frost_intensity: FrostIntensity,
+    /// Effective chrome background alpha (`1.0` when `Opaque`, else `backdrop_opacity`).
+    pub chrome_alpha: f32,
+    /// Effective surface alpha (`1.0` when `Opaque`, else `surface_opacity`).
+    pub surface_alpha: f32,
     /// Viewport corner radius (0 = square, today's look), active-tab row and Favorites tile radii.
     pub content_radius: f32,
     pub tab_radius: f32,
@@ -193,6 +277,8 @@ pub const SIDEBAR_MIN: (f32, f32, f32) = (160.0, 180.0, 420.0);
 pub const SIDEBAR_MAX: (f32, f32, f32) = (160.0, 380.0, 420.0);
 pub const ROW_H: (f32, f32, f32) = (24.0, 32.0, 48.0);
 pub const TEXT_SCALE: (f32, f32, f32) = (0.85, 1.0, 1.5);
+pub const BACKDROP_OPACITY: (f32, f32, f32) = (0.0, 0.58, 0.95);
+pub const SURFACE_OPACITY: (f32, f32, f32) = (0.0, 0.68, 1.0);
 pub const DURATION_SCALE: (f32, f32, f32) = (0.0, 1.0, 2.0);
 pub const CMDBAR_WIDTH: (f32, f32, f32) = (420.0, 620.0, 860.0);
 pub const CMDBAR_MAX_RESULTS: (u8, u8, u8) = (3, 8, 15);
@@ -239,6 +325,8 @@ impl Appearance {
         self.sidebar_max = clamp_opt(self.sidebar_max, SIDEBAR_MAX);
         self.row_h = clamp_opt(self.row_h, ROW_H);
         self.text_scale = clamp_opt(self.text_scale, TEXT_SCALE);
+        self.backdrop_opacity = clamp_opt(self.backdrop_opacity, BACKDROP_OPACITY);
+        self.surface_opacity = clamp_opt(self.surface_opacity, SURFACE_OPACITY);
         self.duration_scale = clamp_opt(self.duration_scale, DURATION_SCALE);
         self.font_family = sanitize_label(self.font_family.as_deref(), FONT_FAMILY_MAX_CHARS);
         self.ntp.sanitize();
@@ -493,6 +581,18 @@ pub fn resolve_with_os_motion(data: &BrowserData, space_id: SpaceId, os_reduced:
         top_bar_h: if a.ui_style == UiStyle::Arc { 34.0 } else { TOP_BAR_H },
         frame_pad: if data.hide_frame { 0.0 } else { pad },
         ui_style: a.ui_style,
+        window_backdrop: a.window_backdrop,
+        frost_intensity: a.frost_intensity,
+        chrome_alpha: if a.window_backdrop.is_default() {
+            1.0
+        } else {
+            value(a.backdrop_opacity, BACKDROP_OPACITY)
+        },
+        surface_alpha: if a.window_backdrop.is_default() {
+            1.0
+        } else {
+            value(a.surface_opacity, SURFACE_OPACITY)
+        },
         content_radius,
         tab_radius,
         fav_radius,
@@ -933,5 +1033,50 @@ mod tests {
 
         data.appearance.reduced_motion = Some(true);
         assert!(resolve_with_os_motion(&data, sid, false).reduced_motion);
+    }
+
+    #[test]
+    fn window_backdrop_defaults_to_opaque_and_clamps_opacity() {
+        let mut data = BrowserData::default_workspace();
+        let sid = data.active_space_id;
+        let t = resolve(&data, sid);
+        assert_eq!(t.window_backdrop, WindowBackdrop::Opaque);
+        assert_eq!(t.frost_intensity, FrostIntensity::Medium);
+        assert_eq!(t.chrome_alpha, 1.0);
+        assert_eq!(t.surface_alpha, 1.0);
+        // Default appearance stays empty JSON.
+        assert_eq!(serde_json::to_string(&data.appearance).unwrap(), "{}");
+
+        data.appearance.window_backdrop = WindowBackdrop::FrostedGlass;
+        let t_frost = resolve(&data, sid);
+        assert!((t_frost.chrome_alpha - BACKDROP_OPACITY.1).abs() < 1e-4);
+        assert!((t_frost.surface_alpha - SURFACE_OPACITY.1).abs() < 1e-4);
+
+        data.appearance.backdrop_opacity = Some(5.0);
+        data.appearance.surface_opacity = Some(5.0);
+        let t_hi = resolve(&data, sid);
+        assert!((t_hi.chrome_alpha - BACKDROP_OPACITY.2).abs() < 1e-4);
+        assert!((t_hi.surface_alpha - SURFACE_OPACITY.2).abs() < 1e-4);
+
+        data.appearance.backdrop_opacity = Some(-1.0);
+        data.appearance.surface_opacity = Some(-1.0);
+        let t_lo = resolve(&data, sid);
+        assert!((t_lo.chrome_alpha - BACKDROP_OPACITY.0).abs() < 1e-4);
+        assert!((t_lo.surface_alpha - SURFACE_OPACITY.0).abs() < 1e-4);
+
+        // Round-trip through JSON, and removed legacy values fall back leniently.
+        data.appearance.window_backdrop = WindowBackdrop::FrostedGlass;
+        data.appearance.frost_intensity = FrostIntensity::Heavy;
+        data.appearance.backdrop_opacity = Some(0.38);
+        data.appearance.surface_opacity = Some(0.45);
+        let json = serde_json::to_string(&data.appearance).unwrap();
+        let back: Appearance = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.window_backdrop, WindowBackdrop::FrostedGlass);
+        assert_eq!(back.frost_intensity, FrostIntensity::Heavy);
+        assert_eq!(back.backdrop_opacity, Some(0.38));
+        assert_eq!(back.surface_opacity, Some(0.45));
+
+        let legacy: Appearance = serde_json::from_str(r#"{"window_backdrop":"mica"}"#).unwrap();
+        assert_eq!(legacy.window_backdrop, WindowBackdrop::Opaque);
     }
 }

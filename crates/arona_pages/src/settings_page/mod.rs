@@ -53,7 +53,6 @@ pub struct SettingsInputs {
     pub adblock_rule: Entity<TextField>,
     pub adblock_test_url: Entity<TextField>,
     pub adblock_test_host: Entity<TextField>,
-    pub adblock_locale_dismissed: bool,
     pub filter_list_url: Entity<TextField>,
     pub import_csv_path: Entity<TextField>,
     pub import_folder_path: Entity<TextField>,
@@ -238,7 +237,6 @@ impl SettingsInputs {
             }),
             adblock_test_url,
             adblock_test_host,
-            adblock_locale_dismissed: false,
             filter_list_url: cx.new(|cx| {
                 TextField::new("https://example.com/list.txt or C:\\path\\list.txt", false, window, cx)
             }),
@@ -593,7 +591,10 @@ pub(super) fn section_card(_theme: &SpaceTheme) -> Div {
         .gap(px(c.card_gap))
         .p(px(c.card_pad))
         .rounded(px(c.card_r))
-        .bg(hex_rgba(linear_card(), if c.arc { 0.8 } else { 1.0 }))
+        .bg(hex_rgba(
+            linear_card(),
+            ((if c.arc { 0.8 } else { 1.0 }) * crate::theme_util::surface_alphas().3).max(0.14),
+        ))
         .border_1()
         .border_color(c.line(0.08))
 }
@@ -863,6 +864,7 @@ pub fn render_settings_page(
     } else {
         Vec::new()
     };
+    let (_, canvas_a, rail_a, _) = crate::theme_util::surface_alphas();
     let compact_header = div()
         .flex()
         .flex_col()
@@ -872,7 +874,7 @@ pub fn render_settings_page(
         .px(px(14.))
         .pt(px(12.))
         .pb(px(10.))
-        .bg(hex_rgba(linear_rail(), 1.0))
+        .bg(hex_rgba(linear_rail(), rail_a))
         .border_b_1()
         .border_color(c.line(0.06))
         .child(
@@ -910,7 +912,7 @@ pub fn render_settings_page(
         .w(px(208.))
         .flex_none()
         .h_full()
-        .bg(hex_rgba(linear_rail(), 1.0))
+        .bg(hex_rgba(linear_rail(), rail_a))
         .border_r_1()
         .border_color(c.line(0.06))
         .px(px(12.))
@@ -1013,7 +1015,6 @@ pub fn render_settings_page(
         .min_w_0()
         .h_full()
         .overflow_hidden()
-        .bg(hex_rgba(linear_canvas(), 1.0))
         .when(compact, |d| d.child(compact_header))
         .when(!compact, |d| d.child(left_rail))
         .child(
@@ -1025,7 +1026,7 @@ pub fn render_settings_page(
                 .when(!compact, |d| d.h_full())
                 .min_h_0()
                 .overflow_y_scroll()
-                .bg(hex_rgba(linear_canvas(), 1.0))
+                .bg(hex_rgba(linear_canvas(), canvas_a))
                 // Column (like the drawer's scroller) so the page's height is its content's
                 // height and can exceed the window; a row here sized it to the window.
                 .flex()
@@ -1184,6 +1185,10 @@ const SETTING_INDEX: &[(SettingsSection, &str, &str)] = &[
     (S::General, "WebView remote debugging", "android chrome inspect usb"),
     (S::General, "Retard-mode", "comic sans fun silly"),
     (S::Appearance, "Browser style", "ui style default arc look"),
+    (S::Appearance, "Window transparency", "transparent frosted glass acrylic blur translucent backdrop"),
+    (S::Appearance, "Frost intensity", "frosted glass acrylic blur strength light medium heavy"),
+    (S::Appearance, "Tint opacity", "transparency alpha glass opacity chrome tint"),
+    (S::Appearance, "Surface opacity", "surface transparency cards tiles address bar settings glass"),
     (S::Appearance, "Toolbar layout", "single multiple toolbars collapsed sidebar"),
     (S::Appearance, "Expand collapsed sidebar on hover", "compact icon rail"),
     (S::Appearance, "Bottom address bar", "android address bar position"),
@@ -1234,6 +1239,7 @@ const SETTING_INDEX: &[(SettingsSection, &str, &str)] = &[
     (S::HistoryPrivacy, "Browsing history", "search remove visited pages"),
     (S::HistoryPrivacy, "Clear browsing data", "danger zone cookies cache delete"),
     (S::Adblock, "Ad blocker", "turn on off"),
+    (S::Adblock, "Blocking level", "light standard strict trackers site breaks"),
     (S::Adblock, "Hide ad elements", "cosmetic cookie banners sponsored"),
     (S::Adblock, "Block ad pop-ups", "popups redirects new windows"),
     (S::Adblock, "YouTube ad blocking", "skip video ads"),

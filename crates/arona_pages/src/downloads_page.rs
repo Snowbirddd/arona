@@ -2,11 +2,14 @@
 
 use crate::theme_util::spx;
 use crate::theme_util::ink;
+use std::collections::HashMap;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use arona_core::url_util::display_host;
 use arona_core::{DownloadEntry, DownloadStatus, SpaceTheme};
 use chrono::{DateTime, Utc};
+use uuid::Uuid;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, ElementId, Entity, InteractiveElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px,
@@ -23,9 +26,34 @@ pub(crate) use crate::theme_util::{linear_canvas, linear_card};
 
 pub use arona_state::DownloadsFilter;
 
+/// How long cached on-disk existence results live while the Downloads page remains open.
+const FILE_EXISTS_TTL: Duration = Duration::from_secs(3);
+
 /// Persistent GPUI search input owned by `PagesView` for `arona://downloads`.
 pub struct DownloadsInputs {
     pub search: Entity<TextField>,
+    /// Completed downloads' on-disk check by id, as (save_path, exists). Cleared when the page
+    /// opens (see `PagesView::new`) or once `FILE_EXISTS_TTL` elapses; re-checked on path change.
+    pub(crate) file_exists: HashMap<Uuid, (String, bool)>,
+    /// When `file_exists` was last cleared/refreshed so external deletes/moves do not stay stale.
+    pub(crate) file_exists_checked_at: Instant,
+    /// `downloads_page_open` at the last controller notify, to detect the page opening.
+    pub(crate) was_open: bool,
+}
+
+/// Whether a completed download's file is on disk; stats only on a cache miss or path change.
+fn file_exists_cached(cache: &mut HashMap<Uuid, (String, bool)>, dl: &DownloadEntry) -> bool {
+    if dl.status != DownloadStatus::Completed || dl.save_path.is_empty() {
+        return false;
+    }
+    match cache.get(&dl.id) {
+        Some((path, exists)) if *path == dl.save_path => *exists,
+        _ => {
+            let exists = Path::new(&dl.save_path).exists();
+            cache.insert(dl.id, (dl.save_path.clone(), exists));
+            exists
+        }
+    }
 }
 
 impl DownloadsInputs {
@@ -37,7 +65,15 @@ impl DownloadsInputs {
                 cx.notify();
             }
         });
-        (Self { search }, vec![sub_search])
+        (
+            Self {
+                search,
+                file_exists: HashMap::new(),
+                file_exists_checked_at: Instant::now(),
+                was_open: false,
+            },
+            vec![sub_search],
+        )
     }
 }
 
@@ -280,7 +316,7 @@ pub fn render_downloads_page(
                 .px(px(14.))
                 .pt(px(12.))
                 .pb(px(10.))
-                .bg(hex_rgba(linear_rail(), 1.0))
+                .bg(hex_rgba(linear_rail(), crate::theme_util::surface_alphas().2))
                 .border_b_1()
                 .border_color(subtle_white(0.06))
                 .child(
@@ -320,7 +356,7 @@ pub fn render_downloads_page(
         .w(px(208.))
         .flex_none()
         .h_full()
-        .bg(hex_rgba(linear_rail(), 1.0))
+        .bg(hex_rgba(linear_rail(), crate::theme_util::surface_alphas().2))
         .border_r_1()
         .border_color(subtle_white(0.06))
         .px(px(12.))
@@ -378,6 +414,18 @@ pub fn render_downloads_page(
         );
 
     const MAX_DOWNLOAD_CARDS: usize = 150;
+    let file_exists: Vec<bool> = {
+        let inputs = win
+            .downloads_inputs
+            .as_mut()
+            .expect("downloads_inputs initialized");
+        if inputs.file_exists_checked_at.elapsed() >= FILE_EXISTS_TTL {
+            inputs.file_exists.clear();
+            inputs.file_exists_checked_at = Instant::now();
+        }
+        let cache = &mut inputs.file_exists;
+        filtered.iter().take(MAX_DOWNLOAD_CARDS).map(|dl| file_exists_cached(cache, dl)).collect()
+    };
     let item_cards: Vec<AnyElement> = if filtered.is_empty() {
         vec![
             div()
@@ -389,7 +437,7 @@ pub fn render_downloads_page(
                 .py(px(42.))
                 .px(px(20.))
                 .rounded_lg()
-                .bg(hex_rgba(linear_card(), 1.0))
+                .bg(hex_rgba(linear_card(), crate::theme_util::surface_alphas().3))
                 .border_1()
                 .border_color(subtle_white(0.07))
                 .child(
@@ -422,7 +470,8 @@ pub fn render_downloads_page(
                 let save_path = dl.save_path.clone();
                 let url = dl.url.clone();
                 let has_path = !save_path.is_empty();
-                let file_exists = has_path && Path::new(&save_path).exists();
+                // Cached; the Open / Show in Folder handlers still check the disk on click.
+                let file_exists = file_exists[i];
                 let host = display_host(&dl.url);
                 let time_str = format_timestamp(dl.started_at);
 
@@ -711,13 +760,13 @@ pub fn render_downloads_page(
     };
 
     let canvas_rgb = obsidian_or(theme.frame_bg, linear_canvas());
+    let canvas_a = crate::theme_util::surface_alphas().1;
     div()
         .flex()
         .when(compact, |d| d.flex_col())
         .flex_1()
         .h_full()
         .overflow_hidden()
-        .bg(hex_rgba(canvas_rgb, 1.0))
         .when_some(compact_strip, |d, strip| d.child(strip))
         .when(!compact, |d| d.child(left_rail))
         .child(
@@ -727,7 +776,7 @@ pub fn render_downloads_page(
                 .when(!compact, |d| d.h_full())
                 .min_h_0()
                 .overflow_y_scroll()
-                .bg(hex_rgba(canvas_rgb, 1.0))
+                .bg(hex_rgba(canvas_rgb, canvas_a))
                 // Column so the content's height can exceed the window; a row sized it to the window.
                 .flex()
                 .flex_col()

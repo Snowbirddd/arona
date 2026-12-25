@@ -157,7 +157,18 @@ impl PagesView {
             }
         });
 
-        let sub_ctrl = cx.observe(&controller, |_, _, cx| cx.notify());
+        let sub_ctrl = cx.observe(&controller, |this, ctrl, cx| {
+            // Downloads page just opened: drop the cached file-exists checks so they re-stat.
+            let open = ctrl.read(cx).downloads_page_open;
+            if let Some(dl) = this.downloads_inputs.as_mut() {
+                if open && !dl.was_open {
+                    dl.file_exists.clear();
+                    dl.file_exists_checked_at = std::time::Instant::now();
+                }
+                dl.was_open = open;
+            }
+            cx.notify()
+        });
 
         Self {
             controller,

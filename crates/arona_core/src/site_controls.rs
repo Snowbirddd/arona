@@ -10,6 +10,42 @@ fn default_true() -> bool {
     true
 }
 
+/// How much the ad blocker blocks, for every site or for one site. Ordered weakest first.
+/// "Off" for a site is the allowlist.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockLevel {
+    /// Trackers only: ads load and nothing is hidden.
+    Light,
+    /// Ads and trackers, but never the page's own (same-site) requests, so fewer sites break.
+    Standard,
+    /// Ads and trackers, including same-site requests.
+    #[default]
+    Strict,
+}
+
+impl BlockLevel {
+    pub const ALL: [Self; 3] = [Self::Light, Self::Standard, Self::Strict];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Light => "Light",
+            Self::Standard => "Standard",
+            Self::Strict => "Strict",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Light => "Blocks trackers only. Ads are shown.",
+            Self::Standard => {
+                "Blocks ads and trackers, but leaves each site's own content alone. Fewer sites break."
+            }
+            Self::Strict => "Blocks the most, including ads a site serves itself. Some sites may break.",
+        }
+    }
+}
+
 /// Extra AdGuard-grade adblock controls beyond the per-profile `adblock_enabled` switch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdblockExtraSettings {
@@ -22,6 +58,12 @@ pub struct AdblockExtraSettings {
     /// Native YouTube ad-skipper and ad-slot hider (replaces AdGuard MV3 on YouTube).
     #[serde(default = "default_true")]
     pub youtube_ad_blocking: bool,
+    /// Blocking level for sites without an entry in `site_levels`.
+    #[serde(default)]
+    pub level: BlockLevel,
+    /// Per-site level by host (no `www.`); also applies to subdomains.
+    #[serde(default)]
+    pub site_levels: std::collections::BTreeMap<String, BlockLevel>,
     /// CEF profile names (`Profile::webview_profile`) whose external adblock extensions
     /// (e.g. AdGuard MV3, uBO) were already disabled once when Arona's built-in blocker took
     /// over, so manual re-enables are never fought.
@@ -35,7 +77,51 @@ impl Default for AdblockExtraSettings {
             cosmetic_filtering: true,
             block_popups: true,
             youtube_ad_blocking: true,
+            level: BlockLevel::default(),
+            site_levels: Default::default(),
             disabled_external_adblockers_profiles: Vec::new(),
+        }
+    }
+}
+
+fn site_level_key(host: &str) -> String {
+    let lower = host.trim().to_ascii_lowercase();
+    lower.strip_prefix("www.").unwrap_or(&lower).to_owned()
+}
+
+/// The closest entry for `host` or a parent domain, else the global `level`.
+pub(crate) fn level_for_host(
+    level: BlockLevel,
+    site_levels: &std::collections::BTreeMap<String, BlockLevel>,
+    host: &str,
+) -> BlockLevel {
+    let mut rest = if site_levels.is_empty() { None } else { Some(host) };
+    while let Some(h) = rest {
+        if let Some(level) = site_levels.get(h) {
+            return *level;
+        }
+        rest = h.split_once('.').map(|(_, parent)| parent);
+    }
+    level
+}
+
+impl AdblockExtraSettings {
+    /// Whether any site uses [`BlockLevel::Light`], which needs its own trackers-only engine.
+    pub fn uses_light(&self) -> bool {
+        self.level == BlockLevel::Light || self.site_levels.values().any(|l| *l == BlockLevel::Light)
+    }
+
+    /// Blocking level for pages on `host`.
+    pub fn level_for(&self, host: &str) -> BlockLevel {
+        level_for_host(self.level, &self.site_levels, &site_level_key(host))
+    }
+
+    /// Sets the level for `host`, without storing an entry when it already applies.
+    pub fn set_site_level(&mut self, host: &str, level: BlockLevel) {
+        let key = site_level_key(host);
+        self.site_levels.remove(&key);
+        if !key.is_empty() && level_for_host(self.level, &self.site_levels, &key) != level {
+            self.site_levels.insert(key, level);
         }
     }
 }
@@ -573,18 +659,20 @@ const X_DOWNLOAD_RUNTIME: &str = r#"(() => {
           if (!vids[m[1]] || px > vids[m[1]].px) vids[m[1]] = { url: m[0], px };
         }
       };
+      // Read at call time so toggling the setting needs no reload.
+      const dlOn = () => !!(window.__aronaCpXCfg && window.__aronaCpXCfg.download_media);
       const of = window.fetch;
       window.fetch = function (...a) {
         const p = of.apply(this, a);
         try {
-          const u = String((a[0] && a[0].url) || a[0]);
-          if (u.includes('/i/api/')) p.then((r) => r.clone().text().then(scan, () => {}), () => {});
+          const u = dlOn() && String((a[0] && a[0].url) || a[0]);
+          if (u && u.includes('/i/api/')) p.then((r) => r.clone().text().then(scan, () => {}), () => {});
         } catch (_) {}
         return p;
       };
       const send = XMLHttpRequest.prototype.send;
       XMLHttpRequest.prototype.send = function (...a) {
-        this.addEventListener('load', () => {
+        if (dlOn()) this.addEventListener('load', () => {
           try {
             if (this.responseURL.includes('/i/api/') && (this.responseType === '' || this.responseType === 'text')) scan(this.responseText);
           } catch (_) {}
@@ -1309,7 +1397,8 @@ const PIXIV_RUNTIME: &str = r##"(() => {
     } catch (e) { console.warn('[arona] pixiv tweaks', e); }
   };
   // Pixiv is a single-page app: re-check on a slow timer instead of hooking its router.
-  setInterval(window.__aronaPxApply, 800);
+  // Hidden tabs skip the full scan; the next tick after the tab shows catches up.
+  setInterval(() => { if (!document.hidden) window.__aronaPxApply(); }, 800);
   window.__aronaPxApply();
 })();
 "##;

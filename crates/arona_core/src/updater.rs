@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 /// Canonical application release version (supports 4-part strings like `0.3.2.1`
 /// that Cargo's 3-part SemVer field in `Cargo.toml` cannot hold).
-pub const APP_VERSION: &str = "0.4.6";
+pub const APP_VERSION: &str = "0.4.7";
 
 /// Where the signed manifest lives: an asset of the newest GitHub release. Public repos only;
 /// a private repo answers 404 and the check reports "no update information".
@@ -83,18 +83,65 @@ pub fn verify_manifest(public_key_b64: &str, m: &Manifest) -> Result<(), String>
         &signed_message(&m.version, &m.sha256, &m.runtime_sha256),
         &Signature::from_bytes(&sig_bytes),
     )
-    .map_err(|_| "Update signature does not match; refusing it".to_owned())
+    .map_err(|_| "Update signature does not match; refusing it".to_owned())?;
+    let full = m.full_url.trim();
+    if !full.is_empty() {
+        let trusted_prefix = MANIFEST_URL
+            .split_once("releases/")
+            .map(|(prefix, _)| prefix)
+            .unwrap_or("https://github.com/Snowbirddd/arona/");
+        let parsed = url::Url::parse(full)
+            .map_err(|_| "Update full_url is malformed".to_owned())?;
+        if !parsed.as_str().starts_with(trusted_prefix) {
+            return Err(format!(
+                "Update full_url is outside the trusted release repository: {full}"
+            ));
+        }
+    }
+    Ok(())
 }
 
-/// Numeric `a.b.c` comparison; anything non-numeric counts as 0.
+/// Numeric `a.b.c` comparison with optional `-prerelease` suffix; a release is newer than a
+/// prerelease of the same numeric version.
 pub fn is_newer(candidate: &str, current: &str) -> bool {
-    let parse = |s: &str| -> Vec<u64> {
-        s.trim().trim_start_matches('v').split('.').map(|p| p.parse().unwrap_or(0)).collect()
-    };
-    let (a, b) = (parse(candidate), parse(current));
-    (0..a.len().max(b.len())).map(|i| (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0)))
-        .find(|(x, y)| x != y)
-        .is_some_and(|(x, y)| x > y)
+    fn parse(s: &str) -> (Vec<u64>, Option<&str>) {
+        let trimmed = s.trim().trim_start_matches('v');
+        let (nums, pre) = match trimmed.split_once('-') {
+            Some((n, p)) if !p.is_empty() => (n, Some(p)),
+            Some((n, _)) => (n, None),
+            None => (trimmed, None),
+        };
+        let parts = nums.split('.').map(|p| p.parse().unwrap_or(0)).collect();
+        (parts, pre)
+    }
+    let ((a, a_pre), (b, b_pre)) = (parse(candidate), parse(current));
+    for i in 0..a.len().max(b.len()) {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        if x != y {
+            return x > y;
+        }
+    }
+    match (a_pre, b_pre) {
+        (None, Some(_)) => true,
+        (Some(_), None) | (None, None) => false,
+        (Some(x), Some(y)) => {
+            let (mut xi, mut yi) = (x.split('.'), y.split('.'));
+            loop {
+                match (xi.next(), yi.next()) {
+                    (Some(xp), Some(yp)) if xp == yp => continue,
+                    (Some(xp), Some(yp)) => {
+                        return match (xp.parse::<u64>(), yp.parse::<u64>()) {
+                            (Ok(xn), Ok(yn)) => xn > yn,
+                            _ => xp > yp,
+                        };
+                    }
+                    (Some(_), None) => return true,
+                    _ => return false,
+                }
+            }
+        }
+    }
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {
@@ -167,7 +214,9 @@ pub fn check(current_version: &str) -> Result<Option<UpdateInfo>, String> {
     }
     // Hashing libcef.dll takes about a second, so it only happens once an update exists.
     let installed_runtime = sha256_file_hex(&install_dir()?.join("libcef.dll")).ok();
-    let small = installed_runtime.as_deref() == Some(manifest.runtime_sha256.as_str());
+    let small = installed_runtime
+        .as_deref()
+        .is_some_and(|h| h.eq_ignore_ascii_case(manifest.runtime_sha256.trim()));
     Ok(Some(UpdateInfo { manifest, small }))
 }
 
@@ -267,6 +316,11 @@ mod tests {
         assert!(is_newer("1.0.0.1", "1.0.0"));
         assert!(is_newer("0.3.2.1", "0.3.2"));
         assert!(!is_newer("0.3.2.1", APP_VERSION));
+        assert!(is_newer("0.4.7-beta", "0.4.6"));
+        assert!(is_newer("0.4.7", "0.4.7-beta"));
+        assert!(!is_newer("0.4.7-beta", "0.4.7"));
+        assert!(!is_newer("0.4.7-beta", "0.4.7-beta"));
+        assert!(is_newer("0.4.7-beta.2", "0.4.7-beta.1"));
     }
 
     #[test]
@@ -281,5 +335,25 @@ mod tests {
         bad.version = "9.9.9".into();
         assert!(verify_manifest(&pk, &bad).is_err());
         assert!(verify_manifest("", &manifest("0.2.0")).is_err());
+    }
+
+    #[test]
+    fn rejects_untrusted_full_url() {
+        let pk = base64::engine::general_purpose::STANDARD.encode(key().verifying_key().to_bytes());
+        let mut trusted = manifest("0.4.7");
+        trusted.full_url =
+            "https://github.com/Snowbirddd/arona/releases/download/v0.4.7/AronaSetup.exe".into();
+        assert!(verify_manifest(&pk, &trusted).is_ok());
+
+        for bad_url in [
+            "https://evil.example/AronaSetup.exe",
+            "http://github.com/Snowbirddd/arona/releases/download/v0.4.7/AronaSetup.exe",
+            "https://github.com/Snowbirddd/arona-evil/releases/download/v0.4.7/AronaSetup.exe",
+            "https://github.com/Snowbirddd/arona/../evil/repo/releases/download/v0.4.7/AronaSetup.exe",
+        ] {
+            let mut bad = manifest("0.4.7");
+            bad.full_url = bad_url.into();
+            assert!(verify_manifest(&pk, &bad).is_err(), "should reject {bad_url}");
+        }
     }
 }

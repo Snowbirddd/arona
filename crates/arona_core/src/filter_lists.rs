@@ -80,123 +80,52 @@ impl FilterSubscription {
     }
 }
 
-/// Curated Brave / uBlock Origin / AdGuard / EasyList filter subscriptions available for 1-click toggle in Ad Blocker settings.
-pub const PRESET_FILTER_LISTS: &[(&str, &str, &str)] = &[
-    (
-        "uBlock Origin – Filters (Brave Default)",
-        "https://ublockorigin.github.io/uAssets/filters/filters.txt",
-        "Core anti-popunder, scriptlet (##+js), and ad blocking rules used by Brave Shields",
-    ),
-    (
-        "uBlock Origin – Privacy",
-        "https://ublockorigin.github.io/uAssets/filters/privacy.txt",
-        "Blocks trackers, beacons, and error-monitoring SDKs (Sentry, Bugsnag, etc.)",
-    ),
-    (
-        "uBlock Origin – Quick Fixes",
-        "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt",
-        "Fast-updating fixes for YouTube, streaming popups, and anti-adblock walls",
-    ),
-    (
-        "uBlock Origin – Unbreak",
-        "https://ublockorigin.github.io/uAssets/filters/unbreak.txt",
-        "Fixes sites broken by filter lists",
-    ),
-    (
-        "uBlock Origin – Badware Risks",
-        "https://ublockorigin.github.io/uAssets/filters/badware.txt",
-        "Blocks malicious redirect and scam popup domains",
-    ),
-    (
-        "AdGuard Base Filter",
-        "https://filters.adtidy.org/extension/chromium/filters/2.txt",
-        "Core ad blocking rules (AdGuard)",
-    ),
-    (
-        "AdGuard Tracking Protection",
-        "https://filters.adtidy.org/extension/chromium/filters/3.txt",
-        "Blocks analytics, telemetry, and tracking scripts",
-    ),
-    (
-        "AdGuard Annoyances",
-        "https://filters.adtidy.org/extension/chromium/filters/14.txt",
-        "Cookie notices, popups, newsletters, and floating widgets",
-    ),
-    (
-        "AdGuard Social Media",
-        "https://filters.adtidy.org/extension/chromium/filters/4.txt",
-        "Social share buttons and embedded widgets",
-    ),
-    (
-        "EasyList",
-        "https://easylist.to/easylist/easylist.txt",
-        "Standard web ad blocking list",
-    ),
-    (
-        "EasyPrivacy",
-        "https://easylist.to/easylist/easyprivacy.txt",
-        "Standard web tracker blocking list",
-    ),
-    // ponytail: uBO auto-enables regional lists by browser locale; here it's a manual toggle.
-    (
-        "EasyList Germany",
-        "https://easylist.to/easylistgermany/easylistgermany.txt",
-        "Regional list for German-language sites (kicker.de, spiegel.de, …)",
-    ),
+/// "Arona Filters": the lists built into the ad blocker. Always on, shown as one entry in
+/// Settings, and checked for updates at every launch.
+pub const BUILTIN_LISTS: &[(&str, &str)] = &[
+    ("uBlock Origin – Filters (Brave Default)", "https://ublockorigin.github.io/uAssets/filters/filters.txt"),
+    ("uBlock Origin – Privacy", "https://ublockorigin.github.io/uAssets/filters/privacy.txt"),
+    ("uBlock Origin – Quick Fixes", "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt"),
+    ("uBlock Origin – Unbreak", "https://ublockorigin.github.io/uAssets/filters/unbreak.txt"),
+    ("uBlock Origin – Badware Risks", "https://ublockorigin.github.io/uAssets/filters/badware.txt"),
+    ("AdGuard Base Filter", "https://filters.adtidy.org/extension/chromium/filters/2.txt"),
+    ("AdGuard Tracking Protection", "https://filters.adtidy.org/extension/chromium/filters/3.txt"),
+    ("AdGuard Annoyances", "https://filters.adtidy.org/extension/chromium/filters/14.txt"),
+    ("AdGuard Social Media", "https://filters.adtidy.org/extension/chromium/filters/4.txt"),
+    ("EasyList", "https://easylist.to/easylist/easylist.txt"),
+    ("EasyPrivacy", "https://easylist.to/easylist/easyprivacy.txt"),
+    ("EasyList Germany", "https://easylist.to/easylistgermany/easylistgermany.txt"),
+    ("HaGeZi Multi PRO", "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.txt"),
+    ("h1toru General List", "https://raw.githubusercontent.com/h1toru/filterlist/main/filters/adblock"),
 ];
 
-/// Returns the matching preset filter list `(name, url, description)` for a BCP-47 locale tag, if any.
-pub fn recommended_regional_list_for_tag(tag: &str) -> Option<(&'static str, &'static str, &'static str)> {
-    let lang = tag.trim().split(['-', '_']).next()?.to_ascii_lowercase();
-    let preset_name = match lang.as_str() {
-        "de" => "EasyList Germany",
-        _ => return None,
-    };
-    PRESET_FILTER_LISTS
-        .iter()
-        .copied()
-        .find(|(name, _, _)| *name == preset_name)
+/// Built-in lists used at `BlockLevel::Light`: trackers and harmful sites, plus the fixes for them.
+pub const LIGHT_LISTS: &[&str] = &[
+    "https://ublockorigin.github.io/uAssets/filters/privacy.txt",
+    "https://ublockorigin.github.io/uAssets/filters/unbreak.txt",
+    "https://ublockorigin.github.io/uAssets/filters/badware.txt",
+    "https://filters.adtidy.org/extension/chromium/filters/3.txt",
+    "https://easylist.to/easylist/easyprivacy.txt",
+];
+
+pub fn is_builtin(url: &str) -> bool {
+    BUILTIN_LISTS.iter().any(|(_, u)| *u == url)
 }
 
-/// Detects the current user's UI BCP-47 locale tag (e.g. `de-DE`, `en-US`).
-pub fn detect_ui_locale_tag() -> Option<String> {
-    #[cfg(windows)]
-    {
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GetUserDefaultLocaleName(lpLocaleName: *mut u16, cchLocaleName: i32) -> i32;
-        }
-        let mut buf = [0u16; 85];
-        let len = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
-        if len > 1 {
-            let tag = String::from_utf16_lossy(&buf[..(len as usize - 1)]);
-            let trimmed = tag.trim().to_owned();
-            if !trimmed.is_empty() {
-                return Some(trimmed);
-            }
+/// Adds any missing built-in list and switches all of them on.
+pub fn ensure_builtin(subs: &mut Vec<FilterSubscription>) {
+    for &(name, url) in BUILTIN_LISTS {
+        match subs.iter_mut().find(|s| s.url == url) {
+            Some(s) => s.enabled = true,
+            None => subs.push(FilterSubscription::new(name, url, true)),
         }
     }
-    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(val) = std::env::var(var) {
-            let trimmed = val.split('.').next().unwrap_or("").trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.replace('_', "-"));
-            }
-        }
-    }
-    None
 }
 
-/// Defaults: EasyList + EasyPrivacy, present but disabled.
 pub fn default_subscriptions() -> Vec<FilterSubscription> {
-    vec![
-        FilterSubscription::new("EasyList", "https://easylist.to/easylist/easylist.txt", false),
-        FilterSubscription::new(
-            "EasyPrivacy",
-            "https://easylist.to/easylist/easyprivacy.txt",
-            false,
-        ),
-    ]
+    let mut subs = Vec::new();
+    ensure_builtin(&mut subs);
+    subs
 }
 
 /// Number of rule lines (non-empty, non-comment, non-header).
@@ -294,23 +223,6 @@ pub fn fetch_and_cache(sub: &mut FilterSubscription) -> Result<FetchOutcome, Str
     })
 }
 
-/// Fetches (or re-reads, for local files) a list and writes it to the cache.
-/// Blocking; call off the UI thread. Returns the rule count.
-pub fn download(sub: &FilterSubscription) -> Result<usize, String> {
-    let mut updated = sub.clone();
-    match fetch_and_cache(&mut updated)? {
-        FetchOutcome::NotModified => Ok(if updated.rule_count > 0 {
-            updated.rule_count
-        } else {
-            updated
-                .load_cached()
-                .map(|text| count_rules(&text))
-                .unwrap_or(0)
-        }),
-        FetchOutcome::Updated { rule_count } => Ok(rule_count),
-    }
-}
-
 static LAST_AUTO_ATTEMPT: AtomicI64 = AtomicI64::new(0);
 
 /// Throttles automatic background refresh attempts to once per hour.
@@ -346,14 +258,13 @@ mod tests {
     }
 
     #[test]
-    fn defaults_disabled_and_stale_logic() {
-        let subs = default_subscriptions();
-        assert_eq!(subs.len(), 2);
-        assert!(subs.iter().all(|s| !s.enabled && s.is_remote()));
+    fn builtins_on_by_default_and_stale_logic() {
+        let mut subs = vec![FilterSubscription::new("EasyList", BUILTIN_LISTS[9].1, false)];
+        ensure_builtin(&mut subs);
+        assert_eq!(subs.len(), BUILTIN_LISTS.len());
+        assert!(subs.iter().all(|s| s.enabled && s.is_remote() && is_builtin(&s.url)));
         let now = Utc::now();
         let mut s = subs[0].clone();
-        assert!(!s.is_stale(now));
-        s.enabled = true;
         assert!(s.is_stale(now));
         s.last_updated = Some(now - Duration::hours(12));
         assert!(!s.is_stale(now));
@@ -572,14 +483,5 @@ mod tests {
         assert!(third.contains("exceeds"));
 
         server.join().unwrap();
-    }
-
-    #[test]
-    fn recommended_regional_list_matches_locale_language() {
-        let de = recommended_regional_list_for_tag("de-DE").expect("de-DE should match");
-        assert_eq!(de.0, "EasyList Germany");
-        assert!(recommended_regional_list_for_tag("de_AT").is_some());
-        assert!(recommended_regional_list_for_tag("en-US").is_none());
-        assert!(recommended_regional_list_for_tag("").is_none());
     }
 }

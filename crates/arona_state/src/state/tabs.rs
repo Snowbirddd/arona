@@ -2,6 +2,44 @@
 
 use super::*;
 
+/// Live tab views kept when "Unload inactive tabs" is on.
+// ponytail: fixed count; scale it by free RAM if a single number turns out wrong for people.
+const UNLOAD_KEEP_LIVE_TABS: usize = 8;
+
+/// Which of `live` to unload so at most `keep` stay: least recently used first by position in
+/// `mru` (most recent first; tabs missing from it count as oldest), never a `protected` one.
+fn lru_unload(
+    live: &[TabId],
+    mru: &[TabId],
+    keep: usize,
+    protected: impl Fn(TabId) -> bool,
+) -> Vec<TabId> {
+    let excess = live.len().saturating_sub(keep);
+    let rank = |t: &TabId| mru.iter().position(|m| m == t).unwrap_or(usize::MAX);
+    let mut picks: Vec<TabId> = live.iter().copied().filter(|&t| !protected(t)).collect();
+    picks.sort_by_key(|t| std::cmp::Reverse(rank(t)));
+    picks.truncate(excess);
+    picks
+}
+
+#[cfg(test)]
+mod unload_tests {
+    use super::*;
+
+    #[test]
+    fn lru_unload_picks_oldest_unprotected() {
+        let ids: Vec<TabId> = (0..5).map(|_| TabId::new()).collect();
+        // MRU: 0 newest .. 3 oldest; 4 not in MRU at all (oldest).
+        let mru = [ids[0], ids[1], ids[2], ids[3]];
+        assert!(lru_unload(&ids, &mru, 5, |_| false).is_empty());
+        assert_eq!(lru_unload(&ids, &mru, 3, |_| false), vec![ids[4], ids[3]]);
+        // Protected tabs are skipped; the next oldest goes instead.
+        assert_eq!(lru_unload(&ids, &mru, 3, |t| t == ids[4]), vec![ids[3], ids[2]]);
+        // Everything protected: nothing unloaded even over the limit.
+        assert!(lru_unload(&ids, &mru, 1, |_| true).is_empty());
+    }
+}
+
 impl BrowserController {
     pub(super) fn record_mru(&mut self, tab_id: TabId) {
         if !self.data.tabs.contains_key(&tab_id) {
@@ -16,10 +54,10 @@ impl BrowserController {
 
     /// Lazily materializes WebView2 controllers for all currently visible tabs in the main window.
     pub fn ensure_visible_views_created(&mut self) {
-        if !self.engine.is_environment_ready() {
+        // Views wait for the startup ad-block build (`wait_for_startup_adblock` re-runs this).
+        if !self.engine.is_environment_ready() || self.startup_adblock_pending() {
             return;
         }
-        self.apply_startup_adblock_if_ready(true);
         let Some(hwnd) = self.main_hwnd else {
             return;
         };
@@ -54,12 +92,71 @@ impl BrowserController {
             }
             self.ensure_view_created_for_tab(tab_id);
         }
+        self.unload_inactive_tabs();
+    }
+
+    /// "Unload inactive tabs": closes the least recently used background views beyond
+    /// `UNLOAD_KEEP_LIVE_TABS`. An unloaded tab keeps its back/forward list and reloads when shown
+    /// (`ensure_view_created_for_tab` -> `prepare_history_for_wake`); form input and scroll are lost.
+    pub fn unload_inactive_tabs(&mut self) {
+        // Closing a browser can cancel its download, and downloads carry no tab id.
+        if !self.data.unload_inactive_tabs
+            || self
+                .data
+                .downloads
+                .iter()
+                .any(|d| d.status == arona_core::model::DownloadStatus::InProgress)
+        {
+            return;
+        }
+        let live: Vec<TabId> = self
+            .data
+            .tabs
+            .keys()
+            .copied()
+            .filter(|&t| self.engine.has_view(t))
+            .collect();
+        if live.len() <= UNLOAD_KEEP_LIVE_TABS {
+            return;
+        }
+        let visible = self.data.visible_tab_ids();
+        let active = self.data.active_tab_id();
+        let picks = lru_unload(&live, &self.mru_tabs, UNLOAD_KEEP_LIVE_TABS, |t| {
+            visible.contains(&t)
+                || active == Some(t)
+                || self.data.spaces.iter().any(|s| s.split.as_ref().is_some_and(|sp| sp.panes.contains(&t)))
+                || self.is_pip_tab(t)
+                || self.peek_sessions.contains_key(&t)
+                || self.inline_peek.as_ref().is_some_and(|p| p.tab_id == t)
+                || self
+                    .data
+                    .tabs
+                    .get(&t)
+                    .is_none_or(|tab| tab.is_playing_audio || tab.is_loading)
+        });
+        for t in picks {
+            if let Some(tab) = self.data.tabs.get_mut(&t) {
+                tab.mark_history_suspended();
+            }
+            self.tab_init_script_hashes.remove(&t);
+            self.engine.close_view(t);
+        }
+    }
+
+    pub fn set_unload_inactive_tabs(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.data.unload_inactive_tabs = enabled;
+        self.unload_inactive_tabs();
+        self.mark_dirty(cx);
+        cx.notify();
     }
 
     /// Creates a live CEF view for a single web tab (even if not currently visible in the main viewport).
     pub(crate) fn ensure_view_created_for_tab(&mut self, tab_id: TabId) -> bool {
         if self.engine.has_view(tab_id) {
             return true;
+        }
+        if self.startup_adblock_pending() {
+            return false;
         }
         let Some(hwnd) = self.main_hwnd else {
             return false;

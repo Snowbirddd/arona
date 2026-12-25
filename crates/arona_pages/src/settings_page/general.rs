@@ -485,6 +485,7 @@ pub(super) fn render_performance_section(
 ) -> AnyElement {
     let (
         restore_on,
+        unload_on,
         efficiency,
         vpn_on,
         gpu_on,
@@ -495,6 +496,7 @@ pub(super) fn render_performance_section(
         let d = &win.controller.read(cx).data;
         (
             d.restore_tabs,
+            d.unload_inactive_tabs,
             d.efficiency_setting(),
             d.vpn_enabled,
             d.gpu_boost,
@@ -594,6 +596,16 @@ pub(super) fn render_performance_section(
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.controller
                                 .update(cx, |c, cx| c.set_restore_tabs(!restore_on, cx));
+                        })),
+                    theme,
+                ))
+                .child(setting_row(
+                    "Unload inactive tabs",
+                    "Saves memory: once more than 8 tabs are loaded, the ones you used least recently are closed in the background and reload when you open them. Unloaded tabs lose anything typed into forms and their scroll position. Visible, split, playing, picture-in-picture, popped-out and loading tabs are never unloaded.",
+                    pill_btn("set-unload-tabs", if unload_on { "On" } else { "Off" }, unload_on, theme)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.controller
+                                .update(cx, |c, cx| c.set_unload_inactive_tabs(!unload_on, cx));
                         })),
                     theme,
                 ))

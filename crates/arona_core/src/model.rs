@@ -1263,6 +1263,57 @@ pub struct Userscript {
     pub js: String,
 }
 
+/// `Vec` behind an `Arc`: cloning (e.g. the save snapshot) is a refcount bump, and the first
+/// write after a clone copies once (`Arc::make_mut`). Reads and writes go through `Deref`, so it
+/// is used like a plain `Vec`; serialized exactly like one.
+#[derive(Debug, Clone)]
+pub struct CowVec<T>(std::sync::Arc<Vec<T>>);
+
+impl<T> Default for CowVec<T> {
+    fn default() -> Self {
+        Self(std::sync::Arc::new(Vec::new()))
+    }
+}
+
+impl<T> From<Vec<T>> for CowVec<T> {
+    fn from(v: Vec<T>) -> Self {
+        Self(std::sync::Arc::new(v))
+    }
+}
+
+impl<T> std::ops::Deref for CowVec<T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Vec<T> {
+        &self.0
+    }
+}
+
+impl<T: Clone> std::ops::DerefMut for CowVec<T> {
+    fn deref_mut(&mut self) -> &mut Vec<T> {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+
+impl<'a, T> IntoIterator for &'a CowVec<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<T: Serialize> Serialize for CowVec<T> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.as_slice().serialize(s)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for CowVec<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Vec::<T>::deserialize(d).map(Self::from)
+    }
+}
+
 /// Outcome returned when closing a tab so the UI/WebEngine layer knows which view to destroy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseTabOutcome {
@@ -1389,13 +1440,15 @@ pub struct BrowserData {
     #[serde(default)]
     pub session_snapshots: Vec<SessionSnapshot>,
     #[serde(default)]
-    pub history: Vec<HistoryEntry>,
+    pub history: CowVec<HistoryEntry>,
     #[serde(default)]
     pub downloads: Vec<DownloadEntry>,
     #[serde(default)]
     pub boosts: Vec<Boost>,
+    /// Code lives in `userscripts/code/<id>.user.js` on disk (see `store::save`); in memory
+    /// `js` is always the full source.
     #[serde(default)]
-    pub userscripts: Vec<Userscript>,
+    pub userscripts: CowVec<Userscript>,
     #[serde(default)]
     pub adblock_rules: Vec<String>,
     #[serde(default)]
@@ -1455,6 +1508,11 @@ pub struct BrowserData {
     /// Keep open (unpinned) tabs across restarts instead of dropping them on save/load.
     #[serde(default)]
     pub restore_tabs: bool,
+    /// Close the live views of the least recently used background tabs once more than a few are
+    /// loaded; they reload when opened. Off by default (new name: older builds' `tab_sleep_*`
+    /// keys must not turn it on).
+    #[serde(default)]
+    pub unload_inactive_tabs: bool,
     /// Put Arona and all its processes into Windows Efficiency mode (EcoQoS + idle priority).
     #[serde(default)]
     pub efficiency_mode: bool,
@@ -1653,10 +1711,10 @@ impl BrowserData {
             tabs,
             archived: Vec::new(),
             session_snapshots: Vec::new(),
-            history: Vec::new(),
+            history: CowVec::default(),
             downloads: Vec::new(),
             boosts: Vec::new(),
-            userscripts: Vec::new(),
+            userscripts: CowVec::default(),
             adblock_rules: Vec::new(),
             adblock_allowlist: Vec::new(),
             filter_subscriptions: crate::filter_lists::default_subscriptions(),
@@ -1681,6 +1739,7 @@ impl BrowserData {
             cpu_core_limit: 0,
             cpu_usage_cap_pct: 0,
             restore_tabs: false,
+            unload_inactive_tabs: false,
             efficiency_mode: false,
             efficiency_system: false,
             vpn_enabled: false,
@@ -3149,8 +3208,10 @@ impl BrowserData {
         self.adblock_allowlist.hash(&mut h);
         self.adblock_extra.block_popups.hash(&mut h);
         self.adblock_extra.cosmetic_filtering.hash(&mut h);
+        self.adblock_extra.level.hash(&mut h);
+        self.adblock_extra.site_levels.hash(&mut h);
         for s in &self.filter_subscriptions {
-            (&s.url, s.enabled, s.last_updated.map(|t| t.timestamp_millis())).hash(&mut h);
+            (&s.url, s.enabled, s.cache_fingerprint()).hash(&mut h);
         }
         h.finish()
     }
@@ -3171,6 +3232,15 @@ impl BrowserData {
         } else {
             Vec::new()
         };
+        let light_subs: Vec<_> = if self.adblock_extra.uses_light() {
+            subs.iter()
+                .filter(|s| crate::filter_lists::LIGHT_LISTS.contains(&s.url.as_str()))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let (level, site_levels) = (self.adblock_extra.level, self.adblock_extra.site_levels.clone());
         let rules = self.adblock_rules.clone();
         let allowlist = self.adblock_allowlist.clone();
         let (block_popups, cosmetic) =
@@ -3186,6 +3256,14 @@ impl BrowserData {
             }
             .with_source_key(key);
             engine.set_options(block_popups, cosmetic);
+            engine.set_levels(level, &site_levels);
+            if !light_subs.is_empty() {
+                let prints: Vec<String> =
+                    light_subs.iter().filter_map(|s| s.cache_fingerprint()).collect();
+                engine.load_light_lists(&prints.join("|"), || {
+                    light_subs.iter().filter_map(|s| s.load_cached()).collect()
+                });
+            }
             engine
         }
     }

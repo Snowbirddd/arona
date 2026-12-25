@@ -452,7 +452,7 @@ impl WorkspaceSyncPayload {
             favorites: data.favorites.clone(),
             tabs: data.tabs.clone(),
             boosts: data.boosts.clone(),
-            userscripts: data.userscripts.clone(),
+            userscripts: data.userscripts.to_vec(),
             adblock_rules: data.adblock_rules.clone(),
             adblock_allowlist: data.adblock_allowlist.clone(),
             easels: data.easels.clone(),
@@ -497,7 +497,7 @@ impl WorkspaceSyncPayload {
             tab.sync_nav_flags();
         }
         data.boosts = self.boosts.clone();
-        data.userscripts = self.userscripts.clone();
+        data.userscripts = self.userscripts.clone().into();
         data.adblock_rules = self.adblock_rules.clone();
         data.adblock_allowlist = self.adblock_allowlist.clone();
         data.easels = self.easels.clone();
@@ -520,6 +520,7 @@ impl WorkspaceSyncPayload {
         }
         if !self.filter_subscriptions.is_empty() {
             data.filter_subscriptions = self.filter_subscriptions.clone();
+            crate::filter_lists::ensure_builtin(&mut data.filter_subscriptions);
         }
         if !self.media_controls_excluded_hosts.is_empty() {
             data.media_controls_excluded_hosts = self.media_controls_excluded_hosts.clone();
@@ -821,13 +822,13 @@ pub fn merge_history_payloads(
 impl HistorySyncPayload {
     pub fn from_browser_data(data: &BrowserData) -> Self {
         Self {
-            history: data.history.clone(),
+            history: data.history.to_vec(),
             archived: data.archived.clone(),
         }
     }
 
     pub fn apply_into(&self, data: &mut BrowserData) {
-        data.history = self.history.clone();
+        data.history = self.history.clone().into();
         data.archived = self.archived.clone();
     }
 }

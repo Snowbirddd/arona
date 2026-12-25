@@ -59,7 +59,8 @@ pub fn tween_ms(t: arona_motion::Tween, base_ms: u64) -> gpui::Animation {
     let ease = t.ease();
     let a = gpui::Animation::new(t.duration_from(base_ms, scale, reduced).max(Duration::from_millis(1)))
         .with_easing(move |d| ease.apply(d));
-    if t.is_loop() { a.repeat_synced() } else { a }
+    // Loops (the spinner) never settle: cap them at 30 fps so they don't redraw the window every vsync.
+    if t.is_loop() { a.repeat_synced().with_max_fps(30.) } else { a }
 }
 
 /// Spring for a motion token, rescaled by the active motion tokens (critically damped when reduced).
@@ -664,6 +665,23 @@ pub fn linear_canvas() -> u32 { linear(0x0E0F12, 0.06) }
 pub fn linear_rail() -> u32 { linear(0x111216, 0.04) }
 pub fn linear_card() -> u32 { linear(0x15171C, 0.0) }
 pub fn linear_ctrl() -> u32 { linear(0x1C1E26, 0.09) }
+
+/// Scaled surface alphas `(tile, canvas, rail, card)` for elements composited over `browser-root`
+/// (which already paints `frame_bg` at `chrome_alpha`). Avoids double-alpha opacity stacking while
+/// keeping `Opaque` / `Solid` (`>= 0.99`) fully opaque.
+pub fn surface_alphas() -> (f32, f32, f32, f32) {
+    let sa = tok(|t| t.surface_alpha);
+    if sa >= 0.99 {
+        (1.0, 1.0, 1.0, 1.0)
+    } else {
+        (
+            (sa * 0.52).clamp(0.10, 0.65),
+            (sa * 0.25).clamp(0.04, 0.35),
+            (sa * 0.38).clamp(0.08, 0.45),
+            (sa * 0.55).clamp(0.14, 0.68),
+        )
+    }
+}
 
 pub fn pill_btn(
     id: impl Into<ElementId>,

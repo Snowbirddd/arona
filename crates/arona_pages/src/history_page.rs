@@ -23,6 +23,54 @@ pub struct HistoryInputs {
     pub search: Entity<TextField>,
     pub scroll_handle: UniformListScrollHandle,
     pub closed_expanded: bool,
+    /// Last built row list, reused while [`rows_key`] is unchanged.
+    rows: Option<(u64, Arc<Vec<HistoryRowItem>>, usize)>,
+}
+
+#[derive(Clone)]
+enum HistoryRowItem {
+    Day(SharedString),
+    Entry(HistoryEntry),
+}
+
+/// Fingerprint of everything the row list depends on: every entry, the query and today's date
+/// (day labels). ponytail: O(n) hash per render; switch to a history revision counter in
+/// arona_core once one exists.
+fn rows_key(history: &[HistoryEntry], query: &str, today: NaiveDate) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (query, today, history.len()).hash(&mut h);
+    for e in history {
+        (&e.url, &e.title, e.visited_at, e.visit_count).hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Filters by `query`, sorts newest first and groups by local day. Returns rows and match count.
+fn build_rows(history: &[HistoryEntry], query: &str, today: NaiveDate) -> (Vec<HistoryRowItem>, usize) {
+    let mut indexed: Vec<(DateTime<Utc>, usize)> = history
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| {
+            query.is_empty() || contains_ascii_ci(&h.title, query) || contains_ascii_ci(&h.url, query)
+        })
+        .map(|(idx, h)| (h.visited_at, idx))
+        .collect();
+    let match_count = indexed.len();
+    indexed.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut rows = Vec::with_capacity(match_count + 8);
+    let mut current_day: Option<NaiveDate> = None;
+    for (_, idx) in indexed {
+        let entry = &history[idx];
+        let local: DateTime<Local> = entry.visited_at.into();
+        let day = local.date_naive();
+        if current_day != Some(day) {
+            current_day = Some(day);
+            rows.push(HistoryRowItem::Day(day_label(day, today).into()));
+        }
+        rows.push(HistoryRowItem::Entry(entry.clone()));
+    }
+    (rows, match_count)
 }
 
 impl HistoryInputs {
@@ -38,6 +86,7 @@ impl HistoryInputs {
                 search,
                 scroll_handle: UniformListScrollHandle::new(),
                 closed_expanded: true,
+                rows: None,
             },
             vec![sub],
         )
@@ -80,70 +129,38 @@ pub fn render_history_page(
     let theme = arona_core::appearance::active_theme(&win.controller.read(cx).data);
     let compact = crate::is_compact(window);
     let touch = crate::touch_ui(window);
-    let (query_is_empty, total, confirm_clear, match_count, matches, recently_closed): (
+    let today = Local::now().date_naive();
+    let (query_is_empty, total, confirm_clear, match_count, items_arc, recently_closed): (
         bool,
         usize,
         bool,
         usize,
-        Vec<HistoryEntry>,
+        Arc<Vec<HistoryRowItem>>,
         Vec<arona_core::ArchivedTab>,
     ) = {
         let query = search_input.read(cx).text().trim();
-        let query_is_empty = query.is_empty();
         let ctrl = win.controller.read(cx);
-        let mut indexed: Vec<(DateTime<Utc>, usize)> = ctrl
-            .data
-            .history
-            .iter()
-            .enumerate()
-            .filter(|(_, h)| {
-                query_is_empty
-                    || contains_ascii_ci(&h.title, query)
-                    || contains_ascii_ci(&h.url, query)
-            })
-            .map(|(idx, h)| (h.visited_at, idx))
-            .collect();
-        let match_count = indexed.len();
-        let order = |a: &(DateTime<Utc>, usize), b: &(DateTime<Utc>, usize)| {
-            b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1))
-        };
-        indexed.sort_unstable_by(order);
-        let matches = indexed
-            .into_iter()
-            .map(|(_, idx)| ctrl.data.history[idx].clone())
-            .collect();
+        let history = &ctrl.data.history;
+        let key = rows_key(history, query, today);
+        let cache = &mut win.history_inputs.as_mut().expect("history_inputs initialized").rows;
+        if cache.as_ref().is_none_or(|(k, _, _)| *k != key) {
+            let (rows, n) = build_rows(history, query, today);
+            *cache = Some((key, Arc::new(rows), n));
+        }
+        let (_, items, match_count) = cache.as_ref().expect("rows just built");
         let recently_closed = ctrl.data.archived.iter().rev().take(10).cloned().collect();
         (
-            query_is_empty,
-            ctrl.data.history.len(),
+            query.is_empty(),
+            history.len(),
             ctrl.confirm_clear_history,
-            match_count,
-            matches,
+            *match_count,
+            Arc::clone(items),
             recently_closed,
         )
     };
 
-    #[derive(Clone)]
-    enum HistoryRowItem {
-        Day(String),
-        Entry(HistoryEntry),
-    }
-
     let hover_bg = subtle_white(0.055);
-    let today = Local::now().date_naive();
-    let mut flat_items: Vec<HistoryRowItem> = Vec::with_capacity(matches.len() + 8);
-    let mut current_day: Option<NaiveDate> = None;
-    for entry in matches {
-        let local: DateTime<Local> = entry.visited_at.into();
-        let day = local.date_naive();
-        if current_day != Some(day) {
-            current_day = Some(day);
-            flat_items.push(HistoryRowItem::Day(day_label(day, today)));
-        }
-        flat_items.push(HistoryRowItem::Entry(entry));
-    }
-    let item_count = flat_items.len();
-    let items_arc = Arc::new(flat_items);
+    let item_count = items_arc.len();
     let ctrl_handle = win.controller.clone();
     let history_body: AnyElement = if item_count == 0 {
         div()
@@ -178,7 +195,7 @@ pub fn render_history_page(
                                 .pb(px(6.))
                                 .text_xs()
                                 .text_color(hex_rgba(ink(0x8A8F9E, true), 0.95))
-                                .child(SharedString::from(label.clone()))
+                                .child(label.clone())
                                 .into_any_element(),
                             HistoryRowItem::Entry(entry) => {
                                 let local: DateTime<Local> = entry.visited_at.into();
@@ -383,7 +400,10 @@ pub fn render_history_page(
                 .gap(px(6.))
                 .p(px(12.))
                 .rounded_lg()
-                .bg(hex_rgba(linear_card(), 0.72))
+                .bg(hex_rgba(
+                    linear_card(),
+                    (0.72 * crate::theme_util::surface_alphas().3).max(0.14),
+                ))
                 .border_1()
                 .border_color(subtle_white(0.07))
                 .child(
@@ -439,7 +459,7 @@ pub fn render_history_page(
         .flex_1()
         .h_full()
         .min_h_0()
-        .bg(hex_rgba(canvas_rgb, 1.0))
+        .bg(hex_rgba(canvas_rgb, crate::theme_util::surface_alphas().1))
         .flex()
         .flex_col()
         .items_center()
@@ -489,4 +509,31 @@ pub fn render_history_page(
                 .child(history_body),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The row cache key must move on any content edit (not just length) and on query/day changes.
+    #[test]
+    fn rows_key_tracks_history_query_and_day() {
+        let at = |s: i64| DateTime::<Utc>::from_timestamp(s, 0).unwrap();
+        let entry = |u: &str, s| HistoryEntry { url: u.into(), title: u.into(), visited_at: at(s), visit_count: 1 };
+        let mut h = vec![entry("https://a.com", 100), entry("https://b.com", 200), entry("https://c.com", 300)];
+        let today = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
+        let k = rows_key(&h, "", today);
+        assert_eq!(k, rows_key(&h, "", today));
+        assert_ne!(k, rows_key(&h, "b", today));
+        assert_ne!(k, rows_key(&h, "", today.succ_opt().unwrap()));
+        h[1].title = "Renamed".into();
+        let renamed = rows_key(&h, "", today);
+        assert_ne!(k, renamed);
+        h.remove(0);
+        assert_ne!(renamed, rows_key(&h, "", today));
+
+        let (rows, n) = build_rows(&h, "renamed", today);
+        assert_eq!(n, 1);
+        assert!(matches!(&rows[..], [HistoryRowItem::Day(_), HistoryRowItem::Entry(e)] if e.title == "Renamed"));
+    }
 }

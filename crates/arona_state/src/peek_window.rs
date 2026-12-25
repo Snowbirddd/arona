@@ -140,6 +140,7 @@ impl PeekWindow {
 
     fn ensure_webview_and_bounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.webview_created
+            && !self.controller.read(cx).startup_adblock_pending()
             && let Some(hwnd) = hwnd_from_window(window)
         {
             self.webview_created = true;

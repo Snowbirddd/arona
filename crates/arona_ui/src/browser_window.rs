@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
-use arona_core::appearance::{active_theme, resolve};
+use arona_core::appearance::{FrostIntensity, WindowBackdrop, active_theme, resolve};
 use arona_core::{COLLAPSED_SIDEBAR_WIDTH, FolderId, SpaceId, TabId, ToolbarLayout};
 use arona_engine::ShortcutKey;
 use arona_motion::{ColorSpring, MotionClock, Spring, SpringPreset};
@@ -148,6 +148,8 @@ pub struct BrowserWindow {
     pub last_scrolled_tab: Option<TabId>,
     /// Tab row whose own buttons are under the cursor; that row's tooltip stays closed.
     pub row_actions_hovered: Option<TabId>,
+    /// Last applied `(WindowBackdrop, FrostIntensity, dark_mode, frame_rgb)` synced to Win32 DWM.
+    applied_backdrop: Option<(WindowBackdrop, FrostIntensity, bool, u32)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -444,6 +446,8 @@ impl BrowserWindow {
             })
             .detach();
 
+            controller.update(cx, |c, cx| c.check_filter_lists_on_startup(cx));
+
             // 2. Low-frequency periodic idle tab hibernation (15m) & dirty save (every 60s)
             let ctrl_timer = controller.downgrade();
             cx.spawn(async move |_this, cx| {
@@ -643,6 +647,7 @@ impl BrowserWindow {
             tabs_scroll: ScrollHandle::new(),
             last_scrolled_tab: None,
             row_actions_hovered: None,
+            applied_backdrop: None,
             _subscriptions: subscriptions,
         }
     }
@@ -1248,6 +1253,38 @@ impl Render for BrowserWindow {
         self.ensure_motion_loop(window, cx);
         self.ensure_auto_hide_top_bar_monitor(window, cx);
 
+        let (backdrop, frost_intensity, chrome_alpha, dark_mode, frame_rgb) = tok(|t| {
+            (
+                t.window_backdrop,
+                t.frost_intensity,
+                t.chrome_alpha,
+                !t.light,
+                t.frame,
+            )
+        });
+        let backdrop_key = (backdrop, frost_intensity, dark_mode, frame_rgb);
+        if self.applied_backdrop != Some(backdrop_key) {
+            let bg_appearance = match backdrop {
+                WindowBackdrop::Opaque => gpui::WindowBackgroundAppearance::Opaque,
+                WindowBackdrop::Transparent => gpui::WindowBackgroundAppearance::Transparent,
+                WindowBackdrop::FrostedGlass => gpui::WindowBackgroundAppearance::Blurred,
+            };
+            window.set_background_appearance(bg_appearance);
+            let frost_ok = if backdrop == WindowBackdrop::FrostedGlass {
+                arona_ui_kit::win_util::apply_window_frost(
+                    window,
+                    frame_rgb,
+                    frost_intensity.acrylic_alpha(),
+                )
+            } else {
+                true
+            };
+            let dark_ok = arona_ui_kit::win_util::set_window_dark_mode(window, dark_mode);
+            if dark_ok && frost_ok {
+                self.applied_backdrop = Some(backdrop_key);
+            }
+        }
+
         let sb_w = self.sidebar_width_spring.value();
         let dr_w = self.drawer_width_spring.value();
         let find_h = self.find_bar_height_spring.value();
@@ -1256,7 +1293,7 @@ impl Render for BrowserWindow {
         // so the sidebar and the top bar beside it can't differ.
         let (frame, side) = (self.frame_bg_spring.value(), self.sidebar_bg_spring.value());
         let k = if side.r < 0.01 && side.g < 0.01 && side.b < 0.01 { 1.0 } else { 0.55 };
-        let frame_bg = frame.lerp(side, k);
+        let frame_bg = frame.lerp(side, k).with_alpha(chrome_alpha);
         let accent = self.accent_spring.value();
         let toast_alpha = self.toast_spring.value();
 

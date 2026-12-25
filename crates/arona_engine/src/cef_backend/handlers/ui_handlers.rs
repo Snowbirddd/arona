@@ -2,10 +2,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
 use arona_core::url_util::extract_host;
-use arona_core::{PermissionDecision, SitePermissionKind, TabId};
+use arona_core::{AdblockEngine, PermissionDecision, SitePermissionKind, TabId};
 use cef::sys::MSG;
 use cef::*;
 use parking_lot::{Mutex, RwLock};
@@ -17,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use super::super::downloads::AronaDownloadHandler;
 use super::super::extensions::inject_matching_extension_scripts;
+use super::super::nudge_repaint;
 use super::super::{
     CefSharedState, PendingPageContextMenu, SendSync, SitePermissionRules, cef_str_to_string,
     cef_userfree_to_string,
@@ -30,6 +31,26 @@ use crate::{PageContextMenuInfo, ShortcutKey, WebEvent};
 const EVENTFLAG_SHIFT_DOWN: u32 = 1 << 1;
 const EVENTFLAG_CONTROL_DOWN: u32 = 1 << 2;
 const EVENTFLAG_ALT_DOWN: u32 = 1 << 3;
+
+/// Per tab: (page URL without fragment, engine it was computed with, generic cosmetic
+/// exceptions or `None` when generic hiding is off for that page).
+pub(in super::super) type GenericCosmeticCache =
+    Arc<Mutex<Option<(String, Weak<AdblockEngine>, Option<HashSet<String>>)>>>;
+
+/// Runs a tab's init script on `frame` unless it was built for another host. The stored
+/// script lags a cross-site navigation until `UrlChanged` reaches the UI, and the first copy
+/// to run sets `__arcBridgeInstalled`, which would lock out the right site's script.
+pub(in super::super) fn run_init_script(frame: &Frame, url: &str, script: &str) {
+    let host = extract_host(url).unwrap_or_default();
+    if script.is_empty() || !arona_core::boosts::init_script_matches_host(script, &host) {
+        return;
+    }
+    frame.execute_java_script(
+        Some(&CefString::from(script)),
+        Some(&CefString::from(url)),
+        0,
+    );
+}
 
 static PENDING_COLLAPSE_URLS: OnceLock<Mutex<HashMap<i32, Vec<String>>>> = OnceLock::new();
 
@@ -514,6 +535,21 @@ wrap_load_handler! {
                 return;
             };
             if frame.is_main() == 0 {
+                // Embedded players need their own site's scriptlets and hiding rules too.
+                // ponytail: runs at load start, so a script inline in <head> can beat it;
+                // send the bundle to the renderer (as for main frames) if one does.
+                let adblock = Arc::clone(&*self.shared.adblock.read());
+                if !adblock.is_host_allowlisted(&self.current_host.read()) {
+                    let url = cef_userfree_to_string(&frame.url());
+                    let bundle = build_document_start_bundle(&adblock, &url);
+                    if !bundle.is_empty() {
+                        frame.execute_java_script(
+                            Some(&CefString::from(bundle.as_str())),
+                            Some(&CefString::from(url.as_str())),
+                            0,
+                        );
+                    }
+                }
                 return;
             }
             let url = cef_userfree_to_string(&frame.url());
@@ -564,13 +600,7 @@ wrap_load_handler! {
 
             // Inject Arona's page bridge / Boosts / Autofill init script.
             let script = Arc::clone(&*self.init_script.read());
-            if !script.is_empty() {
-                frame.execute_java_script(
-                    Some(&CefString::from(&*script)),
-                    Some(&CefString::from(url.as_str())),
-                    0,
-                );
-            }
+            run_init_script(frame, &url, &script);
         }
 
         fn on_load_end(
@@ -587,10 +617,8 @@ wrap_load_handler! {
             }
             let url = cef_userfree_to_string(&frame.url());
             check_cookie_bloat(browser.as_deref(), &url);
-
-            // Cold-loaded pages can keep a black compositor surface until clicked; poke resize.
             if let Some(host) = browser.as_ref().and_then(|b| b.host()) {
-                host.was_resized();
+                nudge_repaint(&host);
             }
 
             if let Some(b) = browser.as_ref()
@@ -611,13 +639,7 @@ wrap_load_handler! {
 
             // Re-run init script after DOM ready so fast local pages & forms always receive listeners.
             let script = Arc::clone(&*self.init_script.read());
-            if !script.is_empty() {
-                frame.execute_java_script(
-                    Some(&CefString::from(&*script)),
-                    Some(&CefString::from(url.as_str())),
-                    0,
-                );
-            }
+            run_init_script(frame, &url, &script);
 
             // Inject matching unpacked extension content scripts.
             if url.starts_with("http://") || url.starts_with("https://") {
@@ -1056,6 +1078,7 @@ wrap_client! {
         init_script: Arc<RwLock<Arc<str>>>,
         current_host: Arc<RwLock<String>>,
         doc_start_bundle_cache: Arc<Mutex<Option<(String, u64, String)>>>,
+        generic_cosmetic_cache: GenericCosmeticCache,
         shared: Arc<CefSharedState>,
     }
 
@@ -1180,11 +1203,25 @@ wrap_client! {
                         ids.truncate(2048);
                         if !classes.is_empty() || !ids.is_empty() {
                             let frame_url = cef_userfree_to_string(&frame.url());
-                            let css = self
-                                .shared
-                                .adblock
-                                .read()
-                                .generic_cosmetic_css_for_classes_ids(&frame_url, &classes, &ids);
+                            let engine = Arc::clone(&*self.shared.adblock.read());
+                            // Feeds send many batches per page: do the per-URL lookup once.
+                            let page = strip_url_fragment(&frame_url);
+                            let mut cache = self.generic_cosmetic_cache.lock();
+                            if !cache.as_ref().is_some_and(|(u, e, _)| {
+                                u == page && e.upgrade().is_some_and(|old| Arc::ptr_eq(&old, &engine))
+                            }) {
+                                *cache = Some((
+                                    page.to_owned(),
+                                    Arc::downgrade(&engine),
+                                    engine.generic_cosmetic_exceptions(page),
+                                ));
+                            }
+                            let css = cache
+                                .as_ref()
+                                .and_then(|(_, _, ex)| ex.as_ref())
+                                .map(|ex| engine.generic_cosmetic_css_with_exceptions(page, &classes, &ids, ex))
+                                .unwrap_or_default();
+                            drop(cache);
                             if !css.is_empty()
                                 && let Ok(css_json) = serde_json::to_string(&css)
                             {

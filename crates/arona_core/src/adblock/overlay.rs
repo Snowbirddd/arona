@@ -1,11 +1,12 @@
 //! Fast mutable overlay layer (`CompiledOverlay`) for user rules, allowlists, and runtime flags.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use adblock::Engine as BraveEngine;
 use adblock::lists::{FilterSet, ParseOptions};
 
 use super::preprocess::{ResponseHeaderRule, normalize_host, preprocess_filter_lines};
+use crate::site_controls::BlockLevel;
 use super::resources::{TRUSTED_PERMISSION, attach_builtin_resources};
 
 /// Lightweight user-controlled rule and toggle layer that compiles in <1 ms with zero disk I/O.
@@ -17,6 +18,8 @@ pub(crate) struct CompiledOverlay {
     pub(crate) popup_engine: BraveEngine,
     pub(crate) allowlisted_hosts: HashSet<String>,
     pub(crate) response_header_rules: Vec<ResponseHeaderRule>,
+    pub(crate) level: BlockLevel,
+    pub(crate) site_levels: BTreeMap<String, BlockLevel>,
 }
 
 impl CompiledOverlay {
@@ -119,6 +122,13 @@ impl CompiledOverlay {
             popup_engine,
             allowlisted_hosts,
             response_header_rules,
+            level: BlockLevel::default(),
+            site_levels: BTreeMap::new(),
         }
+    }
+
+    /// Blocking level for a page on `host` (normalized).
+    pub(crate) fn level_for(&self, host: &str) -> BlockLevel {
+        crate::site_controls::level_for_host(self.level, &self.site_levels, host)
     }
 }

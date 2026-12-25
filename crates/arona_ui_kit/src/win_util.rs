@@ -111,6 +111,131 @@ pub struct PageArea {
 /// and window activation; the Command Bar centres on the whole window while blurring only the page.
 pub static PAGE_AREA: parking_lot::Mutex<Option<PageArea>> = parking_lot::Mutex::new(None);
 
+/// Returns whether Windows' "Transparency effects" toggle is enabled (`EnableTransparency != 0`).
+/// When off, Windows DWM forces Acrylic and Mica backdrops to render solid opaque.
+pub fn windows_transparency_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+        use windows::core::w;
+
+        let mut value: u32 = 1;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let ok = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                w!("EnableTransparency"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&mut value as *mut u32) as *mut c_void),
+                Some(&mut size),
+            )
+            .is_ok()
+        };
+        if ok { value != 0 } else { true }
+    }
+    #[cfg(not(windows))]
+    true
+}
+
+/// Applies Acrylic frosted-glass intensity (`ACCENT_ENABLE_ACRYLICBLURBEHIND`) with a theme-tinted
+/// `(rgb, frost_alpha)` gradient color so Light / Medium / Heavy frost levels are visibly distinct.
+/// Returns `false` if the Win32 HWND is not ready yet so the caller can retry on the next render.
+pub fn apply_window_frost(window: &Window, rgb: u32, frost_alpha: u8) -> bool {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+        use windows::core::PCSTR;
+
+        #[repr(C)]
+        struct AccentPolicy {
+            accent_state: u32,
+            accent_flags: u32,
+            gradient_color: u32,
+            animation_id: u32,
+        }
+        #[repr(C)]
+        struct WindowCompositionAttribData {
+            attrib: u32,
+            pv_data: *mut c_void,
+            cb_data: usize,
+        }
+
+        let Some(ParentWindowHandle::Win32(raw)) = hwnd_from_window(window) else {
+            return false;
+        };
+        let r = ((rgb >> 16) & 0xFF) as u32;
+        let g = ((rgb >> 8) & 0xFF) as u32;
+        let b = (rgb & 0xFF) as u32;
+        let a = u32::from(frost_alpha.max(1));
+        unsafe {
+            type SetWcaFn =
+                unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
+            let Ok(user32) = GetModuleHandleA(PCSTR(c"user32.dll".as_ptr().cast())) else {
+                return true;
+            };
+            let Some(proc) = GetProcAddress(user32, PCSTR(c"SetWindowCompositionAttribute".as_ptr().cast()))
+            else {
+                return true;
+            };
+            let set_wca: SetWcaFn = std::mem::transmute(proc);
+            let mut accent = AccentPolicy {
+                accent_state: 4, // ACCENT_ENABLE_ACRYLICBLURBEHIND
+                accent_flags: 0,
+                gradient_color: r | (g << 8) | (b << 16) | (a << 24),
+                animation_id: 0,
+            };
+            let mut data = WindowCompositionAttribData {
+                attrib: 0x13, // WCA_ACCENT_POLICY
+                pv_data: (&mut accent as *mut AccentPolicy).cast(),
+                cb_data: std::mem::size_of::<AccentPolicy>(),
+            };
+            let _ = set_wca(HWND(raw as *mut c_void), &mut data);
+        }
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, rgb, frost_alpha);
+        true
+    }
+}
+
+/// Syncs Windows 11 DWM dark/light frame polarity (`DWMWA_USE_IMMERSIVE_DARK_MODE`) so Mica and
+/// Acrylic backdrops match the active Space theme even when it differs from the OS theme.
+/// Returns `false` if the Win32 HWND is not ready yet so the caller can retry on the next render.
+pub fn set_window_dark_mode(window: &Window, dark: bool) -> bool {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+
+        let Some(ParentWindowHandle::Win32(raw)) = hwnd_from_window(window) else {
+            return false;
+        };
+        let enabled: i32 = i32::from(dark);
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                HWND(raw as *mut c_void),
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&enabled as *const i32) as *const c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, dark);
+        true
+    }
+}
+
 /// Displays or hides a non-activating, click-through bottom-left hover link pill above the page.
 /// Uses an owned Win32 layered popup with DWM rounded corners so it renders cleanly over CEF views.
 pub fn sync_hover_link_pill(

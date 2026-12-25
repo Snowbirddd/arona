@@ -739,7 +739,15 @@ fn main() {
         }),
         window_min_size: Some(size(px(800.), px(540.))),
         #[cfg(target_os = "windows")]
-        windows_window_background: gpui::WindowsWindowBackground::Opaque,
+        windows_window_background: match data.appearance.window_backdrop {
+            arona_core::appearance::WindowBackdrop::Opaque => gpui::WindowsWindowBackground::Opaque,
+            arona_core::appearance::WindowBackdrop::Transparent => {
+                gpui::WindowsWindowBackground::Transparent
+            }
+            arona_core::appearance::WindowBackdrop::FrostedGlass => {
+                gpui::WindowsWindowBackground::Blurred
+            }
+        },
         focus: true,
         show: true,
         ..Default::default()

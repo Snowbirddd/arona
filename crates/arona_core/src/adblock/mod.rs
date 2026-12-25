@@ -21,7 +21,8 @@ use adblock::request::Request as BraveRequest;
 
 use self::base::CompiledBase;
 use self::overlay::CompiledOverlay;
-use self::preprocess::{host_matches_set, match_response_headers, normalize_host};
+use self::preprocess::{host_matches_set, match_response_headers, normalize_host, same_site};
+use crate::site_controls::BlockLevel;
 use crate::url_util::extract_host;
 
 pub use self::preprocess::host_in_allowlist;
@@ -99,6 +100,8 @@ fn infer_request_type(url: &str) -> &'static str {
 /// Compiled Brave Shields adblocker & tracker shield.
 pub struct AdblockEngine {
     base: Arc<CompiledBase>,
+    /// Trackers-only engine for [`BlockLevel::Light`]; loaded only while some site uses it.
+    light: Option<Arc<CompiledBase>>,
     overlay: Arc<CompiledOverlay>,
     source_key: u64,
     blocked_count: AtomicU64,
@@ -155,6 +158,7 @@ impl AdblockEngine {
     ) -> Self {
         Self {
             base,
+            light: None,
             overlay: Arc::new(CompiledOverlay::build(enabled, true, true, custom_rules, allowlist)),
             source_key: 0,
             blocked_count: AtomicU64::new(0),
@@ -193,6 +197,7 @@ impl AdblockEngine {
         ));
         Self {
             base: Arc::clone(&self.base),
+            light: self.light.clone(),
             overlay,
             source_key: self.source_key,
             blocked_count: AtomicU64::new(self.blocked_count.load(Ordering::Relaxed)),
@@ -203,6 +208,34 @@ impl AdblockEngine {
         if let Some(overlay) = Arc::get_mut(&mut self.overlay) {
             overlay.block_popups = block_popups;
             overlay.cosmetic_filtering = cosmetic_filtering;
+        }
+    }
+
+    /// Sets the global blocking level and the per-site ones. Call right after building.
+    pub fn set_levels(
+        &mut self,
+        level: BlockLevel,
+        site_levels: &std::collections::BTreeMap<String, BlockLevel>,
+    ) {
+        if let Some(overlay) = Arc::get_mut(&mut self.overlay) {
+            overlay.level = level;
+            overlay.site_levels =
+                site_levels.iter().map(|(h, l)| (normalize_host(h), *l)).collect();
+        }
+    }
+
+    /// Loads the trackers-only engine for [`BlockLevel::Light`] (snapshot-cached like the main one).
+    pub fn load_light_lists(&mut self, fingerprint: &str, load: impl FnOnce() -> Vec<String>) {
+        let cache_dir = crate::store::default_data_dir().join("filter-lists");
+        self.light = Some(CompiledBase::load_or_build_light(&cache_dir, fingerprint, load));
+    }
+
+    /// Filter lists for a page on `host` (host or URL). Falls back to the full lists while the
+    /// trackers-only engine is still loading.
+    fn base_for(&self, host: &str) -> &CompiledBase {
+        match &self.light {
+            Some(light) if self.overlay.level_for(&normalize_host(host)) == BlockLevel::Light => light,
+            _ => &self.base,
         }
     }
 
@@ -356,9 +389,16 @@ impl AdblockEngine {
             });
         }
 
-        // 2. Evaluate base filter lists.
-        let base_res = self.base.engine.check_network_request(&req);
-        if base_res.should_block() {
+        // 2. Evaluate the filter lists of the page's blocking level.
+        let base = self.base_for(&norm_page);
+        // At Standard, a page's own requests are never blocked by lists (only by user rules above).
+        let own_request = || {
+            self.overlay.level_for(&norm_page) == BlockLevel::Standard
+                && !norm_page.is_empty()
+                && same_site(&norm_req, &norm_page)
+        };
+        let base_res = base.engine.check_network_request(&req);
+        if base_res.should_block() && !own_request() {
             self.blocked_count.fetch_add(1, Ordering::Relaxed);
             let matched_rule = if include_matched_rule {
                 base_res.filter.and_then(|f| f.raw_line)
@@ -402,8 +442,8 @@ impl AdblockEngine {
                 });
             }
             if base_res.exception.is_none() {
-                let base_pop = self.base.popup_engine.check_network_request(&req);
-                if base_pop.should_block() {
+                let base_pop = base.popup_engine.check_network_request(&req);
+                if base_pop.should_block() && !own_request() {
                     self.blocked_count.fetch_add(1, Ordering::Relaxed);
                     return NetworkOutcome {
                         decision: NetworkDecision::Block,
@@ -471,7 +511,9 @@ impl AdblockEngine {
         }
         match_response_headers(
             &self.overlay.response_header_rules,
-            &self.base.response_header_rules,
+            &self
+                .base_for(if norm_source.is_empty() { trimmed } else { &norm_source })
+                .response_header_rules,
             trimmed,
             source_url,
         )
@@ -499,7 +541,7 @@ impl AdblockEngine {
         };
         let req = BraveRequest::new(trimmed, trimmed, req_type, "get").ok()?;
         let overlay_csp = self.overlay.engine.get_csp_directives(&req);
-        let base_csp = self.base.engine.get_csp_directives(&req);
+        let base_csp = self.base_for(trimmed).engine.get_csp_directives(&req);
         match (overlay_csp, base_csp) {
             (Some(a), Some(b)) => Some(format!("{a}, {b}")),
             (Some(a), None) => Some(a),
@@ -554,13 +596,13 @@ impl AdblockEngine {
         &self,
         url: &str,
     ) -> (String, String, bool) {
-        cosmetics::cosmetic_and_scriptlets_with_generichide(&self.base, &self.overlay, url)
+        cosmetics::cosmetic_and_scriptlets_with_generichide(self.base_for(url), &self.overlay, url)
     }
 
     /// Returns `true` iff cosmetic filtering is enabled, `url` is HTTP(S), its host is not
     /// allowlisted, and `$generichide` does not exempt `url`.
     pub fn should_run_generic_cosmetics(&self, url: &str) -> bool {
-        cosmetics::should_run_generic_cosmetics(&self.base, &self.overlay, url)
+        cosmetics::should_run_generic_cosmetics(self.base_for(url), &self.overlay, url)
     }
 
     /// Returns on-demand generic cosmetic hiding CSS for the given DOM `classes` and `ids` on
@@ -572,11 +614,37 @@ impl AdblockEngine {
         ids: &[String],
     ) -> String {
         cosmetics::generic_cosmetic_css_for_classes_ids(
-            &self.base,
+            self.base_for(url),
             &self.overlay,
             url,
             classes,
             ids,
+        )
+    }
+
+    /// Merged `#@#` exceptions for `url`, or `None` when generic hiding must not run there.
+    /// Cache it per page and pass it to [`Self::generic_cosmetic_css_with_exceptions`].
+    pub fn generic_cosmetic_exceptions(
+        &self,
+        url: &str,
+    ) -> Option<std::collections::HashSet<String>> {
+        cosmetics::generic_cosmetic_exceptions(self.base_for(url), &self.overlay, url)
+    }
+
+    /// Same as [`Self::generic_cosmetic_css_for_classes_ids`] with the per-URL lookup done.
+    pub fn generic_cosmetic_css_with_exceptions(
+        &self,
+        url: &str,
+        classes: &[String],
+        ids: &[String],
+        exceptions: &std::collections::HashSet<String>,
+    ) -> String {
+        cosmetics::generic_cosmetic_css_with_exceptions(
+            self.base_for(url),
+            &self.overlay,
+            classes,
+            ids,
+            exceptions,
         )
     }
 }
@@ -585,7 +653,7 @@ impl AdblockEngine {
 mod tests {
     use std::collections::HashSet;
 
-    use super::preprocess::{host_matches_set, same_site};
+    use super::preprocess::host_matches_set;
     use super::*;
 
     impl AdblockEngine {
@@ -597,6 +665,83 @@ mod tests {
     fn cached_in(dir: &std::path::Path, fingerprint: &str, lists: &[String]) -> AdblockEngine {
         let base = CompiledBase::load_or_build_cached_fp(dir, fingerprint, || lists.to_vec());
         AdblockEngine::from_base(base, true, &[], &[])
+    }
+
+    #[test]
+    fn builtin_third_party_hosts_spare_their_own_site() {
+        let e = list_engine("||ads.tiktok.com^$badfilter
+@@||vid.connatix.com^$3p,media,xhr
+");
+        for url in [
+            "https://i.instagram.com/api",
+            "https://s.youtube.com/api",
+            "https://ads.tiktok.com/x",
+            "https://vid.connatix.com/v.mp4",
+        ] {
+            assert!(e.should_block_kind(url, "news.example", RequestKind::Xhr), "{url}");
+        }
+        assert!(!e.should_block("https://i.instagram.com/api", "www.instagram.com"));
+        assert!(!e.should_block("https://s.youtube.com/api", "www.youtube.com"));
+    }
+
+    #[test]
+    fn blocking_levels_per_site() {
+        let full = "||ads.net^\n||tracker.net^\n||shop.example/own-ad.js\n##.promo\nshop.example##.own\n";
+        let mut e = list_engine(full);
+        let light = CompiledBase::load_or_build_light(
+            &std::env::temp_dir().join(format!("arona_light_{}", uuid::Uuid::new_v4())),
+            "v1",
+            || vec!["||tracker.net^\n".to_owned()],
+        );
+        let sites = [
+            ("www.light.example".to_owned(), BlockLevel::Light),
+            ("strict.shop.example".to_owned(), BlockLevel::Strict),
+        ]
+        .into();
+        e.set_levels(BlockLevel::Standard, &sites);
+        // Without the trackers-only engine, Light uses the full lists instead of blocking nothing.
+        assert!(e.should_block("https://ads.net/a.js", "light.example"));
+        e.light = Some(light);
+
+        // Light (and its subdomains): trackers only, built-in ad domains included in "ads".
+        for host in ["light.example", "sub.light.example"] {
+            assert!(e.should_block("https://tracker.net/t.js", host));
+            assert!(!e.should_block("https://ads.net/a.js", host));
+            assert!(!e.should_block("https://doubleclick.net/a.js", host));
+        }
+        let (css, _, _) = e.cosmetic_and_scriptlets_with_generichide_for_url("https://light.example/");
+        assert_eq!(css, "");
+        let promo = ["promo".to_owned()];
+        assert_eq!(e.generic_cosmetic_css_for_classes_ids("https://light.example/", &promo, &[]), "");
+
+        // Standard: ads go, the site's own requests stay, elements are still hidden.
+        assert!(e.should_block("https://ads.net/a.js", "shop.example"));
+        assert!(!e.should_block("https://shop.example/own-ad.js", "www.shop.example"));
+        assert!(e.should_block("https://shop.example/own-ad.js", "other.example"));
+        assert!(e.cosmetic_css("shop.example").contains(".own"));
+        assert!(e.generic_cosmetic_css_for_classes_ids("https://shop.example/", &promo, &[]).contains(".promo"));
+
+        // Strict also blocks the site's own ads. The closest entry wins over the global level.
+        assert!(e.should_block("https://shop.example/own-ad.js", "strict.shop.example"));
+
+        // Site settings: only real differences are stored, and old settings load as Strict.
+        let mut extra: crate::site_controls::AdblockExtraSettings =
+            serde_json::from_str("{}").expect("old settings");
+        assert_eq!(extra.level_for("a.example"), BlockLevel::Strict);
+        extra.set_site_level("www.a.example", BlockLevel::Light);
+        assert!(extra.uses_light());
+        assert_eq!(extra.level_for("www.sub.a.example"), BlockLevel::Light);
+        extra.set_site_level("sub.a.example", BlockLevel::Strict);
+        assert_eq!(extra.level_for("sub.a.example"), BlockLevel::Strict);
+        extra.set_site_level("a.example", BlockLevel::Strict);
+        extra.set_site_level("sub.a.example", BlockLevel::Strict);
+        assert!(extra.site_levels.is_empty());
+
+        // User rules apply at every level, and levels survive in the shared engine.
+        let mut e = e.with_updated_overlay(true, true, true, &["||mine.net^".to_owned()], &[]);
+        e.set_levels(BlockLevel::Light, &Default::default());
+        assert!(e.should_block("https://mine.net/x.js", "any.example"));
+        assert!(!e.should_block("https://ads.net/a.js", "any.example"));
     }
 
     #[test]
@@ -916,6 +1061,15 @@ mod tests {
     }
 
     #[test]
+    fn builtin_preroll_rule_answers_with_empty_vast() {
+        let e = list_engine("");
+        assert!(matches!(
+            e.check_network_decision("https://a.adtng.com/get/10013648", "hanime.red", RequestKind::Xhr),
+            NetworkDecision::Redirect(_)
+        ));
+    }
+
+    #[test]
     fn video_player_redirects_and_pruning_scriptlets_work() {
         let e = list_engine(
             "||ads.example/preroll.mp4$media,redirect=noopmp4-1s\n\
@@ -1217,6 +1371,19 @@ mod tests {
         );
         assert!(!unhide_css.contains(".generic-ad"));
         assert!(unhide_css.contains("#sponsored-slot"));
+
+        // Cached per-page path (one lookup, many batches) matches the one-shot call.
+        assert!(e.generic_cosmetic_exceptions("https://genhide.example/").is_none());
+        let ex = e.generic_cosmetic_exceptions("https://unhide.example/").unwrap();
+        assert_eq!(
+            e.generic_cosmetic_css_with_exceptions(
+                "https://news.example/",
+                &["generic-ad".to_owned()],
+                &["sponsored-slot".to_owned()],
+                &ex,
+            ),
+            unhide_css
+        );
 
         let exempt_css = e.generic_cosmetic_css_for_classes_ids(
             "https://exempt.example/",

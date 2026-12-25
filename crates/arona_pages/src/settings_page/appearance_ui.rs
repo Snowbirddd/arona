@@ -1,5 +1,6 @@
 use arona_core::appearance::{
-    ColorOverrides, UiStyle, apply_pack, export_pack, import_pack, reset_all, resolve,
+    ColorOverrides, FrostIntensity, UiStyle, WindowBackdrop, apply_pack, export_pack, import_pack,
+    reset_all, resolve,
 };
 use arona_core::{SpaceTheme, ToolbarLayout};
 use arona_motion::ColorRgba;
@@ -208,7 +209,16 @@ pub(super) fn render_ui_style_card(
     theme: &SpaceTheme,
     cx: &mut Context<PagesView>,
 ) -> AnyElement {
-    let active = win.controller.read(cx).data.appearance.ui_style;
+    let (active, active_backdrop, frost_intensity, backdrop_opacity, surface_opacity) = {
+        let ap = &win.controller.read(cx).data.appearance;
+        (
+            ap.ui_style,
+            ap.window_backdrop,
+            ap.frost_intensity,
+            ap.backdrop_opacity,
+            ap.surface_opacity,
+        )
+    };
     // Preview layout, whether picking it also sets that toolbar layout (Default keeps the user's).
     let options: [(UiStyle, ToolbarLayout, bool, &'static str, &'static str); 2] = [
         (UiStyle::Default, ToolbarLayout::MultipleToolbars, false, "set-ui-style-default", "grp-ui-style-default"),
@@ -253,6 +263,85 @@ pub(super) fn render_ui_style_card(
             }))
     });
 
+    let backdrop_btns: Vec<_> = WindowBackdrop::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(i, mode)| {
+            let selected = active_backdrop == mode;
+            pill_btn(SharedString::from(format!("set-win-backdrop-{i}")), mode.label(), selected, theme)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.controller.update(cx, |c, cx| {
+                        c.data.appearance.window_backdrop = mode;
+                        c.save_now();
+                        cx.notify();
+                    });
+                }))
+        })
+        .collect();
+
+    let frost_btns: Vec<_> = FrostIntensity::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(i, level)| {
+            let selected = frost_intensity == level;
+            pill_btn(SharedString::from(format!("set-frost-lvl-{i}")), level.label(), selected, theme)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.controller.update(cx, |c, cx| {
+                        c.data.appearance.frost_intensity = level;
+                        c.save_now();
+                        cx.notify();
+                    });
+                }))
+        })
+        .collect();
+
+    let opacity_btns: Vec<_> = [
+        (Some(0.15), "Pure"),
+        (Some(0.38), "Clear"),
+        (None, "Balanced"),
+        (Some(0.78), "Deep"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (val, label))| {
+        let selected = backdrop_opacity
+            .map(|v| (v - val.unwrap_or(0.58)).abs() < 0.03)
+            .unwrap_or(val.is_none());
+        pill_btn(SharedString::from(format!("set-win-opacity-{i}")), label, selected, theme)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.controller.update(cx, |c, cx| {
+                    c.data.appearance.backdrop_opacity = val;
+                    c.save_now();
+                    cx.notify();
+                });
+            }))
+    })
+    .collect();
+
+    let surface_opacity_btns: Vec<_> = [
+        (Some(0.22), "Pure"),
+        (Some(0.45), "Clear"),
+        (None, "Balanced"),
+        (Some(0.85), "Deep"),
+        (Some(1.0), "Solid"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (val, label))| {
+        let selected = surface_opacity
+            .map(|v| (v - val.unwrap_or(0.68)).abs() < 0.03)
+            .unwrap_or(val.is_none());
+        pill_btn(SharedString::from(format!("set-surf-opacity-{i}")), label, selected, theme)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.controller.update(cx, |c, cx| {
+                    c.data.appearance.surface_opacity = val;
+                    c.save_now();
+                    cx.notify();
+                });
+            }))
+    })
+    .collect();
+
     section_card(theme)
         .child(card_title("Browser style", theme))
         .child(card_note(
@@ -260,6 +349,57 @@ pub(super) fn render_ui_style_card(
             theme,
         ))
         .child(div().flex().flex_wrap().gap(px(14.)).children(cards))
+        .when(cfg!(target_os = "windows"), |d| {
+            let win_transparency_off = active_backdrop.needs_windows_transparency()
+                && !arona_ui_kit::win_util::windows_transparency_enabled();
+            d.child(choice_group(
+                "Window transparency",
+                "Show Transparent glass or Frosted Glass (Acrylic) through Arona.",
+                backdrop_btns,
+                theme,
+            ))
+            .when(win_transparency_off, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(card_note(
+                            "Windows \"Transparency effects\" is currently off, so Frosted Glass renders solid.",
+                            theme,
+                        ))
+                        .child(
+                            pill_btn("set-open-win-colors", "Open Windows Color Settings", false, theme)
+                                .on_click(|_: &ClickEvent, _, cx| {
+                                    cx.open_url("ms-settings:colors");
+                                }),
+                        ),
+                )
+            })
+            .when(active_backdrop == WindowBackdrop::FrostedGlass, |d| {
+                d.child(choice_group(
+                    "Frost intensity",
+                    "How heavy the Acrylic frosted blur is.",
+                    frost_btns,
+                    theme,
+                ))
+            })
+            .when(!active_backdrop.is_default(), |d| {
+                d.child(choice_group(
+                    "Tint opacity",
+                    "How strongly your Space theme tints the translucent chrome.",
+                    opacity_btns,
+                    theme,
+                ))
+                .child(choice_group(
+                    "Surface opacity",
+                    "Transparency of surfaces: sidebar tiles, address bar, drawer, and built-in pages.",
+                    surface_opacity_btns,
+                    theme,
+                ))
+            })
+        })
         .into_any_element()
 }
 

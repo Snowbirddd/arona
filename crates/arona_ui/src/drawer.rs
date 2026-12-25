@@ -206,11 +206,12 @@ pub fn render_drawer(
         DrawerTab::Library => render_library_panel(win, &theme, cx),
     };
     let drawer_alpha = ((drawer_w - 24.0) / (DRAWER_PANEL_WIDTH * 0.45)).clamp(0.0, 1.0);
+    let drawer_bg_alpha = crate::theme_util::surface_alphas().2;
 
     div()
         .w(px(drawer_w))
         .h_full()
-        .bg(hex_rgba(theme.sidebar_bg, 1.0))
+        .bg(hex_rgba(theme.sidebar_bg, drawer_bg_alpha))
         .border_l_1()
         .border_color(hex_rgba(theme.border, 0.8))
         .overflow_hidden()
@@ -613,6 +614,7 @@ fn render_boost_panel(
                                     this.controller.update(cx, |c, cx| {
                                         c.data.userscripts.retain(|x| x.id != uid);
                                         c.userscript_runtime.forget(uid);
+                                        arona_core::store::remove_userscript_code(&c.store_path, uid);
                                         c.apply_boost_live_to_active_tab();
                                         c.save_now();
                                         cx.notify();

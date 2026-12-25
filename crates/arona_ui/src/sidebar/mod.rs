@@ -68,10 +68,20 @@ impl Palette {
         let t = |a: f32| hex_rgba(theme.text_primary, a);
         let bg = tok(|t| t.tile_bg)
             .unwrap_or_else(|| arona_core::appearance::default_tile_bg(theme.sidebar_bg, theme.surface_bg));
-        let surface = hex_rgba(bg, 1.0);
-        let surface_hover = hex_rgba(arona_core::appearance::mix(bg, theme.text_primary, 0.08), 1.0);
-        let active = hex_rgba(arona_core::appearance::mix(bg, theme.text_primary, 0.12), 1.0);
-        let active_hover = hex_rgba(arona_core::appearance::mix(bg, theme.text_primary, 0.18), 1.0);
+        let tile_a = crate::theme_util::surface_alphas().0;
+        let surface = hex_rgba(bg, tile_a);
+        let surface_hover = hex_rgba(
+            arona_core::appearance::mix(bg, theme.text_primary, 0.08),
+            (tile_a + 0.10).min(1.0),
+        );
+        let active = hex_rgba(
+            arona_core::appearance::mix(bg, theme.text_primary, 0.12),
+            (tile_a + 0.14).min(1.0),
+        );
+        let active_hover = hex_rgba(
+            arona_core::appearance::mix(bg, theme.text_primary, 0.18),
+            (tile_a + 0.20).min(1.0),
+        );
         Self {
             text: t(1.0),
             icon: t(0.75),

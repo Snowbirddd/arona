@@ -61,7 +61,7 @@ pub(crate) fn cosmetic_and_scriptlets_with_generichide(
             .collect();
         // Attribute-based default selectors cannot be matched by `hidden_class_id_selectors`;
         // emit them at document_start (~180 B) unless `$generichide` or `#@#` exempts them.
-        if !any_generichide {
+        if !any_generichide && base.builtin {
             for &sel in DEFAULT_COSMETIC_SELECTORS {
                 if sel.contains('[')
                     && !base_res.exceptions.contains(sel)
@@ -128,33 +128,57 @@ pub(crate) fn generic_cosmetic_css_for_classes_ids(
     classes: &[String],
     ids: &[String],
 ) -> String {
-    if !overlay.enabled
-        || !overlay.cosmetic_filtering
-        || (classes.is_empty() && ids.is_empty())
-    {
+    if classes.is_empty() && ids.is_empty() {
         return String::new();
+    }
+    generic_cosmetic_exceptions(base, overlay, url)
+        .map(|ex| generic_cosmetic_css_with_exceptions(base, overlay, classes, ids, &ex))
+        .unwrap_or_default()
+}
+
+/// The per-URL half of [`generic_cosmetic_css_for_classes_ids`]: merged `#@#` exceptions for
+/// `url`, or `None` when generic hiding must not run there. Callers cache it per page so
+/// each DOM batch skips the `url_cosmetic_resources` lookups.
+pub(crate) fn generic_cosmetic_exceptions(
+    base: &CompiledBase,
+    overlay: &CompiledOverlay,
+    url: &str,
+) -> Option<HashSet<String>> {
+    if !overlay.enabled || !overlay.cosmetic_filtering {
+        return None;
     }
     let trimmed = url.trim();
     if !crate::url_util::is_web_url(trimmed) || is_url_allowlisted(trimmed, base, overlay) {
-        return String::new();
+        return None;
     }
-
     let base_res = base.engine.url_cosmetic_resources(trimmed);
     let overlay_res = overlay.engine.url_cosmetic_resources(trimmed);
     if base_res.generichide || overlay_res.generichide {
-        return String::new();
+        return None;
     }
-
     let mut exceptions = base_res.exceptions;
     exceptions.extend(overlay_res.exceptions);
+    Some(exceptions)
+}
 
+/// Generic hiding CSS for `classes`/`ids` given exceptions from [`generic_cosmetic_exceptions`].
+pub(crate) fn generic_cosmetic_css_with_exceptions(
+    base: &CompiledBase,
+    overlay: &CompiledOverlay,
+    classes: &[String],
+    ids: &[String],
+    exceptions: &HashSet<String>,
+) -> String {
+    if classes.is_empty() && ids.is_empty() {
+        return String::new();
+    }
     let mut matched = base
         .engine
-        .hidden_class_id_selectors(classes, ids, &exceptions);
+        .hidden_class_id_selectors(classes, ids, exceptions);
     matched.extend(
         overlay
             .engine
-            .hidden_class_id_selectors(classes, ids, &exceptions),
+            .hidden_class_id_selectors(classes, ids, exceptions),
     );
     let mut refs: Vec<&str> = matched
         .iter()

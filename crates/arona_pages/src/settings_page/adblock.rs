@@ -1,6 +1,7 @@
 use crate::theme_util::spx;
 use crate::theme_util::ink;
 use super::*;
+use arona_core::site_controls::BlockLevel;
 
 pub(super) fn render_adblock_section(
     win: &PagesView,
@@ -10,7 +11,6 @@ pub(super) fn render_adblock_section(
     let (
         adblock_enabled,
         extra,
-        subs,
         allowlist,
         rules,
         log_entries,
@@ -44,7 +44,6 @@ pub(super) fn render_adblock_section(
         (
             ctrl.data.active_profile().adblock_enabled,
             ctrl.data.adblock_extra.clone(),
-            ctrl.data.filter_subscriptions.clone(),
             ctrl.data.adblock_allowlist.clone(),
             ctrl.data.adblock_rules.clone(),
             log_entries,
@@ -54,74 +53,42 @@ pub(super) fn render_adblock_section(
         )
     };
 
-    let locale_dismissed = win
-        .settings_inputs
-        .as_ref()
-        .is_some_and(|s| s.adblock_locale_dismissed);
-    let regional_suggestion = if locale_dismissed {
-        None
-    } else {
-        arona_core::filter_lists::detect_ui_locale_tag().and_then(|tag| {
-            let (name, url, _) =
-                arona_core::filter_lists::recommended_regional_list_for_tag(&tag)?;
-            let already = subs.iter().any(|s| s.url == url && s.enabled);
-            (!already).then(|| (tag, name.to_owned(), url.to_owned()))
-        })
-    };
-
-    let preset_rows: Vec<_> = arona_core::filter_lists::PRESET_FILTER_LISTS
+    let level_pills = BlockLevel::ALL.map(|level| {
+        pill_btn(level.label(), level.label(), level == extra.level, theme).on_click(cx.listener(
+            move |this, _: &ClickEvent, _, cx| {
+                this.controller
+                    .update(cx, |c, cx| c.update_adblock_extra(|e| e.level = level, cx));
+            },
+        ))
+    });
+    let site_level_rows: Vec<_> = extra
+        .site_levels
         .iter()
         .enumerate()
-        .map(|(idx, (name, url, desc))| {
-            let sub = subs.iter().find(|s| s.url == *url);
-            let enabled = sub.is_some_and(|s| s.enabled);
-            let count = sub.map(|s| s.rule_count).unwrap_or(0);
-            let name_owned = (*name).to_owned();
-            let url_owned = (*url).to_owned();
-            let subtitle = if count > 0 {
-                format!("{desc} · {count} rules")
-            } else {
-                (*desc).to_owned()
-            };
+        .map(|(i, (host, level))| {
+            let h_clone = host.clone();
             div()
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(12.))
-                .py(px(6.))
-                .border_b_1()
-                .border_color(subtle_white(0.05))
+                .gap(px(8.))
+                .px(px(10.))
+                .py(px(5.))
+                .rounded_md()
+                .bg(hex_rgba(linear_ctrl(), 0.6))
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(hex_rgba(ink(0xF5F6FA, false), 0.94))
-                                .child(*name),
-                        )
-                        .child(
-                            div()
-                                .text_size(spx(11.))
-                                .text_color(hex_rgba(ink(0x8A8F9E, true), 0.9))
-                                .child(subtitle),
-                        ),
+                        .text_xs()
+                        .text_color(hex_rgba(ink(0xE8ECF4, false), 0.92))
+                        .child(format!("{host} · {}", level.label())),
                 )
                 .child(
-                    pill_btn(
-                        SharedString::from(format!("adblock-preset-{idx}")),
-                        if enabled { "On" } else { "Off" },
-                        enabled,
-                        theme,
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.toggle_preset_filter_list(&name_owned, &url_owned, cx);
-                        });
-                    })),
+                    pill_btn(SharedString::from(format!("ab-level-rm-{i}")), "Reset", false, theme)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.controller.update(cx, |c, cx| {
+                                c.update_adblock_extra(|e| _ = e.site_levels.remove(&h_clone), cx);
+                            });
+                        })),
                 )
         })
         .collect();
@@ -395,6 +362,17 @@ pub(super) fn render_adblock_section(
         )
         .child(
             section_card(theme)
+                .child(card_title("Blocking level", theme))
+                .child(div().flex().gap(px(6.)).children(level_pills))
+                .child(card_note(extra.level.description(), theme))
+                .child(card_note(
+                    "To use another level on one site, click the shield icon in the top bar while on that site.",
+                    theme,
+                ))
+                .children(site_level_rows),
+        )
+        .child(
+            section_card(theme)
                 .child(card_title("What to block", theme))
                 .child(toggle_row(
                     "ab-cosmetic",
@@ -458,81 +436,6 @@ pub(super) fn render_adblock_section(
                     ))
                     .child(div().flex().flex_col().gap(px(4.)).children(allow_rows))
                 }),
-        )
-        .child(
-            section_card(theme)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(card_title("Filter lists", theme))
-                        .child(
-                            pill_btn("ab-update-all", "Update all lists", false, theme).on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.controller.update(cx, |c, cx| {
-                                        c.refresh_filter_lists(None, true, cx);
-                                    });
-                                }),
-                            ),
-                        ),
-                )
-                .when_some(regional_suggestion, |d, (tag, name, url)| {
-                    let name_enable = name.clone();
-                    let url_enable = url.clone();
-                    d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(10.))
-                            .px(px(12.))
-                            .py(px(8.))
-                            .rounded_md()
-                            .bg(hex_rgba(theme.accent, 0.14))
-                            .border_1()
-                            .border_color(hex_rgba(theme.accent, 0.45))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(hex_rgba(ink(0xF5F6FA, false), 0.96))
-                                    .child(format!(
-                                        "Locale ({tag}) detected — enable {name} for regional ads"
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .child(
-                                        pill_btn("ab-locale-enable", &format!("Enable {name}"), true, theme)
-                                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                                this.controller.update(cx, |c, cx| {
-                                                    c.toggle_preset_filter_list(&name_enable, &url_enable, cx);
-                                                });
-                                            })),
-                                    )
-                                    .child(
-                                        pill_btn("ab-locale-dismiss", "Dismiss", false, theme)
-                                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                                if let Some(inputs) = this.settings_inputs.as_mut() {
-                                                    inputs.adblock_locale_dismissed = true;
-                                                    cx.notify();
-                                                }
-                                            })),
-                                    ),
-                            ),
-                    )
-                })
-                .child(card_note(
-                    format!(
-                        "Ready-made lists of ads and trackers to block. Turn on the ones you want; they are downloaded and kept on {}.",
-                        crate::THIS_DEVICE
-                    ),
-                    theme,
-                ))
-                .children(preset_rows),
         )
         .child(privacy::render_filter_lists_card(win, theme, cx))
         .child(

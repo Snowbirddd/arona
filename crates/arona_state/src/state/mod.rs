@@ -504,6 +504,8 @@ pub struct BrowserController {
     pub(crate) adblock_pending_key: std::cell::Cell<u64>,
     /// Subscription-list key of the compiled base currently loaded in `self.adblock`.
     pub(crate) adblock_base_loaded_key: std::cell::Cell<Option<u64>>,
+    /// Tab to reload once the ad-block build in flight is applied (its site's level changed).
+    pub(crate) adblock_reload_tab: std::cell::Cell<Option<TabId>>,
     /// Full-list ad-block engine spawned on a background thread at startup.
     pub(crate) startup_adblock:
         std::cell::RefCell<Option<(u64, std::thread::JoinHandle<AdblockEngine>)>>,
@@ -767,6 +769,7 @@ impl BrowserController {
             reauth_in_flight: false,
             adblock_pending_key: std::cell::Cell::new(0),
             adblock_base_loaded_key: std::cell::Cell::new(None),
+            adblock_reload_tab: std::cell::Cell::new(None),
             startup_adblock: std::cell::RefCell::new(None),
             browser_profiles: Vec::new(),
             last_import_summary: None,
@@ -861,15 +864,15 @@ impl BrowserController {
         *self.startup_adblock.borrow_mut() = Some((source_key, handle));
     }
 
-    /// Applies the startup background ad-block build if finished, or blocks when `wait` is true.
-    pub(crate) fn apply_startup_adblock_if_ready(&self, wait: bool) {
+    /// Applies the startup background ad-block build if it has finished; never blocks.
+    pub(crate) fn apply_startup_adblock_if_ready(&self) {
         let Ok(mut slot) = self.startup_adblock.try_borrow_mut() else {
             return;
         };
         let Some((key, handle)) = slot.take() else {
             return;
         };
-        if !wait && !handle.is_finished() {
+        if !handle.is_finished() {
             *slot = Some((key, handle));
             return;
         }
@@ -890,6 +893,46 @@ impl BrowserController {
         }
     }
 
+    /// True while the first full-list ad-block build is still running: at startup, or later when
+    /// ad blocking was off at startup and gets turned on (setting or profile switch). No page view
+    /// may be created until it is false, so pages never load without the full filter lists.
+    pub fn startup_adblock_pending(&self) -> bool {
+        self.apply_startup_adblock_if_ready();
+        if self.adblock_pending_key.get() != 0 && self.adblock_base_loaded_key.get().is_none() {
+            return true;
+        }
+        self.startup_adblock
+            .try_borrow()
+            .map_or(true, |slot| slot.is_some())
+    }
+
+    /// Waits for the startup ad-block build off the UI thread (polling `is_finished`), then
+    /// applies it and creates the visible views that were held back.
+    pub(crate) fn wait_for_startup_adblock(&self, cx: &mut Context<Self>) {
+        if !self.startup_adblock_pending() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let done = this.update(cx, |c, cx| {
+                    if c.startup_adblock_pending() {
+                        return false;
+                    }
+                    c.ensure_visible_views_created();
+                    cx.notify();
+                    true
+                });
+                if done.unwrap_or(true) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     /// Rebuilds only the lightweight adblock overlay (`enabled`, `block_popups`,
     /// `cosmetic_filtering`, `custom_rules`, `allowlist`) synchronously in `<1 ms`
     /// without re-reading or recompiling base filter lists.
@@ -898,7 +941,7 @@ impl BrowserController {
     }
 
     pub(crate) fn rebuild_adblock_overlay_inner(&self, cx: &mut Context<Self>) {
-        self.apply_startup_adblock_if_ready(false);
+        self.apply_startup_adblock_if_ready();
         let key = self.data.adblock_source_key();
         let enabled = self.data.active_profile().adblock_enabled;
         let subs_key = adblock_subscriptions_key(&self.data);
@@ -911,17 +954,18 @@ impl BrowserController {
         let next_key = if base_ready { key } else { 0 };
         let next = {
             let current = self.adblock.read();
-            Arc::new(
-                current
-                    .with_updated_overlay(
-                        enabled,
-                        self.data.adblock_extra.block_popups,
-                        self.data.adblock_extra.cosmetic_filtering,
-                        &self.data.adblock_rules,
-                        &self.data.adblock_allowlist,
-                    )
-                    .with_source_key(next_key),
-            )
+            let mut next = current
+                .with_updated_overlay(
+                    enabled,
+                    self.data.adblock_extra.block_popups,
+                    self.data.adblock_extra.cosmetic_filtering,
+                    &self.data.adblock_rules,
+                    &self.data.adblock_allowlist,
+                )
+                .with_source_key(next_key);
+            let extra = &self.data.adblock_extra;
+            next.set_levels(extra.level, &extra.site_levels);
+            Arc::new(next)
         };
         *self.adblock.write() = Arc::clone(&next);
         self.engine.update_adblock(next);
@@ -1420,8 +1464,10 @@ pub(crate) fn adblock_subscriptions_key(data: &BrowserData) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for s in &data.filter_subscriptions {
-        (&s.url, s.enabled, s.last_updated.map(|t| t.timestamp_millis())).hash(&mut h);
+        (&s.url, s.enabled, s.cache_fingerprint()).hash(&mut h);
     }
+    // The trackers-only engine is loaded with the lists.
+    data.adblock_extra.uses_light().hash(&mut h);
     h.finish()
 }
 

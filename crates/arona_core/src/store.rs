@@ -4,7 +4,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::model::BrowserData;
+use crate::model::{BrowserData, Userscript, UserscriptId};
 
 /// Returns the active local data directory (`%LOCALAPPDATA%\arona` on fresh installs,
 /// preserving existing `%LOCALAPPDATA%\arc-gpui` state/vault/cookies if present).
@@ -246,7 +246,9 @@ pub fn load_checked(path: &Path) -> Result<BrowserData, String> {
     for tab in data.tabs.values_mut() {
         tab.sync_nav_flags();
     }
+    load_script_code(path, &mut data);
     data.upgrade_themes();
+    crate::filter_lists::ensure_builtin(&mut data.filter_subscriptions);
     // Drop stale 0-byte ghost downloads and mark any partial prior-session downloads Interrupted.
     data.downloads.retain(|d| {
         !(d.status == crate::model::DownloadStatus::InProgress && d.received_bytes == 0)
@@ -271,10 +273,154 @@ pub fn load_or_default(path: &Path) -> BrowserData {
     }
 }
 
+/// `userscripts/code/<id>.user.js`: where a userscript's source lives instead of state.json.
+pub fn userscript_code_path(state_path: &Path, id: UserscriptId) -> PathBuf {
+    userscripts_dir_for_state(state_path)
+        .join("code")
+        .join(format!("{id}.user.js"))
+}
+
+/// Copy of state.json taken before userscript code first moves out of it. Arona 0.4.6 and older
+/// only read inline code (they see the scripts as empty), so this is the way back on a downgrade.
+pub fn pre_script_files_backup_path(state_path: &Path) -> PathBuf {
+    let mut os = state_path.as_os_str().to_os_string();
+    os.push(".pre-script-files");
+    PathBuf::from(os)
+}
+
+/// Userscript IDs whose code file failed to read (non-`NotFound` I/O error) on load.
+/// Kept so a subsequent `save` does not delete or overwrite an unreadable file on disk
+/// until non-empty code is explicitly saved for that ID.
+fn load_failed_script_ids() -> &'static std::sync::Mutex<std::collections::HashSet<UserscriptId>> {
+    static FAILED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<UserscriptId>>> =
+        std::sync::OnceLock::new();
+    FAILED.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+fn is_load_failed_script(id: UserscriptId) -> bool {
+    load_failed_script_ids()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&id)
+}
+
+fn mark_script_load_failed(id: UserscriptId) {
+    load_failed_script_ids()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id);
+}
+
+fn clear_script_load_failed(id: UserscriptId) {
+    load_failed_script_ids()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&id);
+}
+
+/// Fills in userscript code after loading. Non-empty inline code wins: it is either not migrated
+/// yet or was edited by an older Arona, and `save` moves it to its file. Empty inline code is read
+/// from the file; when reading fails with a non-`NotFound` I/O error the script stays empty in
+/// memory and its ID is tracked so `save` will not remove or overwrite the file on disk.
+fn load_script_code(path: &Path, data: &mut BrowserData) {
+    if data.userscripts.is_empty() {
+        return;
+    }
+    let mut has_inline = false;
+    for script in data.userscripts.iter_mut() {
+        if !script.js.is_empty() {
+            has_inline = true;
+            clear_script_load_failed(script.id);
+            continue;
+        }
+        let file = userscript_code_path(path, script.id);
+        match fs::read_to_string(&file) {
+            Ok(js) => {
+                script.js = js;
+                clear_script_load_failed(script.id);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                clear_script_load_failed(script.id);
+            }
+            Err(e) => {
+                eprintln!("[arona_core::store] Failed to read {}: {e}", file.display());
+                mark_script_load_failed(script.id);
+            }
+        }
+    }
+    let backup = pre_script_files_backup_path(path);
+    if has_inline && !backup.exists() {
+        if let Err(e) = fs::copy(path, &backup) {
+            eprintln!("[arona_core::store] Failed to back up {}: {e}", path.display());
+        }
+    }
+}
+
+/// Writes each script's code to its own file (only when it changed), removes the file when a
+/// script's code was cleared (unless its last load failed), and returns the scripts as they go
+/// into state.json: code blanked where the file now holds it, inline where writing failed.
+fn store_script_code(path: &Path, scripts: &[Userscript]) -> Vec<Userscript> {
+    let mut seen = std::collections::HashSet::new();
+    scripts
+        .iter()
+        .map(|s| {
+            let file = userscript_code_path(path, s.id);
+            // A repeated id would share one file: keep the repeat inline instead.
+            let first = seen.insert(s.id);
+            let in_file = if s.js.is_empty() {
+                if first && !is_load_failed_script(s.id) {
+                    if let Err(e) = fs::remove_file(&file) {
+                        if e.kind() != std::io::ErrorKind::NotFound {
+                            eprintln!(
+                                "[arona_core::store] Failed to remove {}: {e}",
+                                file.display()
+                            );
+                        }
+                    }
+                }
+                true
+            } else if first {
+                // ponytail: re-reads each file per save to detect changes (~1 MB from the OS cache, on
+                // the writer thread); track a content hash if that ever shows up in profiles.
+                let ok = fs::read(&file).is_ok_and(|b| b == s.js.as_bytes())
+                    || atomic_write_bytes(&file, s.js.as_bytes())
+                        .map_err(|e| {
+                            eprintln!("[arona_core::store] Failed to write {}: {e}", file.display())
+                        })
+                        .is_ok();
+                if ok {
+                    clear_script_load_failed(s.id);
+                }
+                ok
+            } else {
+                false
+            };
+            Userscript {
+                id: s.id,
+                name: s.name.clone(),
+                host_pattern: s.host_pattern.clone(),
+                enabled: s.enabled,
+                js: if in_file { String::new() } else { s.js.clone() },
+            }
+        })
+        .collect()
+}
+
+/// Removes a deleted userscript's code file. Called only when the user deletes the script: `save`
+/// must never clean up "unknown" files, because after a failed state.json load it knows no scripts.
+pub fn remove_userscript_code(state_path: &Path, id: UserscriptId) {
+    let _ = fs::remove_file(userscript_code_path(state_path, id));
+}
+
 /// Atomically writes `BrowserData` via a `.tmp` sibling file before replacing `path`.
+/// Userscript code goes to `userscript_code_path` files first; state.json keeps `"js": ""` for
+/// those (the key stays so 0.4.6, where it is required, still parses the file).
 pub fn save(path: &Path, data: &BrowserData) -> Result<(), String> {
-    let json = serde_json::to_string(data).map_err(|e| format!("serialize failed: {e}"))?;
-    atomic_write_bytes(path, json.as_bytes()).map_err(|e| format!("save state file failed: {e}"))
+    let mut out = data.clone();
+    out.userscripts = store_script_code(path, &data.userscripts).into();
+    let json = serde_json::to_string(&out).map_err(|e| format!("serialize failed: {e}"))?;
+    atomic_write_bytes(path, json.as_bytes()).map_err(|e| format!("save state file failed: {e}"))?;
+    Ok(())
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -379,6 +525,162 @@ mod tests {
         assert_eq!(loaded.sidebar_width, 300.0);
         assert_eq!(loaded.spaces.len(), data.spaces.len());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn userscript_code_migrates_to_files_and_round_trips() {
+        let dir = std::env::temp_dir().join(format!("arc_gpui_us_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let file = dir.join("state.json");
+        let script = |js: &str| Userscript {
+            id: UserscriptId::new(),
+            name: "s".to_owned(),
+            host_pattern: "*".to_owned(),
+            enabled: true,
+            js: js.to_owned(),
+        };
+        let code = "// ==UserScript==\n// @match *://*/*\n// ==/UserScript==\nalert(1);";
+        let (a, missing) = (script(code), script(""));
+        let mut data = BrowserData::default_workspace();
+        data.userscripts = vec![a.clone(), missing.clone()].into();
+        // Old (0.4.6) state: code inline.
+        fs::write(&file, serde_json::to_vec(&data).unwrap()).unwrap();
+
+        let loaded = load_checked(&file).expect("load");
+        assert_eq!(loaded.userscripts[0].js, code);
+        let backup = pre_script_files_backup_path(&file);
+        assert_eq!(fs::read(&backup).unwrap(), fs::read(&file).unwrap());
+
+        save(&file, &loaded).expect("save");
+        assert_eq!(fs::read_to_string(userscript_code_path(&file, a.id)).unwrap(), code);
+        // Empty script never gets a file.
+        assert!(!userscript_code_path(&file, missing.id).exists());
+        let raw: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(raw["userscripts"][0]["js"], "");
+
+        // 0.4.6 needs the `js` key; it must still parse the new file.
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct OldUserscript {
+            id: UserscriptId,
+            name: String,
+            host_pattern: String,
+            enabled: bool,
+            js: String,
+        }
+        let old: Vec<OldUserscript> = serde_json::from_value(raw["userscripts"].clone()).unwrap();
+        assert_eq!(old.len(), 2);
+
+        let reloaded = load_checked(&file).expect("reload");
+        assert_eq!(reloaded.userscripts[0].js, code);
+        assert_eq!(reloaded.userscripts[1].js, "");
+
+        // Unreadable/missing file: stays empty in memory and saving does not blank the file.
+        fs::write(&backup, b"keep").unwrap();
+        let moved = dir.join("moved.js");
+        fs::rename(userscript_code_path(&file, a.id), &moved).unwrap();
+        let without = load_checked(&file).expect("load without file");
+        assert_eq!(without.userscripts[0].js, "");
+        save(&file, &without).expect("save without file");
+        assert!(!userscript_code_path(&file, a.id).exists());
+        fs::rename(&moved, userscript_code_path(&file, a.id)).unwrap();
+        assert_eq!(load_checked(&file).unwrap().userscripts[0].js, code);
+        // Backup is one-time only.
+        assert_eq!(fs::read(&backup).unwrap(), b"keep");
+
+        // Inline code (e.g. edited by an older Arona) wins over the file.
+        let mut edited = load_checked(&file).unwrap();
+        edited.userscripts[0].js = "edited".to_owned();
+        fs::write(&file, serde_json::to_vec(&edited).unwrap()).unwrap();
+        let after = load_checked(&file).unwrap();
+        assert_eq!(after.userscripts[0].js, "edited");
+        save(&file, &after).unwrap();
+        assert_eq!(fs::read_to_string(userscript_code_path(&file, a.id)).unwrap(), "edited");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn userscript_clear_and_delete_remove_code_files() {
+        let dir =
+            std::env::temp_dir().join(format!("arc_gpui_us_clean_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let file = dir.join("state.json");
+        let mk = |js: &str| Userscript {
+            id: UserscriptId::new(),
+            name: "s".to_owned(),
+            host_pattern: "*".to_owned(),
+            enabled: true,
+            js: js.to_owned(),
+        };
+        let a = mk("console.log('a');");
+        let b = mk("console.log('b');");
+        let kept = mk("console.log('kept');");
+        let mut data = BrowserData::default_workspace();
+        data.userscripts = vec![a.clone(), b.clone(), kept.clone()].into();
+        save(&file, &data).expect("initial save");
+        assert!(userscript_code_path(&file, a.id).is_file());
+        assert!(userscript_code_path(&file, b.id).is_file());
+        assert!(userscript_code_path(&file, kept.id).is_file());
+
+        // Clearing a script's code removes its file so reload keeps it empty.
+        let mut cleared = load_checked(&file).expect("load before clear");
+        cleared.userscripts[0].js.clear();
+        save(&file, &cleared).expect("save after clear");
+        assert!(!userscript_code_path(&file, a.id).exists());
+        let reloaded = load_checked(&file).expect("reload after clear");
+        assert_eq!(reloaded.userscripts[0].js, "");
+
+        // Saving never deletes files of scripts it does not know (a damaged state.json loads as an
+        // empty workspace); only an explicit delete does.
+        save(&file, &BrowserData::default_workspace()).expect("save after fallback");
+        assert!(userscript_code_path(&file, b.id).is_file());
+        assert!(userscript_code_path(&file, kept.id).is_file());
+        remove_userscript_code(&file, b.id);
+        let mut deleted = reloaded;
+        deleted.userscripts = deleted
+            .userscripts
+            .iter()
+            .filter(|s| s.id != b.id)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into();
+        save(&file, &deleted).expect("save after delete");
+        assert!(!userscript_code_path(&file, b.id).exists());
+        assert!(userscript_code_path(&file, kept.id).is_file());
+
+        // A script whose file failed to load is NOT deleted on save when empty,
+        // and recovers once non-empty code is saved.
+        let mut empty_kept = load_checked(&file).expect("load kept");
+        mark_script_load_failed(kept.id);
+        empty_kept
+            .userscripts
+            .iter_mut()
+            .find(|s| s.id == kept.id)
+            .unwrap()
+            .js
+            .clear();
+        save(&file, &empty_kept).expect("save with load-failed empty script");
+        assert_eq!(
+            fs::read_to_string(userscript_code_path(&file, kept.id)).unwrap(),
+            "console.log('kept');"
+        );
+        let mut updated_kept = empty_kept;
+        updated_kept
+            .userscripts
+            .iter_mut()
+            .find(|s| s.id == kept.id)
+            .unwrap()
+            .js = "console.log('new');".to_owned();
+        save(&file, &updated_kept).expect("save non-empty clears failed flag");
+        assert!(!is_load_failed_script(kept.id));
+        assert_eq!(
+            fs::read_to_string(userscript_code_path(&file, kept.id)).unwrap(),
+            "console.log('new');"
+        );
+
+        clear_script_load_failed(kept.id);
         let _ = fs::remove_dir_all(&dir);
     }
 

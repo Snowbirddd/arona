@@ -274,6 +274,34 @@ impl SiteInfoWindow {
             .into_any_element()
     }
 
+    /// Light / Standard / Strict for this site.
+    fn render_level_row(&self, host: &str, theme: &SpaceTheme, cx: &mut Context<Self>) -> gpui::Div {
+        use arona_core::site_controls::BlockLevel;
+        let current = self.controller.read(cx).data.adblock_extra.level_for(host);
+        let tab_id = self.tab_id;
+        let pills = BlockLevel::ALL.map(|level| {
+            let host = host.to_owned();
+            crate::theme_util::pill_btn(level.label(), level.label(), level == current, 26., 8., theme)
+                .flex_1()
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.controller
+                        .update(cx, |c, cx| c.set_site_block_level(tab_id, &host, level, cx));
+                    cx.notify();
+                }))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(div().flex().gap(px(6.0)).children(pills))
+            .child(
+                div()
+                    .text_size(spx(10.5))
+                    .text_color(hex_rgba(theme.text_muted, 0.85))
+                    .child(current.description()),
+            )
+    }
+
     fn render_adblock_card(
         &self,
         host: &str,
@@ -387,6 +415,7 @@ impl SiteInfoWindow {
                             .child(pill_label),
                     ),
             )
+            .when(!disabled, |card| card.child(self.render_level_row(host, theme, cx)))
             .child(
                 div()
                     .flex()

@@ -306,8 +306,17 @@ pub(super) fn render_filter_lists_card(
     let subs = win.controller.read(cx).data.filter_subscriptions.clone();
     let (hover_bg, fg) = (subtle_white(0.08), hex_rgba(theme.text_primary, 0.85));
 
+    let builtin = subs.iter().filter(|s| arona_core::filter_lists::is_builtin(&s.url));
+    let builtin_rules: usize = builtin.clone().map(|s| s.rule_count).sum();
+    let builtin_updated = builtin.clone().filter_map(|s| s.last_updated).max().map_or_else(
+        || "downloading".to_owned(),
+        |t| format!("checked {}", t.with_timezone(&Local).format("%Y-%m-%d %H:%M")),
+    );
+    let builtin_note = format!("Arona Filters (built in) · {builtin_rules} rules · {builtin_updated}");
+
     let rows: Vec<_> = subs
         .into_iter()
+        .filter(|s| !arona_core::filter_lists::is_builtin(&s.url))
         .enumerate()
         .map(|(i, sub)| {
             let updated = sub.last_updated.map_or_else(
@@ -408,9 +417,10 @@ pub(super) fn render_filter_lists_card(
                         .gap(px(2.))
                         .child(card_title("Filter lists", theme))
                         .child(card_note(
-                            "Lists of ads and trackers to block. Add your own by web address or from a file.",
+                            "Ad and tracker lists are built in and update when Arona starts. Add your own by web address or from a file.",
                             theme,
-                        )),
+                        ))
+                        .child(card_note(builtin_note, theme)),
                 )
                 .child(
                     pill_btn("fl-update-all", "Update all lists", false, theme).on_click(cx.listener(

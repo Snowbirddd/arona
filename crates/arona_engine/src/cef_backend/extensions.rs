@@ -474,11 +474,30 @@ fn read_asset_cached(path: &Path) -> Option<Arc<String>> {
     Some(text)
 }
 
+/// Prefixes `js` so it runs at most once per document. Load end fires again when a page is
+/// restored from the back/forward cache, where the old run is still live. A thrown guard
+/// keeps top-level declarations global, which a block wrapper would not.
+/// ponytail: only a leading `'use strict';` with semicolon is kept first; other directive forms become sloppy.
+fn once_per_document_js(ext_id: &str, file: &str, js: &str) -> String {
+    let key = serde_json::to_string(&format!("{ext_id}/{file}")).unwrap_or_else(|_| "\"\"".into());
+    let t = js.trim_start();
+    let directive = ["'use strict';", "\"use strict\";"]
+        .into_iter()
+        .find(|d| t.starts_with(d))
+        .unwrap_or("");
+    format!(
+        "{directive}if ((document.__aronaExtRan || (document.__aronaExtRan = new Set())).has({key})) \
+         throw 'arona: content script already ran'; document.__aronaExtRan.add({key});\n{}",
+        &t[directive.len()..]
+    )
+}
+
 fn inject_extension_content_scripts_with_parsed_url(
     frame: &Frame,
     url: &str,
     parsed: &url::Url,
     ext: &StoredExtension,
+    once_per_document: bool,
 ) {
     if !ext.enabled || is_native_cef_extension(ext) || !ext.has_hot_injectable_scripts() {
         return;
@@ -528,8 +547,15 @@ fn inject_extension_content_scripts_with_parsed_url(
             if let Some(path) = resolve_ext_asset_path_with_canon(&canon_base, base, js_rel)
                 && let Some(js) = read_asset_cached(&path)
             {
+                let guarded;
+                let js = if once_per_document {
+                    guarded = once_per_document_js(&ext.id, js_rel, &js);
+                    guarded.as_str()
+                } else {
+                    js.as_str()
+                };
                 frame.execute_java_script(
-                    Some(&CefString::from(js.as_str())),
+                    Some(&CefString::from(js)),
                     Some(&CefString::from(url)),
                     0,
                 );
@@ -548,7 +574,7 @@ pub(super) fn inject_extension_content_scripts_for_url(frame: &Frame, url: &str,
     let Ok(parsed) = url::Url::parse(url) else {
         return;
     };
-    inject_extension_content_scripts_with_parsed_url(frame, url, &parsed, ext);
+    inject_extension_content_scripts_with_parsed_url(frame, url, &parsed, ext, false);
 }
 
 pub(super) fn inject_matching_extension_scripts(
@@ -571,7 +597,7 @@ pub(super) fn inject_matching_extension_scripts(
                 Err(_) => return,
             },
         };
-        inject_extension_content_scripts_with_parsed_url(frame, url, parsed, ext);
+        inject_extension_content_scripts_with_parsed_url(frame, url, parsed, ext, true);
     }
 }
 
@@ -916,6 +942,14 @@ wrap_scheme_handler_factory! {
 #[cfg(test)]
 mod tests {
     use super::resolve_ext_asset_path;
+
+    #[test]
+    fn once_per_document_guard_keeps_use_strict_first() {
+        let js = super::once_per_document_js("ext", "a.js", "  'use strict';\nvar x = 1;");
+        assert!(js.starts_with("'use strict';if ((document.__aronaExtRan"));
+        assert!(js.contains(".has(\"ext/a.js\")"));
+        assert!(js.ends_with("\nvar x = 1;"));
+    }
 
     #[test]
     fn url_patterns_use_the_real_host() {

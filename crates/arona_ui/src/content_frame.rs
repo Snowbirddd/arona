@@ -325,6 +325,7 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
         let card = inline_peek_card(win, window);
         let rect = crate::peek_window::inline_peek_webview_rect(card, scale);
         if !ctrl.engine.has_view(peek.tab_id)
+            && !ctrl.startup_adblock_pending()
             && let Some(hwnd) = hwnd_from_window(window)
             && let Some(session) = ctrl.peek_sessions.get(&peek.tab_id)
         {
@@ -846,8 +847,12 @@ pub fn render_top_bar(
         // Arc: soft borderless field, a touch stronger at rest, no accent ring on hover.
         let bg = tok(|t| t.tile_bg)
             .unwrap_or_else(|| arona_core::appearance::default_tile_bg(theme.sidebar_bg, theme.surface_bg));
-        let pill_bg = hex_rgba(bg, 1.0);
-        let pill_hover_bg = hex_rgba(arona_core::appearance::mix(bg, theme.text_primary, 0.08), 1.0);
+        let tile_a = crate::theme_util::surface_alphas().0;
+        let pill_bg = hex_rgba(bg, tile_a);
+        let pill_hover_bg = hex_rgba(
+            arona_core::appearance::mix(bg, theme.text_primary, 0.08),
+            (tile_a + 0.10).min(1.0),
+        );
         let pill_border = hex_rgba(theme.text_primary, 0.085);
         let pill_hover_border = if arc_bar { hex_rgba(theme.text_primary, 0.0) } else { hex_rgba(theme.accent, 0.42) };
         let pill_text_color = if is_placeholder {
@@ -2050,11 +2055,12 @@ pub fn render_content_body(
             }
         }
 
+        let opaque_chrome = frame_bg.a >= 0.99;
         div()
             .flex()
             .items_center()
             .w_full()
-            .bg(frame_gpui)
+            .when(opaque_chrome, |d| d.bg(frame_gpui))
             .pl(px(left_pad))
             .pr(px(bezel_pad()))
             .children(children)
@@ -2243,12 +2249,13 @@ pub fn render_content_body(
     let top_bar_h = chrome_top_h(win, window, cx);
     let effective_top_bar_h = if top_bar_h <= 0.5 { 0.0 } else { top_bar_h };
     let top_bezel_h = (bezel_pad() - effective_top_bar_h).max(0.0);
+    let opaque_chrome = frame_bg.a >= 0.99;
     let top_bezel = (top_bezel_h > 0.25).then(|| {
         div()
             .h(px(top_bezel_h))
             .w_full()
             .flex_none()
-            .bg(frame_gpui)
+            .when(opaque_chrome, |d| d.bg(frame_gpui))
     });
     let viewport_area = div()
         .flex()
@@ -2263,7 +2270,13 @@ pub fn render_content_body(
                 .w_full()
                 .overflow_hidden()
                 .when(left_pad > 0.5, |d| {
-                    d.child(div().w(px(left_pad)).h_full().flex_none().bg(frame_gpui))
+                    d.child(
+                        div()
+                            .w(px(left_pad))
+                            .h_full()
+                            .flex_none()
+                            .when(opaque_chrome, |d| d.bg(frame_gpui)),
+                    )
                 })
                 .child(
                     div()
@@ -2274,9 +2287,21 @@ pub fn render_content_body(
                         .rounded(px(tok(|t| t.content_radius)))
                         .child(inner_viewport),
                 )
-                .child(div().w(px(bezel_pad())).h_full().flex_none().bg(frame_gpui)),
+                .child(
+                    div()
+                        .w(px(bezel_pad()))
+                        .h_full()
+                        .flex_none()
+                        .when(opaque_chrome, |d| d.bg(frame_gpui)),
+                ),
         )
-        .child(div().h(px(bezel_pad())).w_full().flex_none().bg(frame_gpui));
+        .child(
+            div()
+                .h(px(bezel_pad()))
+                .w_full()
+                .flex_none()
+                .when(opaque_chrome, |d| d.bg(frame_gpui)),
+        );
 
     let save_bar = if !full_internal_open {
         pending_save.map(|save| {

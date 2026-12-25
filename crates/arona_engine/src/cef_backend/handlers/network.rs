@@ -12,7 +12,7 @@ use cef::*;
 use parking_lot::{Mutex, RwLock};
 
 use super::super::response_filter::{
-    MAX_FILTER_BYTES, classify_prune_mode, create_body_prune_filter,
+    MAX_FILTER_BYTES, classify_prune_mode, create_body_prune_filter, is_youtube_html_url,
 };
 use super::super::{cef_str_to_string, cef_userfree_to_string};
 use super::app::{SCRIPTLET_MSG_NAME, build_document_start_bundle, strip_url_fragment};
@@ -621,6 +621,12 @@ wrap_resource_request_handler! {
             let Some(req) = request else {
                 return ReturnValue::CONTINUE;
             };
+            use cef::sys::cef_resource_type_t as Rt;
+            let rt = cef::sys::cef_resource_type_t::from(req.resource_type());
+            // Top-level documents only get here for YouTube HTML pruning: never block them.
+            if matches!(rt, Rt::RT_MAIN_FRAME) {
+                return ReturnValue::CONTINUE;
+            }
             let url = cef_userfree_to_string(&req.url());
             // pximg.net rejects requests without a pixiv.net Referer (Pixiv Tweaks downloads).
             if url.contains("pximg.net")
@@ -640,8 +646,6 @@ wrap_resource_request_handler! {
                 return ReturnValue::CONTINUE;
             }
             let page_host = self.current_host.read().clone();
-            use cef::sys::cef_resource_type_t as Rt;
-            let rt = cef::sys::cef_resource_type_t::from(req.resource_type());
             let kind = match rt {
                 Rt::RT_SCRIPT | Rt::RT_WORKER | Rt::RT_SHARED_WORKER | Rt::RT_SERVICE_WORKER => {
                     RequestKind::Script
@@ -736,6 +740,13 @@ wrap_resource_request_handler! {
             let Some(req) = request else {
                 return 0;
             };
+            // Leave top-level document headers alone (see `on_before_resource_load`).
+            if matches!(
+                cef::sys::cef_resource_type_t::from(req.resource_type()),
+                cef::sys::cef_resource_type_t::RT_MAIN_FRAME
+            ) {
+                return 0;
+            }
             let engine = Arc::clone(&*self.adblock.read());
             if !engine.is_enabled() {
                 return 0;
@@ -792,7 +803,15 @@ wrap_resource_request_handler! {
             if !engine.is_enabled() {
                 return None;
             }
-            let page_host = resolve_page_host(&self.current_host, frame.as_deref(), req);
+            // For a top-level document, `current_host` is still the previous page's.
+            let page_host = if matches!(
+                cef::sys::cef_resource_type_t::from(req.resource_type()),
+                cef::sys::cef_resource_type_t::RT_MAIN_FRAME
+            ) {
+                extract_host(&url).unwrap_or_default()
+            } else {
+                resolve_page_host(&self.current_host, frame.as_deref(), req)
+            };
             if !page_host.is_empty() && engine.is_host_allowlisted(&page_host) {
                 return None;
             }
@@ -947,18 +966,18 @@ wrap_request_handler! {
             _request_initiator: Option<&CefString>,
             _disable_default_handling: Option<&mut i32>,
         ) -> Option<ResourceRequestHandler> {
-            // Never block top-level document navigations; filter subresources and sub-frame navigations.
-            if is_navigation != 0 && frame.as_ref().is_none_or(|f| f.is_main() != 0) {
+            // Never block top-level document navigations; filter subresources and sub-frame
+            // navigations. YouTube watch/shorts HTML still gets a handler, but only so its
+            // inline ad data is pruned (the handler never cancels main-frame requests).
+            let url = request.map(|r| cef_userfree_to_string(&r.url())).unwrap_or_default();
+            if is_navigation != 0
+                && frame.as_ref().is_none_or(|f| f.is_main() != 0)
+                && !is_youtube_html_url(&url)
+            {
                 return None;
             }
-            if !self.adblock.read().is_enabled() {
+            if !self.adblock.read().is_enabled() || skip_adblock_url(&url) {
                 return None;
-            }
-            if let Some(req) = request {
-                let url = cef_userfree_to_string(&req.url());
-                if skip_adblock_url(&url) {
-                    return None;
-                }
             }
             Some(AronaResourceRequestHandler::new(
                 self.tab_id,
