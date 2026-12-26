@@ -14,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.7"
+version = "0.4.8"
 edition = "2024"
 license = "MIT"
 
@@ -118,3 +118,7 @@ strip = false
 # render above GPUI's visual layer while transparent popups (Command Bar, menus) keep alpha.
 [patch.crates-io]
 gpui_ce_windows = { path = "vendor/gpui_ce_windows" }
+# Fixes for eased styles (marked "Arona:" in `src`): they settle under a resting mouse and while dragging,
+# and "no background" is transparent instead of black. `src/arona.rs` adds gliding wheel scrolling and
+# fading out things that were just removed. A window that changes displays no longer crashes the app. Drop this once gpui-ce ships them.
+gpui-ce = { path = "vendor/gpui-ce" }

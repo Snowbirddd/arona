@@ -1217,7 +1217,6 @@ impl BrowserController {
 
     /// Switches to or opens an `arona://history` tab in the active Space.
     pub fn open_history_page(&mut self, cx: &mut Context<Self>) {
-        self.confirm_clear_history = false;
         self.open_native_page_tab(HISTORY_URL, "History", arona_core::url_util::is_history_url, cx);
     }
 
@@ -1730,8 +1729,6 @@ impl BrowserController {
         self.downloads_page_open = false;
         self.active_drawer = None;
         self.zap_mode_active = false;
-        self.confirm_clear_passwords = false;
-        self.confirm_clear_history = false;
         if let Some(sec) = section {
             self.settings_section = sec;
         }
@@ -1767,8 +1764,6 @@ impl BrowserController {
             .active_tab()
             .is_some_and(|t| arona_core::url_util::is_downloads_url(&t.url));
         self.revealed_password_ids.clear();
-        self.confirm_clear_passwords = false;
-        self.confirm_clear_history = false;
         self.sync_adblock_to_engine(cx);
         cx.notify();
     }
@@ -2565,9 +2560,8 @@ impl BrowserController {
         }
         let floating_adopted = self.peek_sessions.get(&peek_tab_id).is_some_and(|s| s.window_handle.is_none());
         if floating_adopted || self.inline_peek.as_ref().is_some_and(|p| p.tab_id == peek_tab_id) {
-            if let Some(img) = self.inline_peek.take_if(|p| p.tab_id == peek_tab_id).and_then(|p| p.backdrop) {
-                img.remove_asset(cx);
-            }
+            // The backdrop stays until BrowserWindow's expand animation is over (see `close_peek_session`).
+            self.inline_peek.take_if(|p| p.tab_id == peek_tab_id);
             if let Some(session) = self.peek_sessions.remove(&peek_tab_id) {
                 let title = if session.title.trim().is_empty() || session.title == "Loading..." {
                     display_host(&session.url)

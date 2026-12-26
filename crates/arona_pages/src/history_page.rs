@@ -1,5 +1,6 @@
 //! Full-viewport History page (`arona://history`, `Ctrl+H`): search, day groups, delete, clear all.
 
+use arona_ui_kit::motion::{Tactile as _, glide, glide_scope};
 use std::sync::Arc;
 
 use crate::theme_util::spx;
@@ -8,12 +9,13 @@ use arona_core::url_util::display_host;
 use arona_core::HistoryEntry;
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, InteractiveElement, ParentElement, SharedString,
+    AnimationExt, AnyElement, ClickEvent, Context, Entity, InteractiveElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div,
     prelude::*, px, uniform_list,
 };
 
 use crate::PagesView;
+use crate::state::BrowserController;
 use crate::downloads_page::{linear_canvas, linear_card, pill_btn};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme_util::{Icon, ctrl_svg, hex_rgba, icon_btn, obsidian_or, subtle_white};
@@ -130,10 +132,9 @@ pub fn render_history_page(
     let compact = crate::is_compact(window);
     let touch = crate::touch_ui(window);
     let today = Local::now().date_naive();
-    let (query_is_empty, total, confirm_clear, match_count, items_arc, recently_closed): (
+    let (query_is_empty, total, match_count, items_arc, recently_closed): (
         bool,
         usize,
-        bool,
         usize,
         Arc<Vec<HistoryRowItem>>,
         Vec<arona_core::ArchivedTab>,
@@ -152,7 +153,6 @@ pub fn render_history_page(
         (
             query.is_empty(),
             history.len(),
-            ctrl.confirm_clear_history,
             *match_count,
             Arc::clone(items),
             recently_closed,
@@ -162,7 +162,7 @@ pub fn render_history_page(
     let hover_bg = subtle_white(0.055);
     let item_count = items_arc.len();
     let ctrl_handle = win.controller.clone();
-    let history_body: AnyElement = if item_count == 0 {
+    let history_body = if item_count == 0 {
         div()
             .py(px(42.))
             .flex()
@@ -174,7 +174,6 @@ pub fn render_history_page(
             } else {
                 "No history matches your search"
             })
-            .into_any_element()
     } else {
         div()
             .flex_1()
@@ -217,8 +216,8 @@ pub fn render_history_page(
                                     .h(spx(36.))
                                     .w_full()
                                     .rounded_md()
-                                    .cursor_pointer()
                                     .hover(move |s| s.bg(hover_bg))
+                                    .tactile()
                                     .on_click(move |_: &ClickEvent, _, cx| {
                                         let url = open_url.clone();
                                         ctrl_open.update(cx, |c, cx| {
@@ -280,41 +279,14 @@ pub fn render_history_page(
                 .track_scroll(&scroll_handle)
                 .size_full(),
             )
-            .into_any_element()
     };
+    let history_body = glide(if item_count == 0 { "hist-empty" } else { "hist-list" }, history_body);
 
-    let clear_controls = if confirm_clear {
-        div()
-            .flex()
-            .flex_wrap()
-            .gap(px(6.))
-            .child(
-                pill_btn("hist-clear-confirm", "Confirm: Clear All History", true, &theme).on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.controller.update(cx, |c, cx| c.clear_all_history(cx));
-                    }),
-                ),
-            )
-            .child(
-                pill_btn("hist-clear-cancel", "Cancel", false, &theme).on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| {
-                        this.controller.update(cx, |c, cx| {
-                            c.confirm_clear_history = false;
-                            cx.notify();
-                        });
-                    },
-                )),
-            )
+    let clear_btn = pill_btn("hist-clear", "Hold to clear all history", false, &theme);
+    let clear_controls = if total == 0 {
+        clear_btn.opacity(0.5).cursor_default()
     } else {
-        div().child(
-            pill_btn("hist-clear", "Clear All History", false, &theme)
-                .when(total == 0, |d| d.opacity(0.5))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if total > 0 {
-                        this.controller.update(cx, |c, cx| c.clear_all_history(cx));
-                    }
-                })),
-        )
+        crate::hold::hold_btn(clear_btn, "hist-clear", win, BrowserController::clear_all_history, cx)
     };
 
     let summary = if query_is_empty {
@@ -327,7 +299,7 @@ pub fn render_history_page(
         None
     } else {
         let closed_count = recently_closed.len();
-        let closed_rows: Vec<AnyElement> = if closed_expanded {
+        let closed_rows: Vec<_> = if closed_expanded {
             recently_closed
                 .into_iter()
                 .enumerate()
@@ -339,7 +311,8 @@ pub fn render_history_page(
                     } else {
                         archived.title
                     };
-                    div()
+                    let row_id = format!("{archived_id}-{}", archived.archived_at.timestamp());
+                    let row = div()
                         .id(SharedString::from(format!("hist-closed-{i}")))
                         .flex()
                         .items_center()
@@ -348,6 +321,7 @@ pub fn render_history_page(
                         .py(px(6.))
                         .rounded_md()
                         .hover(move |s| s.bg(hover_bg))
+                        .eased()
                         .child(
                             div()
                                 .flex_none()
@@ -385,8 +359,8 @@ pub fn render_history_page(
                                 this.controller
                                     .update(cx, |c, cx| c.restore_archived_tab(archived_id, cx));
                             })),
-                        )
-                        .into_any_element()
+                        );
+                    glide(row_id, row)
                 })
                 .collect()
         } else {
@@ -412,7 +386,7 @@ pub fn render_history_page(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .cursor_pointer()
+                        .tactile()
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             if let Some(inputs) = this.history_inputs.as_mut() {
                                 inputs.closed_expanded = !inputs.closed_expanded;
@@ -424,15 +398,17 @@ pub fn render_history_page(
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .child(ctrl_svg(
-                                    if closed_expanded {
-                                        Icon::ChevronDown
-                                    } else {
-                                        Icon::ChevronRight
-                                    },
-                                    13.,
-                                    hex_rgba(ink(0x9BA1B0, true), 0.9),
-                                ))
+                                .child(
+                                    ctrl_svg(Icon::ChevronRight, 13., hex_rgba(ink(0x9BA1B0, true), 0.9)).with_spring(
+                                        "hist-closed-chev",
+                                        crate::theme_util::spring_to(arona_motion::SpringToken::Reveal, closed_expanded),
+                                        |el, phase| {
+                                            el.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                                                phase.0.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2,
+                                            )))
+                                        },
+                                    ),
+                                )
                                 .child(
                                     div()
                                         .text_xs()
@@ -447,9 +423,15 @@ pub fn render_history_page(
                                 .child(if closed_expanded { "Hide" } else { "Show" }),
                         ),
                 )
-                .when(closed_expanded, |d| {
-                    d.child(div().flex().flex_col().gap(px(2.)).children(closed_rows))
-                }),
+                .child(glide_scope(
+                    "hist-closed-rows",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .when(!closed_expanded, |d| d.hidden())
+                        .children(closed_rows),
+                )),
         )
     };
 
@@ -463,7 +445,8 @@ pub fn render_history_page(
         .flex()
         .flex_col()
         .items_center()
-        .child(
+        .child(glide_scope(
+            "hist-layout",
             div()
                 .flex()
                 .flex_col()
@@ -505,9 +488,9 @@ pub fn render_history_page(
                         .child(clear_controls),
                 )
                 .child(search_input)
-                .when_some(closed_strip, |d, strip| d.child(strip))
+                .when_some(closed_strip, |d, strip| d.child(glide("hist-closed", strip)))
                 .child(history_body),
-        )
+        ))
         .into_any_element()
 }
 

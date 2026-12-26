@@ -160,6 +160,12 @@ pub mod timing {
     pub const HOVER_GRACE: Duration = Duration::from_millis(300);
     /// Popups ignore focus loss this long after opening.
     pub const ACTIVATION_GRACE: Duration = Duration::from_millis(250);
+    /// How long a "delete everything" button must be held. A safety check, so never rescaled.
+    pub const HOLD_CONFIRM: Duration = Duration::from_millis(1000);
+    /// Time constant of mouse-wheel scrolling: nearly there after three times this.
+    pub const WHEEL_GLIDE: Duration = Duration::from_millis(50);
+    /// How long the download button shows its tick.
+    pub const DONE_TICK: Duration = Duration::from_millis(1800);
 }
 
 /// One-tap motion profiles; they set `duration_scale` and `reduced_motion` only.
@@ -244,6 +250,14 @@ pub const COVERAGE: &[Coverage] = &[
     Coverage { surface: "downloads / media flyouts", trigger: "hover, pin", motion: S(SpringToken::Reveal) },
     Coverage { surface: "folder chevron", trigger: "expand / collapse", motion: S(SpringToken::Reveal) },
     Coverage { surface: "space dot", trigger: "space switch", motion: S(SpringToken::Dot) },
+    Coverage { surface: "switches", trigger: "toggle", motion: S(SpringToken::Dot) },
+    Coverage { surface: "every clickable", trigger: "hover, press, select", motion: T(Tween::Fade) },
+    Coverage { surface: "lists (tabs, favorites, cards, rows)", trigger: "add, move, remove a neighbour", motion: T(Tween::Settle) },
+    Coverage { surface: "appearing content", trigger: "banner, note, form, section", motion: T(Tween::Enter) },
+    Coverage { surface: "popup windows, removed items", trigger: "close, remove", motion: T(Tween::Quick) },
+    Coverage { surface: "settings section highlight", trigger: "section change", motion: S(SpringToken::Dot) },
+    Coverage { surface: "download ring", trigger: "progress", motion: S(SpringToken::Reveal) },
+    Coverage { surface: "copied / downloaded tick", trigger: "copy, download end", motion: T(Tween::Pop) },
     Coverage { surface: "edge panel", trigger: "reveal", motion: S(SpringToken::Edge) },
     Coverage { surface: "sidebar width", trigger: "toggle / drag", motion: P(Pre::Sidebar) },
     Coverage { surface: "drawer width", trigger: "toggle", motion: P(Pre::Sidebar) },

@@ -18,7 +18,12 @@ impl BrowserController {
         if let Some(prev) = self.extension_cluster_window.take() {
             cx.spawn(async move |_, cx| {
                 let _ = cx.update(|cx| {
-                    let _ = prev.update(cx, |_, win, _| win.remove_window());
+                    if let Some(prev) = prev.downcast::<crate::extension_cluster::ExtensionClusterWindow>() {
+                        let _ = prev.update(cx, |cluster, win, cx| {
+                            let had_focus = win.is_window_active();
+                            cluster.close(had_focus, win, cx);
+                        });
+                    }
                 });
             })
             .detach();

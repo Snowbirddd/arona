@@ -48,6 +48,9 @@ impl BrowserController {
 
     pub(super) fn apply_shortcut_overrides(&mut self, cx: &mut Context<Self>) {
         arona_core::shortcuts::set_overrides(&self.data.shortcut_overrides);
+        if self.global_hotkey.is_some() {
+            self.apply_global_hotkey(cx);
+        }
         self.mark_dirty(cx);
         cx.notify();
     }
@@ -490,10 +493,8 @@ impl BrowserController {
         if existing.is_some() && mode == CommandBarMode::NewTab && initial_text.is_empty() {
             cx.spawn(async move |_, cx| {
                 let _ = cx.update(|cx| {
-                    if let Some(handle) = existing {
-                        let _ = handle.update(cx, |_, window, _| {
-                            window.remove_window();
-                        });
+                    if let Some(bar) = existing.and_then(|h| h.downcast::<CommandBarWindow>()) {
+                        let _ = bar.update(cx, |bar, window, cx| bar.close(true, window, cx));
                     }
                     if let Some(main_h) = main_h {
                         let _ = main_h.update(cx, |_, window, _| window.activate());
@@ -613,6 +614,8 @@ impl BrowserController {
                 self.restore_archived_tab(archived_id, cx);
             }
             CommandKind::Action(action) => self.execute_action(action, cx),
+            CommandKind::OpenUrls(urls) => self.open_url_list(urls, cx),
+            CommandKind::PinToFolder(space, folder) => self.pin_active_tab_to(space, folder, cx),
         }
     }
 
@@ -1014,6 +1017,9 @@ impl BrowserController {
                             .retain(|id, _| self.data.tabs.contains_key(id));
                     }
                     if url_changed {
+                        if self.external_app_declined == Some(tab_id) {
+                            self.external_app_declined = None;
+                        }
                         self.mark_dirty(cx);
                     }
                 }
@@ -1166,6 +1172,12 @@ impl BrowserController {
                     cx.notify();
                 }
             }
+            WebEvent::ExternalAppRequested {
+                tab_id,
+                url,
+                host,
+                user_gesture,
+            } => self.request_external_app(tab_id, &url, host, user_gesture, cx),
             WebEvent::NewWindowRequested {
                 tab_id,
                 url,
@@ -1470,6 +1482,20 @@ impl BrowserController {
                     self.mark_dirty(cx);
                 }
                 if let Some((ok, done_name)) = completed_name {
+                    if ok {
+                        let at = Instant::now();
+                        self.download_done = Some(at);
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(arona_motion::timing::DONE_TICK).await;
+                            let _ = this.update(cx, |this, cx| {
+                                if this.download_done == Some(at) {
+                                    this.download_done = None;
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
+                    }
                     let msg = if ok {
                         format!("Downloaded {done_name} (Ctrl+J)")
                     } else {

@@ -299,6 +299,9 @@ pub enum CommandKind {
     OpenHistory(String),
     RestoreArchived(uuid::Uuid),
     Action(BrowserAction),
+    /// A pasted list of links, each opened in its own tab.
+    OpenUrls(Vec<String>),
+    PinToFolder(SpaceId, FolderId),
 }
 
 /// Optional Command Bar filter prefix (`@tabs`, `@pins`, `@history`, `@closed`, `>`).
@@ -370,7 +373,46 @@ pub fn query_command_bar(data: &BrowserData, raw_query: &str) -> Vec<CommandItem
     let index = PaletteIndex::build(data, &[]);
     let mut hits = Vec::new();
     let direct = query_palette(data, &index, raw_query, &mut hits);
-    direct.into_iter().chain(hits.into_iter().map(|hit| index.command_item(data, hit))).collect()
+    direct.into_iter().chain(pin_to_folder_items(data, raw_query)).chain(hits.into_iter().map(|hit| index.command_item(data, hit))).collect()
+}
+
+/// "Pin to <folder>" rows for `pin [to] <part of a folder's name>`, across all Spaces.
+pub fn pin_to_folder_items(data: &BrowserData, raw_query: &str) -> Vec<CommandItem> {
+    fn walk(nodes: &[SidebarNode], space: &Space, needle: &str, data: &BrowserData, out: &mut Vec<CommandItem>) {
+        for node in nodes {
+            let SidebarNode::Folder { id, name, icon, children, .. } = node else { continue };
+            let live = data.live_folders.iter().any(|l| l.folder_id == *id);
+            if !live && let Some(score) = match_score(needle, &name.to_lowercase(), false) {
+                let bonus = if space.id == data.active_space_id { ACTIVE_BONUS } else { 0 };
+                out.push(CommandItem {
+                    title: format!("Pin to {icon}  {name}"),
+                    subtitle: format!("Move the current tab into this folder · {}", space.name),
+                    badge: "Folder".into(),
+                    shortcut: String::new(),
+                    score: score + bonus,
+                    kind: CommandKind::PinToFolder(space.id, *id),
+                });
+            }
+            walk(children, space, needle, data, out);
+        }
+    }
+    let (scope, query) = parse_command_scope(raw_query);
+    if !matches!(scope, CommandScope::All | CommandScope::Actions) {
+        return Vec::new();
+    }
+    let query = query.to_lowercase();
+    let Some(needle) = query.strip_prefix("pin ") else {
+        return Vec::new();
+    };
+    let needle = needle.trim_start();
+    let needle = needle.strip_prefix("to ").unwrap_or(needle).trim();
+    let mut out = Vec::new();
+    for space in &data.spaces {
+        walk(&space.pinned, space, needle, data, &mut out);
+    }
+    out.sort_by_key(|i| std::cmp::Reverse(i.score));
+    out.truncate(6);
+    out
 }
 
 /// Command Bar query against a cached `index`: returns the direct URL/search row (Enter-fast,
@@ -409,6 +451,17 @@ pub fn query_palette(data: &BrowserData, index: &PaletteIndex, raw_query: &str, 
     }
 
     let engine = &data.active_profile().search_engine;
+    if let Some(urls) = crate::url_util::parse_url_list(query, engine) {
+        hits.clear();
+        return Some(CommandItem {
+            title: format!("Open {} links", urls.len()),
+            subtitle: "Each one in its own tab".into(),
+            badge: "Links".into(),
+            shortcut: "Enter".into(),
+            score: 2000,
+            kind: CommandKind::OpenUrls(urls),
+        });
+    }
     let resolved = resolve_input(query, engine);
     let looks_url = resolved != engine.search_url(query);
     let (title, badge, score, kind) = if looks_url {
@@ -764,6 +817,43 @@ mod tests {
                 "missing expected action for query '{query}'"
             );
         }
+    }
+
+    #[test]
+    fn pin_to_folder_and_link_lists() {
+        let today = |d: &BrowserData, id: SpaceId| d.spaces.iter().find(|s| s.id == id).unwrap().today.clone();
+        let mut data = BrowserData::default_workspace();
+        let here = data.active_space_id;
+        let other = data.spaces.iter().find(|s| s.id != here).unwrap().id;
+        let fid = FolderId::new();
+        let folder = SidebarNode::Folder {
+            id: fid,
+            name: "Recipes".into(),
+            icon: "x".into(),
+            collapsed: false,
+            children: Vec::new(),
+        };
+        data.spaces.iter_mut().find(|s| s.id == other).unwrap().pinned.push(folder);
+        let want = CommandKind::PinToFolder(other, fid);
+        for q in ["pin rec", "Pin to RECIPES", ">pin rec"] {
+            assert!(query_command_bar(&data, q).iter().any(|i| i.kind == want), "{q}");
+        }
+        // Enter still searches first; other scopes and words do not match.
+        assert!(matches!(query_command_bar(&data, "pin rec")[0].kind, CommandKind::SearchWeb(_)));
+        for q in ["pinrec", "pin zzz", "@tabs pin rec"] {
+            assert!(!query_command_bar(&data, q).iter().any(|i| i.kind == want), "{q}");
+        }
+        // The tab leaves the old Space and lands inside the folder of the other one.
+        let tab = today(&data, here)[0];
+        assert!(data.move_tab_to_space(tab, other));
+        data.pin_tab_in(tab, other, Some(fid));
+        assert!(!today(&data, here).contains(&tab) && !today(&data, other).contains(&tab));
+        let space = data.spaces.iter().find(|s| s.id == other).unwrap();
+        assert!(space.pinned.iter().any(|n| matches!(n, SidebarNode::Folder { id, children, .. }
+            if *id == fid && matches!(children[..], [SidebarNode::Tab { tab_id }] if tab_id == tab))));
+
+        let res = query_command_bar(&data, "https://a.example b.example");
+        assert!(matches!(&res[0].kind, CommandKind::OpenUrls(u) if u.len() == 2));
     }
 
     #[test]

@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.4.8
+
+### New Features
+- **Site search:** Type a site's name in the Command Bar (YouTube, GitHub, Reddit, pixiv and more), press Tab, and search it directly.
+- **Open a list of links:** Paste several links into the Command Bar to open each in its own tab.
+- **Pin to folder:** Type `pin` and part of a folder's name in the Command Bar to move the current tab there, in any Space.
+- **Open apps from links:** Sites can open their desktop app (for example Discord, Zoom or a sign-in that returns to an app). Arona asks first, and can remember the answer per site.
+- **Title bar in Single toolbar:** New option in Settings > Appearance > Toolbar layout to always show the title bar. Off by default.
+- **Mini Window from any app:** New option in Settings > General. Off by default.
+- **Hold to delete:** Clearing all history or all saved logins now needs a one-second hold, so a double-click can't do it by accident.
+
+### Animations & Motion
+- **Motion everywhere:** Buttons, rows and selections ease on hover, press and change. Tabs, favorites, downloads and settings cards slide to their new place when something is added, moved or removed. Follows the animation speed setting, and "Off" is now fully instant.
+- **Things fade out, too:** Closed tabs, filtered tabs, deleted entries and closing menus fade away instead of vanishing. Tooltips fade in and out.
+- **Smooth scrolling:** The mouse wheel glides in the sidebar, Settings, History and all other lists.
+- **Smoother Peek:** Expanding a Peek into a tab or Split View is one continuous movement that slows down into its final place, instead of growing past it and snapping back.
+- **Sliding switches:** On/off settings are now switches instead of text buttons.
+- **Download ring:** The download button fills a ring while downloading and shows a tick when done. It spins when a site doesn't say how big the file is, instead of showing a made-up amount.
+- Copying shows a tick, and the highlight in Settings slides to the section you pick.
+
+### Fixes
+- Opening the Command Bar with Arona maximized on a second screen could close Arona.
+- Toolbar buttons no longer cover the address field in narrow windows.
+- New tabs that stay black are now noticed and redrawn. What was wrong is noted in `black-tabs.log` in Arona's data folder, without page addresses.
+
 ## 0.4.7
 
 ### New Features

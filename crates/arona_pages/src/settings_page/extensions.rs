@@ -31,13 +31,13 @@ fn card_header_with(
 
 /// Grey placeholder shown in place of an empty list.
 fn empty_note(text: impl Into<SharedString>, theme: &SpaceTheme) -> AnyElement {
-    div()
+    let note = div()
         .px(px(12.))
         .py(px(10.))
         .rounded_lg()
         .bg(hex_rgba(linear_ctrl(), 0.6))
-        .child(card_note(text, theme))
-        .into_any_element()
+        .child(card_note(text, theme));
+    glide("empty", note).into_any_element()
 }
 
 /// One row in a list (profile, Space, rule, feed, extension). `selected` highlights it.
@@ -61,6 +61,7 @@ fn item_row(id: impl Into<ElementId>, selected: bool, theme: &SpaceTheme) -> gpu
             d.bg(hex_rgba(linear_ctrl(), 0.6))
                 .border_color(subtle_white(0.06))
         })
+        .eased()
 }
 
 /// Small grey tag, e.g. "Private" or a version number.
@@ -92,8 +93,8 @@ fn danger_btn(id: impl Into<ElementId>, label: &str) -> gpui::Stateful<Div> {
         .border_color(hex_rgba(0xef4444, 0.45))
         .text_xs()
         .text_color(hex_rgba(0xfca5a5, 1.0))
-        .cursor_pointer()
         .hover(|s| s.bg(hex_rgba(0xef4444, 0.28)))
+        .tactile()
         .child(label.to_owned())
 }
 
@@ -164,7 +165,7 @@ pub(super) fn render_profiles_section(
         .map(|(i, prof)| {
             let pid = prof.id;
             let is_cur = pid == active_profile_id;
-            item_row(SharedString::from(format!("set-pr-row-{i}")), is_cur, theme)
+            let row = item_row(SharedString::from(format!("set-pr-row-{i}")), is_cur, theme)
                 .when(!is_cur, |d| d.hover(|s| s.bg(subtle_white(0.08))))
                 .child(
                     div()
@@ -175,7 +176,6 @@ pub(super) fn render_profiles_section(
                         .flex_1()
                         .min_w_0()
                         .gap(px(8.))
-                        .cursor_pointer()
                         .child(
                             div()
                                 .flex_1()
@@ -188,6 +188,7 @@ pub(super) fn render_profiles_section(
                             if prof.incognito { "Private" } else { "Standard" },
                             theme,
                         ))
+                        .tactile()
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.controller.update(cx, |c, cx| {
                                 if let Some(sp) = c.data.active_space_mut() {
@@ -200,7 +201,7 @@ pub(super) fn render_profiles_section(
                         })),
                 )
                 .when(can_delete_profiles, |d| {
-                    d.child(
+                    d.child(arrive(
                         danger_btn(SharedString::from(format!("set-pr-del-{i}")), "Remove")
                             .flex_none()
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
@@ -211,8 +212,12 @@ pub(super) fn render_profiles_section(
                                 this.controller
                                     .update(cx, |c, cx| c.delete_profile(pid, cx));
                             })),
-                    )
-                })
+                        "remove",
+                        Tween::Enter,
+                        0.,
+                    ))
+                });
+            glide(pid.0, row)
         })
         .collect();
 
@@ -224,7 +229,7 @@ pub(super) fn render_profiles_section(
             let sid = sp.id;
             let is_cur = sid == active_space_id;
             let items = count_label(sp.pinned.len() + sp.today.len(), "item");
-            item_row(SharedString::from(format!("set-sp-row-{i}")), is_cur, theme)
+            let row = item_row(SharedString::from(format!("set-sp-row-{i}")), is_cur, theme)
                 .when(!is_cur, |d| d.hover(|s| s.bg(subtle_white(0.08))))
                 .child(
                     div()
@@ -235,7 +240,6 @@ pub(super) fn render_profiles_section(
                         .flex_1()
                         .min_w_0()
                         .gap(px(8.))
-                        .cursor_pointer()
                         .child(
                             div()
                                 .flex()
@@ -253,12 +257,13 @@ pub(super) fn render_profiles_section(
                                 .text_color(hex_rgba(theme.text_muted, 0.9))
                                 .child(if is_cur { format!("Current · {items}") } else { items }),
                         )
+                        .tactile()
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.controller.update(cx, |c, cx| c.switch_space(sid, cx));
                         })),
                 )
                 .when(can_delete_spaces, |d| {
-                    d.child(
+                    d.child(arrive(
                         danger_btn(SharedString::from(format!("set-sp-del-{i}")), "Remove")
                             .flex_none()
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
@@ -269,8 +274,12 @@ pub(super) fn render_profiles_section(
                                 this.controller
                                     .update(cx, |c, cx| c.delete_space(sid, cx));
                             })),
-                    )
-                })
+                        "remove",
+                        Tween::Enter,
+                        0.,
+                    ))
+                });
+            glide(sid.0, row)
         })
         .collect();
 
@@ -290,7 +299,7 @@ pub(super) fn render_profiles_section(
                     "Click a profile to use it in the current Space, or remove profiles you no longer need. At least one profile must remain.",
                     theme,
                 ))
-                .child(div().flex().flex_col().gap(px(6.)).children(profile_rows))
+                .child(glide_scope("pr-rows", div().flex().flex_col().gap(px(6.)).children(profile_rows)))
                 .child(card_note("New profile", theme))
                 .child(
                     div()
@@ -337,7 +346,8 @@ pub(super) fn render_profiles_section(
                         ),
                 ),
         )
-        .child(
+        .child(glide(
+            "pr-spaces",
             section_card(theme)
                 .child(card_header_with(
                     "Spaces",
@@ -351,15 +361,15 @@ pub(super) fn render_profiles_section(
                     )),
                     theme,
                 ))
-                .child(div().flex().flex_col().gap(px(6.)).children(space_rows)),
-        )
-        .child({
+                .child(glide_scope("sp-rows", div().flex().flex_col().gap(px(6.)).children(space_rows))),
+        ))
+        .child(glide("pr-sites", {
             let atc_space_pills: Vec<_> = spaces
                 .iter()
                 .enumerate()
                 .map(|(i, sp)| {
                     let sid = sp.id;
-                    pill_btn(
+                    let pill = pill_btn(
                         SharedString::from(format!("set-atc-sp-{i}")),
                         &format!("{} {}", sp.icon, sp.name),
                         selected_atc_space == sid,
@@ -370,7 +380,8 @@ pub(super) fn render_profiles_section(
                             inputs.selected_air_traffic_space = Some(sid);
                         }
                         cx.notify();
-                    }))
+                    }));
+                    glide(sid.0, pill)
                 })
                 .collect();
 
@@ -390,7 +401,7 @@ pub(super) fn render_profiles_section(
                             .find(|s| s.id == rule.target_space_id)
                             .map(|s| format!("{} {}", s.icon, s.name))
                             .unwrap_or_else(|| "Deleted Space".to_owned());
-                        item_row(SharedString::from(format!("set-atc-row-{i}")), false, theme)
+                        let row = item_row(SharedString::from(format!("set-atc-row-{i}")), false, theme)
                             .child(
                                 div()
                                     .flex()
@@ -421,12 +432,7 @@ pub(super) fn render_profiles_section(
                                     .flex_none()
                                     .gap(px(6.))
                                     .child(
-                                        pill_btn(
-                                            SharedString::from(format!("set-atc-tog-{i}")),
-                                            if rule.enabled { "On" } else { "Off" },
-                                            rule.enabled,
-                                            theme,
-                                        )
+                                        crate::theme_util::switch(SharedString::from(format!("set-atc-tog-{i}")), rule.enabled, theme)
                                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                             this.controller.update(cx, |c, cx| {
                                                 c.toggle_air_traffic_rule(rule_id, cx);
@@ -444,8 +450,8 @@ pub(super) fn render_profiles_section(
                                             });
                                         })),
                                     ),
-                            )
-                            .into_any_element()
+                            );
+                        glide(rule_id, row).into_any_element()
                     })
                     .collect()
             };
@@ -456,7 +462,8 @@ pub(super) fn render_profiles_section(
                     "New links to a matching site open in the Space you pick. Type a site like github.com, or a site and path like github.com/my-team.",
                     theme,
                 ))
-                .child(
+                .child(glide_scope(
+                    "atc-spaces",
                     div()
                         .flex()
                         .flex_wrap()
@@ -464,7 +471,7 @@ pub(super) fn render_profiles_section(
                         .gap(px(6.))
                         .child(field_label("Open in:", theme))
                         .children(atc_space_pills),
-                )
+                ))
                 .child(
                     div()
                         .flex()
@@ -495,9 +502,9 @@ pub(super) fn render_profiles_section(
                             )),
                         ),
                 )
-                .child(div().flex().flex_col().gap(px(6.)).children(atc_rows))
-        })
-        .child({
+                .child(glide_scope("atc-rows", div().flex().flex_col().gap(px(6.)).children(atc_rows)))
+        }))
+        .child(glide("pr-live", {
             let folder_pills: Vec<_> = active_folders
                 .iter()
                 .enumerate()
@@ -543,7 +550,7 @@ pub(super) fn render_profiles_section(
                         };
                         let has_err = lf.last_error.is_some();
 
-                        item_row(SharedString::from(format!("set-lf-row-{i}")), false, theme)
+                        let row = item_row(SharedString::from(format!("set-lf-row-{i}")), false, theme)
                             .flex_wrap()
                             .py(px(9.))
                             .child(
@@ -608,8 +615,8 @@ pub(super) fn render_profiles_section(
                                             });
                                         })),
                                     ),
-                            )
-                            .into_any_element()
+                            );
+                        glide(fid.0, row).into_any_element()
                     })
                     .collect()
             };
@@ -621,13 +628,14 @@ pub(super) fn render_profiles_section(
                     theme,
                 ))
                 .when(active_folders.is_empty(), |d| {
-                    d.child(card_note(
+                    let note = card_note(
                         "This Space has no pinned folders yet. Create one in the sidebar first.",
                         theme,
-                    ))
+                    );
+                    d.child(arrive(note, "lf-no-folders", Tween::Enter, 6.))
                 })
                 .when(!active_folders.is_empty(), |d| {
-                    d.child(
+                    d.child(arrive(
                         div()
                             .flex()
                             .flex_wrap()
@@ -635,8 +643,12 @@ pub(super) fn render_profiles_section(
                             .gap(px(6.))
                             .child(field_label("Folder:", theme))
                             .children(folder_pills),
-                    )
-                    .child(
+                        // Another Space has other folders.
+                        format!("lf-folders-{}", active_space_id.0),
+                        Tween::Enter,
+                        6.,
+                    ))
+                    .child(arrive(
                         div()
                             .flex()
                             .items_center()
@@ -665,10 +677,13 @@ pub(super) fn render_profiles_section(
                                     }),
                                 ),
                             ),
-                    )
+                        "lf-add",
+                        Tween::Enter,
+                        6.,
+                    ))
                 })
-                .child(div().flex().flex_col().gap(px(6.)).children(lf_rows))
-        })
+                .child(glide_scope("lf-rows", div().flex().flex_col().gap(px(6.)).children(lf_rows)))
+        }))
         .into_any_element()
 }
 
@@ -822,7 +837,7 @@ pub(super) fn render_extensions_section(
                         .into_any_element(),
                 };
 
-                item_row(SharedString::from(format!("ext-inst-{i}")), false, theme)
+                let row = item_row(SharedString::from(format!("ext-inst-{i}")), false, theme)
                     .flex_wrap()
                     .py(px(10.))
                     .child(
@@ -874,12 +889,7 @@ pub(super) fn render_extensions_section(
                             .flex_wrap()
                             .gap(px(6.))
                             .child(on_ext_click(
-                                pill_btn(
-                                    SharedString::from(format!("ext-tog-{i}")),
-                                    if ext.enabled { "On" } else { "Off" },
-                                    ext.enabled,
-                                    theme,
-                                ),
+                                crate::theme_util::switch(SharedString::from(format!("ext-tog-{i}")), ext.enabled, theme),
                                 &rid,
                                 Ctrl::toggle_extension_enabled,
                                 cx,
@@ -944,8 +954,8 @@ pub(super) fn render_extensions_section(
                                 Ctrl::remove_extension,
                                 cx,
                             )),
-                    )
-                    .into_any_element()
+                    );
+                glide(rid, row).into_any_element()
             })
             .collect()
     };
@@ -965,7 +975,8 @@ pub(super) fn render_extensions_section(
                 } else {
                     format!("v{} · ID {}", ext.version, ext.store_id)
                 };
-                item_row(SharedString::from(format!("ext-disc-{i}")), false, theme)
+                let id = ext.folder_path.display().to_string();
+                let row = item_row(SharedString::from(format!("ext-disc-{i}")), false, theme)
                     .flex_wrap()
                     .py(px(9.))
                     .child(
@@ -1011,8 +1022,8 @@ pub(super) fn render_extensions_section(
                                 c.import_discovered_browser_extension(i, cx);
                             });
                         })),
-                    )
-                    .into_any_element()
+                    );
+                glide(id, row).into_any_element()
             })
             .collect()
     };
@@ -1027,7 +1038,8 @@ pub(super) fn render_extensions_section(
             theme,
         ))
         .when(active_profile.incognito, |d| {
-            d.child(
+            d.child(glide(
+                "ext-private",
                 div()
                     .p(px(12.))
                     .rounded_lg()
@@ -1037,10 +1049,11 @@ pub(super) fn render_extensions_section(
                     .text_xs()
                     .text_color(hex_rgba(0xfef3c7, 0.98))
                     .child("This Space uses a private profile, and extensions don't run in private profiles. Pick a standard profile under Profiles & Spaces to use extensions."),
-            )
+            ))
         })
         .when_some(banner_text, |d, msg| {
-            d.child(
+            d.child(glide(
+                "ext-status",
                 div()
                     .p(px(12.))
                     .rounded_lg()
@@ -1050,9 +1063,10 @@ pub(super) fn render_extensions_section(
                     .text_xs()
                     .text_color(hex_rgba(theme.text_primary, 0.98))
                     .child(SharedString::from(msg)),
-            )
+            ))
         })
-        .child(
+        .child(glide(
+            "ext-updates",
             section_card(theme)
                 .child(card_title("Updates", theme))
                 .child(super::general::setting_row(
@@ -1065,8 +1079,9 @@ pub(super) fn render_extensions_section(
                     ),
                     theme,
                 )),
-        )
-        .child(
+        ))
+        .child(glide(
+            "ext-add",
             section_card(theme)
                 .child(card_header(
                     "Add an extension",
@@ -1137,8 +1152,9 @@ pub(super) fn render_extensions_section(
                                 })),
                         ),
                 ),
-        )
-        .child(
+        ))
+        .child(glide(
+            "ext-installed",
             section_card(theme)
                 .child(card_header(
                     "Installed extensions",
@@ -1148,9 +1164,10 @@ pub(super) fn render_extensions_section(
                     ),
                     theme,
                 ))
-                .child(div().flex().flex_col().gap(px(8.)).children(installed_rows)),
-        )
-        .child(
+                .child(glide_scope("ext-rows", div().flex().flex_col().gap(px(8.)).children(installed_rows))),
+        ))
+        .child(glide(
+            "ext-copy",
             section_card(theme)
                 .child(card_header_with(
                     "Copy from another browser",
@@ -1165,8 +1182,8 @@ pub(super) fn render_extensions_section(
                     ),
                     theme,
                 ))
-                .child(div().flex().flex_col().gap(px(8.)).children(discovered_rows)),
-        )
+                .child(glide_scope("disc-rows", div().flex().flex_col().gap(px(8.)).children(discovered_rows))),
+        ))
         .into_any_element()
 }
 
@@ -1211,21 +1228,27 @@ pub(super) fn render_shortcuts_section(
                         .items_center()
                         .gap(px(6.))
                         .when(conflicts.contains(id), |d| {
-                            d.child(
+                            d.child(arrive(
                                 div()
                                     .text_size(spx(11.))
                                     .text_color(hex_rgba(0xF87171, 1.0))
                                     .child("Same keys as another"),
-                            )
+                                format!("sc-conflict-{id}"),
+                                Tween::Enter,
+                                0.,
+                            ))
                         })
                         .when(is_custom, |d| {
-                            d.child(
+                            d.child(arrive(
                                 pill_btn(SharedString::from(format!("sc-reset-{id}")), "Reset", false, theme)
                                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                         this.controller
                                             .update(cx, |c, cx| c.reset_shortcut(Some(id), cx));
                                     })),
-                            )
+                                format!("sc-reset-in-{id}"),
+                                Tween::Enter,
+                                0.,
+                            ))
                         })
                         .child(
                             pill_btn(SharedString::from(format!("sc-{id}")), &chord, is_recording, theme)
@@ -1261,12 +1284,11 @@ pub(super) fn render_shortcuts_section(
                     theme,
                 ))
                 .when(!conflicts.is_empty(), |d| {
-                    d.child(card_note(
-                        "Some shortcuts use the same keys. Change one of them so both work.",
-                        theme,
-                    ))
+                    let note =
+                        card_note("Some shortcuts use the same keys. Change one of them so both work.", theme);
+                    d.child(arrive(note, "sc-conflicts", Tween::Enter, 6.))
                 })
-                .child(div().flex().flex_col().children(rows)),
+                .child(glide("sc-rows", div().flex().flex_col().children(rows))),
         )
         .into_any_element()
 }

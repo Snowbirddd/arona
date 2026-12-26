@@ -1,5 +1,7 @@
 //! Full-viewport Linear-styled Easels Page (`arona://easels`) for visual boards & pinned captures.
 
+use arona_motion::Tween;
+use arona_ui_kit::motion::{Tactile as _, arrive, glide, glide_scope};
 use crate::theme_util::spx;
 use crate::theme_util::ink;
 use std::path::{Path, PathBuf};
@@ -336,8 +338,8 @@ fn render_easel_card(
             .bg(hex_rgba(linear_ctrl(), 0.9))
             .border_1()
             .border_color(subtle_white(0.07))
-            .cursor_pointer()
             .hover(move |s| s.bg(hover_bg).border_color(hex_rgba(badge_col, 0.45)))
+            .tactile()
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 let target = open_url.clone();
                 // Card URLs can come from synced data: web pages only.
@@ -363,7 +365,7 @@ fn render_easel_card(
             .into_any_element()
     });
 
-    div()
+    let el = div()
         .id(SharedString::from(format!("easel-card-{idx}")))
         .flex()
         .flex_col()
@@ -446,8 +448,8 @@ fn render_easel_card(
                             .child(SharedString::from(card.content.clone())),
                     )
                 }),
-        )
-        .into_any_element()
+        );
+    glide(card_id, el).into_any_element()
 }
 
 /// Renders the full-viewport Linear-styled Easels page (`arona://easels`).
@@ -489,13 +491,16 @@ pub fn render_easels_page(
 
     let board_rows: Vec<AnyElement> = if easels.is_empty() {
         vec![
-            div()
-                .px(px(10.))
-                .py(px(8.))
-                .text_xs()
-                .text_color(hex_rgba(ink(0x6B7080, true), 0.85))
-                .child("No easels yet")
-                .into_any_element(),
+            glide(
+                "easels-none",
+                div()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .text_xs()
+                    .text_color(hex_rgba(ink(0x6B7080, true), 0.85))
+                    .child("No easels yet"),
+            )
+            .into_any_element(),
         ]
     } else {
         easels
@@ -505,7 +510,7 @@ pub fn render_easels_page(
                 let bid = board.id;
                 let active = Some(bid) == active_board_id;
                 let card_count = board.cards.len();
-                div()
+                let row = div()
                     .id(SharedString::from(format!("easel-nav-{i}")))
                     .relative()
                     .flex()
@@ -516,29 +521,31 @@ pub fn render_easels_page(
                     .px(px(10.))
                     .rounded_md()
                     .text_xs()
-                    .cursor_pointer()
                     .when(active, |d| {
-                        d.bg(subtle_white(0.08))
-                            .text_color(hex_rgba(ink(0xF5F6FA, false), 1.0))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(0.))
-                                    .top(px(7.))
-                                    .w(px(2.))
-                                    .h(spx(16.))
-                                    .rounded_full()
-                                    .bg(hex_rgba(theme.accent, 0.95)),
-                            )
+                        d.bg(subtle_white(0.08)).text_color(hex_rgba(ink(0xF5F6FA, false), 1.0))
                     })
                     .when(!active, |d| {
                         d.text_color(hex_rgba(ink(0x8A8F9E, true), 0.96))
                             .hover(move |s| s.bg(hover_bg).text_color(hex_rgba(ink(0xE2E5EE, false), 1.0)))
                     })
+                    .tactile()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.selected_easel_id = Some(bid);
                         cx.notify();
                     }))
+                    .child(
+                        div()
+                            .id("mark")
+                            .absolute()
+                            .left(px(0.))
+                            .top(px(7.))
+                            .w(px(2.))
+                            .h(spx(16.))
+                            .rounded_full()
+                            .bg(hex_rgba(theme.accent, 0.95))
+                            .opacity(if active { 1.0 } else { 0.0 })
+                            .eased(),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -552,18 +559,19 @@ pub fn render_easels_page(
                             .items_center()
                             .flex_none()
                             .gap(px(4.))
-                            .when(card_count > 0, |d| {
-                                d.child(
-                                    div()
-                                        .px(px(6.))
-                                        .py(px(1.))
-                                        .rounded_full()
-                                        .bg(subtle_white(0.07))
-                                        .text_size(spx(10.))
-                                        .text_color(hex_rgba(ink(0x9BA1B0, true), 0.92))
-                                        .child(card_count.to_string()),
-                                )
-                            })
+                            .child(
+                                div()
+                                    .id("count")
+                                    .px(px(6.))
+                                    .py(px(1.))
+                                    .rounded_full()
+                                    .bg(subtle_white(0.07))
+                                    .text_size(spx(10.))
+                                    .text_color(hex_rgba(ink(0x9BA1B0, true), 0.92))
+                                    .opacity(if card_count > 0 { 1.0 } else { 0.0 })
+                                    .eased()
+                                    .child(card_count.to_string()),
+                            )
                             .child(
                                 div()
                                     .id(SharedString::from(format!("easel-del-{i}")))
@@ -573,8 +581,8 @@ pub fn render_easels_page(
                                     .w(px(18.))
                                     .h(spx(18.))
                                     .rounded_sm()
-                                    .cursor_pointer()
                                     .hover(|s| s.bg(subtle_white(0.09)))
+                                    .tactile()
                                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                         cx.stop_propagation();
                                         if this.selected_easel_id == Some(bid) {
@@ -585,8 +593,8 @@ pub fn render_easels_page(
                                     }))
                                     .child(ctrl_svg(Icon::Close, 10., hex_rgba(ink(0x8A8F9E, true), 0.8))),
                             ),
-                    )
-                    .into_any_element()
+                    );
+                glide(bid, row).into_any_element()
             })
             .collect()
     };
@@ -601,7 +609,7 @@ pub fn render_easels_page(
             .enumerate()
             .map(|(i, board)| {
                 let bid = board.id;
-                pill_btn(
+                let pill = pill_btn(
                     SharedString::from(format!("easel-pill-{i}")),
                     &board.title,
                     Some(bid) == active_board_id,
@@ -613,7 +621,8 @@ pub fn render_easels_page(
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.selected_easel_id = Some(bid);
                     cx.notify();
-                }))
+                }));
+                glide(bid, pill)
             })
             .collect();
         Some(
@@ -636,7 +645,8 @@ pub fn render_easels_page(
                         .text_color(hex_rgba(ink(0xF5F6FA, false), 0.96))
                         .child("Easels"),
                 )
-                .child(
+                .child(glide_scope(
+                    "easel-pills",
                     div()
                         .id("easels-pill-scroll")
                         .flex()
@@ -646,7 +656,7 @@ pub fn render_easels_page(
                         .min_w_0()
                         .overflow_x_scroll()
                         .children(pills),
-                )
+                ))
                 .child(
                     div()
                         .flex()
@@ -699,7 +709,8 @@ pub fn render_easels_page(
                         .child("Visual boards & pinned captures"),
                 ),
         )
-        .child(
+        .child(glide_scope(
+            "easel-boards",
             div()
                 .id("easels-rail-list")
                 .flex_1()
@@ -717,7 +728,7 @@ pub fn render_easels_page(
                         .child("BOARDS"),
                 )
                 .children(board_rows),
-        )
+        ))
         .child(
             div()
                 .flex()
@@ -740,7 +751,9 @@ pub fn render_easels_page(
         .and_then(|id| easels.iter().find(|b| b.id == id).cloned());
 
     let right_canvas: AnyElement = match active_board {
+        // Same id as a board's canvas, so going from one to the other counts as a change.
         None => div()
+            .id("easels-content-scroll")
             .flex_1()
             .when(!compact, |d| d.h_full())
             .min_h_0()
@@ -749,81 +762,85 @@ pub fn render_easels_page(
             .items_center()
             .justify_center()
             .p(px(if compact { 14. } else { 32. }))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(12.))
-                    .w(px(460.))
-                    .when(compact, |d| d.w_full().max_w(px(360.)))
-                    .p(px(28.))
-                    .rounded_xl()
-                    .bg(hex_rgba(linear_card(), 1.0))
-                    .border_1()
-                    .border_color(subtle_white(0.08))
-                    .child(
-                        div()
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded_full()
-                            .bg(hex_rgba(theme.accent, 0.16))
-                            .text_size(spx(10.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(hex_rgba(theme.accent, 0.98))
-                            .child("ARONA EASELS"),
-                    )
-                    .child(
-                        div()
-                            .text_base()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(hex_rgba(ink(0xF5F6FA, false), 0.98))
-                            .child("Create Your First Easel"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(hex_rgba(ink(0x8A8F9E, true), 0.95))
-                            .child("Collect notes, links, and visual captures into clean local moodboards."),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .px(px(12.))
-                            .py(px(9.))
-                            .rounded_lg()
-                            .bg(hex_rgba(linear_canvas(), 0.85))
-                            .border_1()
-                            .border_color(subtle_white(0.06))
-                            .text_xs()
-                            .text_color(hex_rgba(ink(0xC8CDD8, true), 0.92))
-                            .child("Tip: Press Ctrl+Shift+S on any webpage to capture a screenshot straight to Downloads & Easels."),
-                    )
-                    .child(
-                        pill_btn(
-                            "easel-empty-create",
-                            "Create Your First Easel",
-                            true,
-                            &theme,
+            .child(glide_scope(
+                "easel-board",
+                glide(
+                    "none",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(12.))
+                        .w(px(460.))
+                        .when(compact, |d| d.w_full().max_w(px(360.)))
+                        .p(px(28.))
+                        .rounded_xl()
+                        .bg(hex_rgba(linear_card(), 1.0))
+                        .border_1()
+                        .border_color(subtle_white(0.08))
+                        .child(
+                            div()
+                                .px(px(8.))
+                                .py(px(3.))
+                                .rounded_full()
+                                .bg(hex_rgba(theme.accent, 0.16))
+                                .text_size(spx(10.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(hex_rgba(theme.accent, 0.98))
+                                .child("ARONA EASELS"),
                         )
-                        .h(spx(32.))
-                        .px(px(16.))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            let draft = new_board_title_tf.read(cx).text().trim().to_owned();
-                            let title = if draft.is_empty() {
-                                "Inspiration Board".to_owned()
-                            } else {
-                                draft
-                            };
-                            let id = this
-                                .controller
-                                .update(cx, |c, cx| c.create_easel(title, cx));
-                            this.selected_easel_id = Some(id);
-                            new_board_title_tf.update(cx, |input, cx| input.set_text("", window, cx));
-                            cx.notify();
-                        })),
-                    ),
-            )
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(hex_rgba(ink(0xF5F6FA, false), 0.98))
+                                .child("Create Your First Easel"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(hex_rgba(ink(0x8A8F9E, true), 0.95))
+                                .child("Collect notes, links, and visual captures into clean local moodboards."),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .px(px(12.))
+                                .py(px(9.))
+                                .rounded_lg()
+                                .bg(hex_rgba(linear_canvas(), 0.85))
+                                .border_1()
+                                .border_color(subtle_white(0.06))
+                                .text_xs()
+                                .text_color(hex_rgba(ink(0xC8CDD8, true), 0.92))
+                                .child("Tip: Press Ctrl+Shift+S on any webpage to capture a screenshot straight to Downloads & Easels."),
+                        )
+                        .child(
+                            pill_btn(
+                                "easel-empty-create",
+                                "Create Your First Easel",
+                                true,
+                                &theme,
+                            )
+                            .h(spx(32.))
+                            .px(px(16.))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                let draft = new_board_title_tf.read(cx).text().trim().to_owned();
+                                let title = if draft.is_empty() {
+                                    "Inspiration Board".to_owned()
+                                } else {
+                                    draft
+                                };
+                                let id = this
+                                    .controller
+                                    .update(cx, |c, cx| c.create_easel(title, cx));
+                                this.selected_easel_id = Some(id);
+                                new_board_title_tf.update(cx, |input, cx| input.set_text("", window, cx));
+                                cx.notify();
+                            })),
+                        ),
+                ),
+            ))
             .into_any_element(),
         Some(board) => {
             let board_id = board.id;
@@ -853,8 +870,8 @@ pub fn render_easels_page(
                 EaselCardKind::Text => "",
             };
 
-            let cards_grid: AnyElement = if board.cards.is_empty() {
-                div()
+            let cards: Vec<AnyElement> = if board.cards.is_empty() {
+                let empty = div()
                     .w_full()
                     .flex()
                     .flex_col()
@@ -878,24 +895,131 @@ pub fn render_easels_page(
                             .text_xs()
                             .text_color(hex_rgba(ink(0x6B7080, true), 0.92))
                             .child("Add a note, link, or image above — or press Ctrl+Shift+S on any tab to pin a page capture."),
-                    )
-                    .into_any_element()
+                    );
+                vec![glide("easel-no-cards", empty).into_any_element()]
             } else {
-                let cards: Vec<AnyElement> = board
+                board
                     .cards
                     .iter()
                     .rev()
                     .enumerate()
                     .map(|(i, card)| render_easel_card(i, board_id, card, &theme, compact, touch, cx))
-                    .collect();
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(14.))
-                    .children(cards)
-                    .into_any_element()
+                    .collect()
             };
+            let cards_grid = glide(
+                "easel-grid",
+                div().child(glide_scope("easel-cards", div().flex().flex_wrap().gap(px(14.)).children(cards))),
+            );
 
+            let content = div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .px(px(if compact { 14. } else { 28. }))
+                .py(px(if compact { 16. } else { 24. }))
+                .gap(px(18.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .when(compact, |d| d.flex_wrap())
+                        .pb(px(12.))
+                        .border_b_1()
+                        .border_color(subtle_white(0.07))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.))
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(hex_rgba(ink(0xF5F6FA, false), 1.0))
+                                        .child(SharedString::from(board.title)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(hex_rgba(ink(0x8A8F9E, true), 0.95))
+                                        .child(format!(
+                                            "{card_count} {} · Updated {updated_str}",
+                                            if card_count == 1 { "card" } else { "cards" }
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .when(compact, |d| d.hidden())
+                                .px(px(10.))
+                                .py(px(5.))
+                                .rounded_md()
+                                .bg(hex_rgba(linear_card(), 1.0))
+                                .border_1()
+                                .border_color(subtle_white(0.07))
+                                .text_xs()
+                                .text_color(hex_rgba(ink(0x9BA1B0, true), 0.94))
+                                .child("Ctrl+Shift+S captures any page to Downloads & Easels"),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .p(px(14.))
+                        .rounded_xl()
+                        .bg(hex_rgba(linear_card(), 1.0))
+                        .border_1()
+                        .border_color(subtle_white(0.08))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.))
+                                .when(compact, |d| d.flex_wrap())
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .children(kind_pills),
+                                )
+                                .child(
+                                    pill_btn("easel-add-card-btn", "Add Card", true, &theme)
+                                        .on_click(cx.listener(
+                                            |this, _: &ClickEvent, window, cx| {
+                                                submit_new_card(this, window, cx);
+                                            },
+                                        )),
+                                ),
+                        )
+                        .child(card_title_tf)
+                        .when(show_url_field, |d| {
+                            d.child(arrive(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.))
+                                    .child(
+                                        div()
+                                            .text_size(spx(11.))
+                                            .text_color(hex_rgba(ink(0x8A8F9E, true), 0.92))
+                                            .child(url_field_label),
+                                    )
+                                    .child(card_url_tf),
+                                "easel-url-field",
+                                Tween::Enter,
+                                6.,
+                            ))
+                        })
+                        .child(glide("easel-content-field", div().child(card_content_tf))),
+                )
+                .child(cards_grid);
+            // Only the content fades; the canvas behind it stays.
             div()
                 .id("easels-content-scroll")
                 .flex_1()
@@ -903,113 +1027,10 @@ pub fn render_easels_page(
                 .min_h_0()
                 .overflow_y_scroll()
                 .bg(hex_rgba(linear_canvas(), crate::theme_util::surface_alphas().1))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .w_full()
-                        .px(px(if compact { 14. } else { 28. }))
-                        .py(px(if compact { 16. } else { 24. }))
-                        .gap(px(18.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(12.))
-                                .when(compact, |d| d.flex_wrap())
-                                .pb(px(12.))
-                                .border_b_1()
-                                .border_color(subtle_white(0.07))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(3.))
-                                        .child(
-                                            div()
-                                                .text_base()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(hex_rgba(ink(0xF5F6FA, false), 1.0))
-                                                .child(SharedString::from(board.title)),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(hex_rgba(ink(0x8A8F9E, true), 0.95))
-                                                .child(format!(
-                                                    "{card_count} {} · Updated {updated_str}",
-                                                    if card_count == 1 { "card" } else { "cards" }
-                                                )),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .when(compact, |d| d.hidden())
-                                        .px(px(10.))
-                                        .py(px(5.))
-                                        .rounded_md()
-                                        .bg(hex_rgba(linear_card(), 1.0))
-                                        .border_1()
-                                        .border_color(subtle_white(0.07))
-                                        .text_xs()
-                                        .text_color(hex_rgba(ink(0x9BA1B0, true), 0.94))
-                                        .child("Ctrl+Shift+S captures any page to Downloads & Easels"),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(10.))
-                                .p(px(14.))
-                                .rounded_xl()
-                                .bg(hex_rgba(linear_card(), 1.0))
-                                .border_1()
-                                .border_color(subtle_white(0.08))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(10.))
-                                        .when(compact, |d| d.flex_wrap())
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(6.))
-                                                .children(kind_pills),
-                                        )
-                                        .child(
-                                            pill_btn("easel-add-card-btn", "Add Card", true, &theme)
-                                                .on_click(cx.listener(
-                                                    |this, _: &ClickEvent, window, cx| {
-                                                        submit_new_card(this, window, cx);
-                                                    },
-                                                )),
-                                        ),
-                                )
-                                .child(card_title_tf)
-                                .when(show_url_field, |d| {
-                                    d.child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(4.))
-                                            .child(
-                                                div()
-                                                    .text_size(spx(11.))
-                                                    .text_color(hex_rgba(ink(0x8A8F9E, true), 0.92))
-                                                    .child(url_field_label),
-                                            )
-                                            .child(card_url_tf),
-                                    )
-                                })
-                                .child(card_content_tf),
-                        )
-                        .child(cards_grid),
-                )
+                .child(glide_scope(
+                    "easel-board",
+                    glide(board_id, div().child(glide_scope("easel-layout", content))),
+                ))
                 .into_any_element()
         }
     };

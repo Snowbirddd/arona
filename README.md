@@ -8,7 +8,7 @@ A fast, zero-AI, zero-telemetry, sidebar-first desktop browser for Windows. Writ
 [GPUI](https://www.gpui.rs/) for the interface and spring-physics animation, and
 [Chromium Embedded Framework (CEF)](https://bitbucket.org/chromiumembedded/cef) for web pages.
 
-> Active development (**v0.4.7**). Windows only.
+> Active development (**v0.4.8**). Windows only.
 >
 > **Download:** grab `AronaSetup.exe` from the [latest release](https://github.com/Snowbirddd/arona/releases/latest). Installed copies update themselves.
 

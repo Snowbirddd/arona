@@ -16,6 +16,7 @@ pub use arona_ui_kit::{
 pub mod downloads_page;
 pub mod easels_page;
 pub mod history_page;
+mod hold;
 pub mod new_tab_page;
 pub mod settings_page;
 
@@ -90,6 +91,8 @@ pub struct PagesView {
     pub active_page: ActivePage,
     pub frame_bg: ColorRgba,
     pub accent: ColorRgba,
+    hold: Option<hold::Hold>,
+    hold_seq: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -186,6 +189,8 @@ impl PagesView {
             active_page: ActivePage::NewTab,
             frame_bg: ColorRgba::from_hex(theme.frame_bg),
             accent: ColorRgba::from_hex(theme.accent),
+            hold: None,
+            hold_seq: 0,
             _subscriptions: vec![sub_new_tab, sub_color_hex, sub_ctrl],
         }
     }

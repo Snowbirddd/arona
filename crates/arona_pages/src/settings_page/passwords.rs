@@ -3,7 +3,7 @@ use crate::theme_util::ink;
 use super::*;
 
 /// Grey box shown in place of an empty list, telling the user what to do.
-fn empty_note(text: &'static str) -> AnyElement {
+fn empty_note(text: &'static str) -> Div {
     div()
         .px(px(12.))
         .py(px(12.))
@@ -13,17 +13,19 @@ fn empty_note(text: &'static str) -> AnyElement {
         .line_height(spx(17.))
         .text_color(hex_rgba(ink(0xA4A9B6, true), 0.95))
         .child(text)
-        .into_any_element()
 }
 
 /// Vertical list of rows, or the empty note when there are none.
-fn row_list(rows: Vec<AnyElement>, empty: &'static str) -> Div {
+fn row_list(id: &'static str, rows: Vec<AnyElement>, empty: &'static str) -> impl IntoElement {
     let list = div().flex().flex_col().gap(px(6.));
-    if rows.is_empty() {
-        list.child(empty_note(empty))
-    } else {
-        list.children(rows)
-    }
+    glide_scope(
+        id,
+        if rows.is_empty() {
+            list.child(glide("empty", empty_note(empty)))
+        } else {
+            list.children(rows)
+        },
+    )
 }
 
 /// Horizontal, wrapping row of buttons.
@@ -50,7 +52,7 @@ pub(super) fn render_passwords_section(
     let new_pw_pass_gen = new_pw_pass_tf.clone();
     let autofill_cards = render_autofill_cards(win, theme, cx);
 
-    let (total_count, confirm_clear, filtered) = {
+    let (total_count, filtered) = {
         let query = password_search_tf.read(cx).text().trim();
         let query_is_empty = query.is_empty();
         let ctrl = win.controller.read(cx);
@@ -67,7 +69,7 @@ pub(super) fn render_passwords_section(
             .take(150)
             .map(|e| (e.clone(), ctrl.revealed_password_ids.contains(&e.id)))
             .collect();
-        (entries.len(), ctrl.confirm_clear_passwords, filtered)
+        (entries.len(), filtered)
     };
 
     let hover_bg = subtle_white(0.08);
@@ -97,7 +99,7 @@ pub(super) fn render_passwords_section(
                 entry.url.clone()
             };
 
-            div()
+            let row = div()
                 .id(SharedString::from(format!("pw-row-{i}")))
                 .flex()
                 .items_center()
@@ -213,8 +215,8 @@ pub(super) fn render_passwords_section(
                                         .update(cx, |c, cx| c.delete_password_entry(eid, cx));
                                 })),
                         ),
-                )
-                .into_any_element()
+                );
+            glide(eid, row).into_any_element()
         })
         .collect();
     let empty_logins = if total_count == 0 {
@@ -245,9 +247,10 @@ pub(super) fn render_passwords_section(
                 .child(card_title("Saved logins", theme))
                 .child(card_note(count_note, theme))
                 .child(password_search_tf)
-                .child(row_list(rows, empty_logins)),
+                .child(row_list("pw-rows", rows, empty_logins)),
         )
-        .child(
+        .child(glide(
+            "pw-add",
             section_card(theme)
                 .child(card_title("Add a login", theme))
                 .child(card_note(
@@ -300,8 +303,9 @@ pub(super) fn render_passwords_section(
                             ),
                         ),
                 ),
-        )
-        .child(
+        ))
+        .child(glide(
+            "pw-tools",
             section_card(theme)
                 .child(card_title("Import, export and clear", theme))
                 .child(card_note(
@@ -346,25 +350,16 @@ pub(super) fn render_passwords_section(
                                 }),
                             ),
                         )
-                        .child(
-                            pill_btn(
-                                "pw-clear-all",
-                                if confirm_clear {
-                                    "Click again to clear all logins"
-                                } else {
-                                    "Clear all logins"
-                                },
-                                confirm_clear,
-                                theme,
-                            )
-                            .text_color(hex_rgba(0xf87171, 0.95))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.controller.update(cx, |c, cx| c.clear_all_passwords(cx));
-                            })),
-                        ),
+                        .child(crate::hold::hold_btn(
+                            pill_btn("pw-clear-all", "Hold to clear all logins", false, theme),
+                            "pw-clear-all",
+                            win,
+                            crate::state::BrowserController::clear_all_passwords,
+                            cx,
+                        )),
                 ),
-        )
-        .children(autofill_cards)
+        ))
+        .children(autofill_cards.into_iter().enumerate().map(|(i, card)| glide(("pw-autofill", i), card)))
         .into_any_element()
 }
 
@@ -373,7 +368,7 @@ fn render_autofill_cards(
     win: &PagesView,
     theme: &SpaceTheme,
     cx: &mut Context<PagesView>,
-) -> Vec<AnyElement> {
+) -> Vec<Div> {
     let inputs = win.settings_inputs.as_ref().expect("settings_inputs initialized");
     let addr_tfs = inputs.address_fields.clone();
     let card_tfs = inputs.card_fields.clone();
@@ -461,11 +456,13 @@ fn render_autofill_cards(
                 theme,
             ))
             .child(row_list(
+                "addr-rows",
                 addr_rows,
                 "No saved addresses yet. Fill in the fields below and click Save address.",
             ))
             .when(editing_address.is_some(), |d| {
-                d.child(card_note("Editing a saved address. Click Update address to save your changes.", theme))
+                let note = card_note("Editing a saved address. Click Update address to save your changes.", theme);
+                d.child(arrive(note, "addr-editing", Tween::Enter, 6.))
             })
             .child(div().flex().flex_wrap().gap(px(8.)).children(
                 addr_tfs.iter().map(|tf| div().w(px(220.)).child(tf.clone())),
@@ -508,8 +505,7 @@ fn render_autofill_cards(
                         this.controller.update(cx, |c, cx| c.upsert_address(addr, cx));
                     })),
                 ),
-            )
-            .into_any_element(),
+            ),
         section_card(theme)
             .child(card_title("Payment cards", theme))
             .child(card_note(
@@ -517,11 +513,13 @@ fn render_autofill_cards(
                 theme,
             ))
             .child(row_list(
+                "card-rows",
                 card_rows,
                 "No saved cards yet. Enter the name, card number and expiry (MM and YYYY) below and click Save card.",
             ))
             .when(editing_card.is_some(), |d| {
-                d.child(card_note("Editing a saved card. Click Update card to save your changes.", theme))
+                let note = card_note("Editing a saved card. Click Update card to save your changes.", theme);
+                d.child(arrive(note, "card-editing", Tween::Enter, 6.))
             })
             .child(div().flex().flex_wrap().gap(px(8.)).children(
                 card_tfs.iter().enumerate().map(|(i, tf)| {
@@ -560,8 +558,7 @@ fn render_autofill_cards(
                         this.controller.update(cx, |c, cx| c.upsert_card(card, cx));
                     })),
                 ),
-            )
-            .into_any_element(),
+            ),
     ]
 }
 
@@ -572,7 +569,7 @@ fn vault_row(
     on_edit: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
     on_delete: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
-    div()
+    let row = div()
         .id(id.clone())
         .flex()
         .items_center()
@@ -602,6 +599,6 @@ fn vault_row(
                         .text_color(hex_rgba(0xf87171, 0.95))
                         .on_click(on_delete),
                 ),
-        )
-        .into_any_element()
+        );
+    glide(id, row).into_any_element()
 }

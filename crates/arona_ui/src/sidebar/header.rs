@@ -1,5 +1,6 @@
 //! Top of the sidebar: window/nav row, address pill and the Favorites grid.
 
+use arona_ui_kit::motion::Tactile as _;
 use super::*;
 
 /// True for hosts on this machine or the local network (private/loopback/link-local IPs,
@@ -64,6 +65,23 @@ fn badge(text: &'static str, pal: Palette) -> Div {
         .child(text)
 }
 
+/// Dot under a favorite that is loaded (or audible) but not on screen.
+fn live_dot(bottom: f32, color: Rgba) -> AnyElement {
+    arrive(
+        div()
+            .absolute()
+            .bottom(px(bottom))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(div().id("live-dot").w(px(4.)).h(px(4.)).rounded_full().bg(color).eased()),
+        "live-dot-in",
+        arona_motion::Tween::Fade,
+        0.,
+    )
+}
+
 fn render_rail_header(s: &Sb, cx: &Context<BrowserWindow>) -> [AnyElement; 3] {
     let pal = s.pal;
     let active_tab_id = s.ctrl.data.active_tab_id();
@@ -93,7 +111,7 @@ fn render_rail_header(s: &Sb, cx: &Context<BrowserWindow>) -> [AnyElement; 3] {
             let tid = tab.id;
             let is_visible = s.visible_ids.contains(&tid);
             let is_focused = active_tab_id == Some(tid);
-            rail_tab_tile(
+            let tile = rail_tab_tile(
                 s,
                 ("rail-fav", tid.0.as_u64_pair().0),
                 ("rail-fav-spin", tid.0.as_u64_pair().0),
@@ -106,16 +124,7 @@ fn render_rail_header(s: &Sb, cx: &Context<BrowserWindow>) -> [AnyElement; 3] {
             )
             .when(!is_visible && (is_loaded || tab.is_playing_audio), |d| {
                 let dot = if tab.is_playing_audio { pal.accent } else { pal.dim };
-                d.child(
-                    div()
-                        .absolute()
-                        .bottom(px(2.))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .child(div().w(px(4.)).h(px(4.)).rounded_full().bg(dot)),
-                )
+                d.child(live_dot(2., dot))
             })
             .drag_over::<DraggedTab>(move |style, _, _, _| {
                 style.border_color(pal.accent).bg(pal.chip)
@@ -145,15 +154,16 @@ fn render_rail_header(s: &Sb, cx: &Context<BrowserWindow>) -> [AnyElement; 3] {
                         c.activate_tab(tid, cx);
                     }
                 });
-            }))
-            .into_any_element()
+            }));
+            glide(("rail-fav-glide", tid.0.as_u64_pair().0), tile)
+                .into_any_element()
         })
         .collect();
 
     let favorites = if fav_tiles.is_empty() {
         div().into_any_element()
     } else {
-        div()
+        let list = div()
             .id("sb-rail-fav-scroll")
             .flex()
             .flex_col()
@@ -166,8 +176,8 @@ fn render_rail_header(s: &Sb, cx: &Context<BrowserWindow>) -> [AnyElement; 3] {
             .on_drop(on_tab_drop(cx, |c, id, cx| {
                 c.promote_to_favorite_at(id, None, cx)
             }))
-            .children(fav_tiles)
-            .into_any_element()
+            .children(fav_tiles);
+        glide_scope("sb-rail-favs", list).into_any_element()
     };
 
     let divider = div()
@@ -208,7 +218,7 @@ pub(super) fn render(
     let nav_btn = |id: &'static str, data: Icon, enabled: bool, tip_label: &'static str| {
         square_btn(id, s.hit(28.0), pal)
             .tooltip(pal.tip(tip_label))
-            .child(icon(data, 16.0, if enabled { pal.icon } else { pal.dim }))
+            .child(icon(data, 16.0, if enabled { pal.icon } else { pal.dim }).id("glyph").eased())
     };
     // Same height as the content frame's top bar, so both rows of controls line up.
     let top_row = div()
@@ -283,9 +293,9 @@ pub(super) fn render(
         .mb(px(6.))
         .rounded(px(fav_radius))
         .bg(pal.surface)
-        .cursor_pointer()
         .hover(move |s| s.bg(pal.surface_hover))
         .tooltip(pal.tip("Search or Edit URL (Ctrl+L)"))
+        .tactile()
         .on_click(on_ctrl(cx, |c, cx| {
             let cur = c
                 .data
@@ -295,7 +305,14 @@ pub(super) fn render(
             c.open_command_bar(cur, CommandBarMode::EditCurrentUrl, cx);
         }))
         // Arc: no leading icon, bare domain centred in the field.
-        .when(!arc, |d| d.child(icon(addr_icon, 16.0, pal.accent)))
+        .when(!arc, |d| {
+            d.child(arrive(
+                icon(addr_icon, 16.0, pal.accent),
+                ("sb-addr-icon", addr_icon as usize),
+                arona_motion::Tween::Fade,
+                0.,
+            ))
+        })
         .child(
             div()
                 .flex_1()
@@ -307,7 +324,7 @@ pub(super) fn render(
                 .child(SharedString::from(url_display)),
         )
         .when_some(addr_badge.filter(|_| !s.compact), |d, b| {
-            d.child(badge(b, pal))
+            d.child(arrive(badge(b, pal), b, arona_motion::Tween::Fade, 0.))
         })
         .child(
             square_btn("sb-ext-cluster-btn", 24.0, pal)
@@ -358,9 +375,9 @@ pub(super) fn render(
                         pal.surface_hover
                     })
                 })
-                .cursor_pointer()
+                .tactile()
                 .tooltip(pal.tip(super::tab_tooltip_for(s, tab)));
-            tab_drag(tile, tid, tab.display_title().to_owned(), s, cx)
+            let tile = tab_drag(tile, tid, tab.display_title().to_owned(), s, cx)
                 .drag_over::<DraggedTab>(move |style, _, _, _| {
                     style.border_color(pal.accent).bg(pal.chip)
                 })
@@ -400,7 +417,9 @@ pub(super) fn render(
                 }))
                 .child(
                     div()
-                        .when(!is_loaded && !is_active, |d| d.opacity(0.45))
+                        .id("fav-icon")
+                        .opacity(if is_loaded || is_active { 1.0 } else { 0.45 })
+                        .eased()
                         .child(render_site_icon(
                             ("fav-spin", tid.0.as_u64_pair().0),
                             fav_icon,
@@ -418,17 +437,9 @@ pub(super) fn render(
                     } else {
                         pal.dim
                     };
-                    d.child(
-                        div()
-                            .absolute()
-                            .bottom(px(4.))
-                            .left_0()
-                            .right_0()
-                            .flex()
-                            .justify_center()
-                            .child(div().w(px(4.)).h(px(4.)).rounded_full().bg(dot)),
-                    )
-                })
+                    d.child(live_dot(4., dot))
+                });
+            glide(("fav-glide", tid.0.as_u64_pair().0), tile)
                 .into_any_element()
         })
         .collect();
@@ -444,7 +455,8 @@ pub(super) fn render(
             c.promote_to_favorite_at(id, None, cx)
         }))
         .child(if fav_tiles.is_empty() {
-            div()
+            let empty = div()
+                .id("sb-fav-empty")
                 .w_full()
                 .h(px(fav_tile_h))
                 .rounded(px(fav_radius))
@@ -455,17 +467,22 @@ pub(super) fn render(
                 .justify_center()
                 .text_size(spx(12.))
                 .text_color(pal.label)
+                .eased()
                 .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface_hover))
-                .child("Drop tab here for Favorites")
+                .child("Drop tab here for Favorites");
+            arrive(div().child(empty), "sb-fav-empty-in", arona_motion::Tween::Enter, 0.)
         } else {
-            div()
+            let grid = div()
+                .id("sb-fav-grid")
                 .w_full()
                 .grid()
                 .grid_cols(3)
                 .gap(px(6.))
                 .rounded(px(fav_radius))
+                .eased()
                 .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface))
-                .children(fav_tiles)
+                .children(fav_tiles);
+            glide_scope("sb-favs", grid).into_any_element()
         });
 
     // Smoothly animate the sidebar nav row + URL pill collapsing into a crisp 4px top inset

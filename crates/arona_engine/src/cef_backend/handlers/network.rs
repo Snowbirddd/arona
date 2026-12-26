@@ -820,6 +820,38 @@ wrap_resource_request_handler! {
     }
 }
 
+/// Cancels a navigation to a desktop app's link and reports it as `ExternalAppRequested`.
+/// Returns false for links the browser handles itself.
+pub(super) fn intercept_external_app(
+    tx: &flume::Sender<WebEvent>,
+    tab_id: TabId,
+    url: &str,
+    frame: Option<&Frame>,
+    fallback_host: &str,
+    user_gesture: bool,
+) -> bool {
+    if arona_core::url_util::external_app_scheme(url).is_none() {
+        return false;
+    }
+    // The site that asks is the frame's own page; blank frames count as the page around them.
+    let mut current = frame.cloned();
+    let mut host = None;
+    while let Some(f) = current {
+        host = extract_host(&cef_userfree_to_string(&f.url()));
+        if host.is_some() {
+            break;
+        }
+        current = f.parent();
+    }
+    let _ = tx.send(WebEvent::ExternalAppRequested {
+        tab_id,
+        url: url.to_owned(),
+        host: host.unwrap_or_else(|| fallback_host.to_owned()),
+        user_gesture,
+    });
+    true
+}
+
 wrap_request_handler! {
     pub(super) struct AronaRequestHandler {
         tab_id: TabId,
@@ -841,6 +873,21 @@ wrap_request_handler! {
             let Some(frame) = frame else {
                 return 0;
             };
+            // Sign-in pages also open apps from hidden frames, so this covers every frame.
+            let target = request
+                .as_ref()
+                .map(|r| cef_userfree_to_string(&r.url()))
+                .unwrap_or_default();
+            if intercept_external_app(
+                &self.tx,
+                self.tab_id,
+                &target,
+                Some(&*frame),
+                &self.current_host.read().clone(),
+                user_gesture != 0,
+            ) {
+                return 1;
+            }
             if frame.is_main() == 0 {
                 return 0;
             }
@@ -930,6 +977,9 @@ wrap_request_handler! {
             ) {
                 let url = target_url.map(cef_str_to_string).unwrap_or_default();
                 let page_host = self.current_host.read().clone();
+                if intercept_external_app(&self.tx, self.tab_id, &url, None, &page_host, user_gesture != 0) {
+                    return 1;
+                }
                 if self.adblock.read().should_block_popup(
                     &url,
                     &page_host,

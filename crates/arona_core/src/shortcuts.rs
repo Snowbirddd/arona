@@ -141,6 +141,15 @@ pub fn is_bindable(chord: &str) -> bool {
     !key.is_empty() && (chord.contains("Ctrl+") || chord.contains("Alt+") || is_fn_key)
 }
 
+/// Splits a chord into `(ctrl, alt, shift, virtual-key code)` for `RegisterHotKey`.
+pub fn chord_to_vk(chord: &str) -> Option<(bool, bool, bool, u16)> {
+    let mut rest = chord;
+    let mut take = |name: &str| rest.strip_prefix(name).map(|r| rest = r).is_some();
+    let (ctrl, alt, shift) = (take("Ctrl+"), take("Alt+"), take("Shift+"));
+    let vk = (1..=0xFEu16).find(|&vk| key_name_from_vk(vk).as_deref() == Some(rest))?;
+    Some((ctrl, alt, shift, vk))
+}
+
 /// Canonical key name for a Win32 virtual-key code.
 pub fn key_name_from_vk(vk: u16) -> Option<String> {
     let name = match vk {
@@ -223,5 +232,12 @@ mod tests {
         assert!(c.contains("command_bar") && c.contains("reload"));
 
         assert!(is_bindable("F5") && is_bindable("Alt+X") && !is_bindable("Shift+X") && !is_bindable("K"));
+    }
+
+    #[test]
+    fn chords_map_to_virtual_keys() {
+        assert_eq!(chord_to_vk("Ctrl+Alt+N"), Some((true, true, false, 0x4E)));
+        assert_eq!(chord_to_vk("F12"), Some((false, false, false, 0x7B)));
+        assert_eq!(chord_to_vk("Ctrl+Nope"), None);
     }
 }

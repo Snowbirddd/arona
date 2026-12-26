@@ -511,9 +511,16 @@ pub struct BrowserController {
         std::cell::RefCell<Option<(u64, std::thread::JoinHandle<AdblockEngine>)>>,
     pub browser_profiles: Vec<DetectedBrowserProfile>,
     pub last_import_summary: Option<String>,
-    pub confirm_clear_passwords: bool,
-    pub confirm_clear_history: bool,
+    /// Set for a moment after a download finished, for the tick on the download button.
+    pub download_done: Option<Instant>,
     pub pending_password_save: Option<PendingPasswordSave>,
+    /// An "Open this app?" dialog is showing; further requests are dropped meanwhile.
+    external_app_prompt: bool,
+    /// Tab whose last app link was declined: it may only ask again after a click.
+    external_app_declined: Option<TabId>,
+    /// When a link last opened its app without asking.
+    external_app_opened_at: Option<Instant>,
+    global_hotkey: Option<arona_ui_kit::win_util::GlobalHotkey>,
     pub find_bar_open: bool,
     pub sidebar_filter_open: bool,
     pub sidebar_filter_focus_pending: bool,
@@ -528,7 +535,8 @@ pub struct BrowserController {
     pub fullscreen_request: Option<bool>,
     pub zap_mode_active: bool,
     pub toast: Option<(String, Instant)>,
-    toast_seq: u64,
+    /// Counts up with every toast.
+    pub toast_seq: u64,
     pub update_status: UpdateStatus,
     pub vpn: Option<arona_vpn::Vpn>,
     pub vpn_status: VpnStatus,
@@ -711,6 +719,7 @@ fn is_strict_subpath(path: &Path, root: &Path) -> bool {
 
 mod autofill;
 mod events;
+mod external_apps;
 mod extensions;
 mod sync;
 mod tabs;
@@ -773,9 +782,12 @@ impl BrowserController {
             startup_adblock: std::cell::RefCell::new(None),
             browser_profiles: Vec::new(),
             last_import_summary: None,
-            confirm_clear_passwords: false,
-            confirm_clear_history: false,
+            download_done: None,
             pending_password_save: None,
+            external_app_prompt: false,
+            external_app_declined: None,
+            external_app_opened_at: None,
+            global_hotkey: None,
             find_bar_open: false,
             sidebar_filter_open: false,
             sidebar_filter_focus_pending: false,

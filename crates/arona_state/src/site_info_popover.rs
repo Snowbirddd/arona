@@ -1,13 +1,14 @@
 //! Floating Site Info & Permissions popover (`WindowKind::PopUp`) rendered above WebView2.
 
+use arona_ui_kit::motion::{Tactile as _, arrive, glide, glide_scope, leave};
 use crate::theme_util::ts;
-use crate::theme_util::{spx, tween};
+use crate::theme_util::spx;
 use std::time::{Duration, Instant};
 
 use arona_core::url_util::{display_host, extract_host, is_web_url};
 use arona_core::{PermissionDecision, SitePermissionKind, SpaceTheme, TabId};
 use gpui::{
-    AnimationExt, AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity,
     FocusHandle, Focusable, FontWeight, InteractiveElement, KeyDownEvent, MouseButton,
     ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, WindowHandle, div, point, prelude::*, px, size, transparent_black,
@@ -182,8 +183,14 @@ impl SiteInfoWindow {
             self.controller.update(cx, |ctrl, cx| ctrl.dismiss_inline_overlay(cx));
             return;
         }
-        let main_h = self.controller.read(cx).main_window_handle;
-        window.remove_window();
+        let my_handle = window.window_handle();
+        let main_h = self.controller.update(cx, |ctrl, _| {
+            if ctrl.site_info_window.map(gpui::AnyWindowHandle::from) == Some(my_handle) {
+                ctrl.site_info_window = None;
+            }
+            ctrl.main_window_handle
+        });
+        leave(window, cx, refocus_main && main_h.is_some(), |_, _| {});
         if refocus_main && let Some(h) = main_h {
             cx.spawn(async move |_, cx| {
                 let _ = cx.update(|cx| {
@@ -335,7 +342,7 @@ impl SiteInfoWindow {
 
         let norm_host = host.trim().to_ascii_lowercase();
         let norm_host = norm_host.strip_prefix("www.").unwrap_or(&norm_host).to_owned();
-        let site_rules: Vec<(usize, String)> = self
+        let site_rules: Vec<(usize, String, String)> = self
             .controller
             .read(cx)
             .data
@@ -347,7 +354,7 @@ impl SiteInfoWindow {
                 let rh_norm = rh.trim().to_ascii_lowercase();
                 let rh_norm = rh_norm.strip_prefix("www.").unwrap_or(&rh_norm);
                 (rh_norm == norm_host && !sel.trim().is_empty())
-                    .then(|| (idx, sel.trim().to_owned()))
+                    .then(|| (idx, r.clone(), sel.trim().to_owned()))
             })
             .collect();
 
@@ -403,8 +410,8 @@ impl SiteInfoWindow {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pill_text)
-                            .cursor_pointer()
                             .hover(|s| s.bg(subtle_white(0.12)))
+                            .tactile()
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 let target = host_owned.clone();
                                 this.controller.update(cx, |ctrl, cx| {
@@ -415,8 +422,11 @@ impl SiteInfoWindow {
                             .child(pill_label),
                     ),
             )
-            .when(!disabled, |card| card.child(self.render_level_row(host, theme, cx)))
-            .child(
+            .when(!disabled, |card| {
+                card.child(glide("site-info-level", self.render_level_row(host, theme, cx)))
+            })
+            .child(glide(
+                "site-info-picker",
                 div()
                     .flex()
                     .items_center()
@@ -436,8 +446,8 @@ impl SiteInfoWindow {
                             .border_color(subtle_white(0.08))
                             .text_size(spx(11.0))
                             .text_color(hex_rgba(theme.text_primary, 0.9))
-                            .cursor_pointer()
                             .hover(|s| s.bg(subtle_white(0.12)))
+                            .tactile()
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.controller.update(cx, |ctrl, cx| {
                                     ctrl.start_element_picker(cx);
@@ -446,7 +456,7 @@ impl SiteInfoWindow {
                             }))
                             .child("Element Picker"),
                     ),
-            );
+            ));
 
         if !site_rules.is_empty() {
             let mut list = div()
@@ -454,7 +464,8 @@ impl SiteInfoWindow {
                 .flex_col()
                 .gap(px(4.0))
                 .pt(px(2.0))
-                .child(
+                .child(glide(
+                    "site-info-rules-title",
                     div()
                         .text_size(spx(10.5))
                         .font_weight(FontWeight::MEDIUM)
@@ -463,9 +474,10 @@ impl SiteInfoWindow {
                             "Picked filters on this site ({})",
                             site_rules.len()
                         ))),
-                );
-            for (rule_idx, sel) in site_rules.into_iter().take(6) {
-                list = list.child(
+                ));
+            for (rule_idx, rule, sel) in site_rules.into_iter().take(6) {
+                list = list.child(glide(
+                    SharedString::from(rule),
                     div()
                         .flex()
                         .items_center()
@@ -494,8 +506,8 @@ impl SiteInfoWindow {
                                 .rounded_sm()
                                 .text_size(spx(10.5))
                                 .text_color(hex_rgba(theme.text_muted, 0.88))
-                                .cursor_pointer()
                                 .hover(|s| s.bg(subtle_white(0.10)).text_color(hex_rgba(theme.text_primary, 0.96)))
+                                .tactile()
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.controller.update(cx, |ctrl, cx| {
                                         ctrl.remove_adblock_rule(rule_idx, cx);
@@ -504,7 +516,7 @@ impl SiteInfoWindow {
                                 }))
                                 .child(ctrl_svg(Icon::Close, 11.0, hex_rgba(theme.text_muted, 0.88))),
                         ),
-                );
+                ));
             }
             card = card.child(list);
         }
@@ -552,8 +564,8 @@ impl SiteInfoWindow {
                             .bg(hex_rgba(linear_ctrl(), 0.96))
                             .border_1()
                             .border_color(subtle_white(0.08))
-                            .cursor_pointer()
                             .hover(|s| s.bg(subtle_white(0.12)))
+                            .tactile()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.controller
                                     .update(cx, |ctrl, cx| ctrl.adjust_zoom(Some(-0.1), cx));
@@ -580,8 +592,8 @@ impl SiteInfoWindow {
                             } else {
                                 hex_rgba(theme.accent, 1.0)
                             })
-                            .cursor_pointer()
                             .hover(|s| s.bg(subtle_white(0.12)))
+                            .tactile()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.controller
                                     .update(cx, |ctrl, cx| ctrl.adjust_zoom(None, cx));
@@ -601,8 +613,8 @@ impl SiteInfoWindow {
                             .bg(hex_rgba(linear_ctrl(), 0.96))
                             .border_1()
                             .border_color(subtle_white(0.08))
-                            .cursor_pointer()
                             .hover(|s| s.bg(subtle_white(0.12)))
+                            .tactile()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.controller
                                     .update(cx, |ctrl, cx| ctrl.adjust_zoom(Some(0.1), cx));
@@ -675,8 +687,8 @@ impl SiteInfoWindow {
                         .text_size(spx(11.0))
                         .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
                         .text_color(seg_text)
-                        .cursor_pointer()
                         .when(!selected, |d| d.hover(|s| s.bg(subtle_white(0.06))))
+                        .tactile()
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             let target = host_owned.clone();
                             this.controller.update(cx, |ctrl, cx| {
@@ -691,6 +703,7 @@ impl SiteInfoWindow {
 
             rows.push(
                 div()
+                    .id(("site-perm-row", kind_idx))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -699,6 +712,7 @@ impl SiteInfoWindow {
                     .px(px(6.0))
                     .rounded_md()
                     .hover(|s| s.bg(subtle_white(0.04)))
+                    .eased()
                     .child(
                         div()
                             .flex_1()
@@ -777,7 +791,6 @@ impl SiteInfoWindow {
             .text_xs()
             .font_weight(FontWeight::MEDIUM)
             .text_color(btn_text)
-            .cursor_pointer()
             .hover(move |s| {
                 if cleared {
                     s.bg(hex_rgba(EMERALD, 0.18))
@@ -785,6 +798,7 @@ impl SiteInfoWindow {
                     s.bg(hex_rgba(0xEF4444, 0.20))
                 }
             })
+            .tactile()
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.trigger_clear_site_data(host_owned.clone(), cx);
             }))
@@ -842,11 +856,13 @@ impl Render for SiteInfoWindow {
                 cx,
             ));
         }
-        body_children.push(self.render_zoom_row(zoom_pct, &theme, cx));
+        // Pausing the shield or removing a filter resizes the card: what is below slides along.
+        let below = |id: &'static str, el: AnyElement| glide(id, div().child(el)).into_any_element();
+        body_children.push(below("site-info-zoom", self.render_zoom_row(zoom_pct, &theme, cx)));
         if has_web_host {
-            body_children.push(self.render_permissions_section(&host, &theme, cx));
-            body_children.push(hairline(theme.border).into_any_element());
-            body_children.push(self.render_site_data_footer(&host, cx));
+            body_children.push(below("site-info-perms", self.render_permissions_section(&host, &theme, cx)));
+            body_children.push(below("site-info-line", hairline(theme.border).into_any_element()));
+            body_children.push(below("site-info-data", self.render_site_data_footer(&host, cx)));
         }
 
         crate::theme_util::root_type(div(), window)
@@ -865,7 +881,7 @@ impl Render for SiteInfoWindow {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.close(true, window, cx)),
             )
-            .child(
+            .child(arrive(
                 orbit_floating_glass(
                     div()
                         .flex()
@@ -877,7 +893,8 @@ impl Render for SiteInfoWindow {
                     linear_rail(),
                 )
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
+                .child(glide_scope(
+                    "site-info-rows",
                     div()
                         .id("site-info-scroll")
                         .flex()
@@ -886,15 +903,12 @@ impl Render for SiteInfoWindow {
                         .gap(px(10.0))
                         .overflow_y_scroll()
                         .children(body_children),
-                )
-                .with_animation(
-                    "site-info-enter",
-                    tween(arona_motion::Tween::Panel),
-                    |el, delta| {
-                        el.mt(px((1.0 - delta) * -8.0))
-                            .opacity(delta.clamp(0.0, 1.0))
-                    },
-                ),
-            )
+                )),
+                "site-info-enter",
+                arona_motion::Tween::Panel,
+                8.0,
+            ))
+            // Closing: the fading window takes no more clicks.
+            .when(self.closing, |d| d.child(div().absolute().top_0().left_0().size_full().occlude()))
     }
 }

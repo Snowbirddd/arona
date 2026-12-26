@@ -1,5 +1,6 @@
 //! Interactive HSV/RGB color picker supporting true `#000000` pure black and arbitrary hex colors.
 
+use crate::motion::Tactile as _;
 use arona_core::SpaceTheme;
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement,
@@ -199,7 +200,6 @@ pub fn render_color_picker<V: 'static>(
                 .py(px(5.))
                 .rounded_md()
                 .text_xs()
-                .cursor_pointer()
                 .border_1()
                 .when(is_active, |d| {
                     d.bg(hex_rgba(theme.accent, 0.28))
@@ -213,6 +213,7 @@ pub fn render_color_picker<V: 'static>(
                         .hover(move |s| s.bg(hover_bg))
                 })
                 .child(target.label())
+                .tactile()
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     on_select(target, this, window, cx);
                 })),
@@ -245,8 +246,8 @@ pub fn render_color_picker<V: 'static>(
                     .flex_1()
                     .h(px(14.))
                     .bg(hex_rgba(cell_rgb, 1.0))
-                    .cursor_pointer()
                     .when(is_selected, |d| d.border_2().border_color(ring_color))
+                    .tactile()
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         on_pick((cur_h, s, v), cell_rgb, this, window, cx);
                     })),
@@ -282,10 +283,10 @@ pub fn render_color_picker<V: 'static>(
                 .flex_1()
                 .h(px(16.))
                 .bg(hex_rgba(seg_display_rgb, 1.0))
-                .cursor_pointer()
                 .when(is_selected, |d| {
                     d.border_2().border_color(hex_rgba(0xffffff, 0.96))
                 })
+                .tactile()
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     let picked_rgb = hsv_to_rgb(seg_h, cur_s, cur_v);
                     on_pick((seg_h, cur_s, cur_v), picked_rgb, this, window, cx);
@@ -340,7 +341,6 @@ pub fn render_color_picker<V: 'static>(
                 .py(px(4.))
                 .rounded_md()
                 .text_xs()
-                .cursor_pointer()
                 .border_1()
                 .tooltip(tip(format!("{label} ({hex_label})")))
                 .when(is_selected, |d| {
@@ -364,6 +364,7 @@ pub fn render_color_picker<V: 'static>(
                         .border_color(subtle_white(0.32)),
                 )
                 .child(label)
+                .tactile()
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     let chip_hsv = rgb_to_hsv(chip_rgb);
                     on_pick(chip_hsv, chip_rgb, this, window, cx);

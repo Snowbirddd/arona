@@ -1,6 +1,7 @@
 //! The scrolling tab list: Space header, pinned folders and tabs, `Clear` divider, New Tab and
 //! Today rows, plus the tab context menus.
 
+use arona_ui_kit::motion::Tactile as _;
 use super::*;
 use arona_core::appearance::UiStyle;
 
@@ -269,7 +270,7 @@ fn render_rail_tab_tile(
     let is_focused = s.ctrl.data.active_tab_id() == Some(tid);
     let key = tab_key(tid);
 
-    Some(
+    let tile =
         rail_tab_tile(
             s,
             ("rail-tab", key),
@@ -320,9 +321,8 @@ fn render_rail_tab_tile(
                     .update(cx, |c, cx| c.open_context_menu(pos, items, cx));
             }),
         )
-        .on_click(on_ctrl(cx, move |c, cx| c.activate_tab(tid, cx)))
-        .into_any_element(),
-    )
+        .on_click(on_ctrl(cx, move |c, cx| c.activate_tab(tid, cx)));
+    Some(glide(("rail-tab-glide", key), tile).into_any_element())
 }
 
 fn render_rail_pinned_nodes(
@@ -380,7 +380,6 @@ fn render_rail_pinned_nodes(
                             pal.row_hover
                         })
                     })
-                    .cursor_pointer()
                     .tooltip(pal.tip(name.clone()))
                     .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(folder_drop_bg))
                     .on_drop(on_tab_drop(cx, move |c, tid, cx| {
@@ -422,6 +421,7 @@ fn render_rail_pinned_nodes(
                                 .update(cx, |c, cx| c.open_context_menu(pos, items, cx));
                         }),
                     )
+                    .tactile()
                     .on_click(on_ctrl(cx, move |c, cx| {
                         c.data.toggle_folder(sid, folder_id);
                         c.mark_dirty(cx);
@@ -439,9 +439,9 @@ fn render_rail_pinned_nodes(
                         } else {
                             pal.icon
                         },
-                    ))
+                    ).id("rail-folder-icon").eased())
                     .when(!collapsed, |d| {
-                        d.child(
+                        d.child(arrive(
                             div()
                                 .absolute()
                                 .bottom(px(3.))
@@ -449,11 +449,19 @@ fn render_rail_pinned_nodes(
                                 .h(px(2.))
                                 .rounded_full()
                                 .bg(pal.accent),
-                        )
-                    })
-                    .into_any_element();
+                            "rail-open",
+                            arona_motion::Tween::Fade,
+                            0.,
+                        ))
+                    });
 
-                out.push(folder_tile);
+                out.push(
+                    glide(
+                        ("rail-folder-glide", folder_key(folder_id)),
+                        folder_tile,
+                    )
+                    .into_any_element(),
+                );
 
                 if collapsed {
                     for tid in open_ids {
@@ -513,7 +521,10 @@ fn render_rail_tabs(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow>
         .gap(px(4.))
         .children(pinned_tiles)
         .when(has_both, |d| {
-            d.child(div().flex_none().w(px(14.)).h(px(1.)).my(px(2.)).bg(pal.chip))
+            d.child(glide(
+                "rail-sep",
+                div().flex_none().w(px(14.)).h(px(1.)).my(px(2.)).bg(pal.chip),
+            ))
         })
         .children(today_tiles)
         .child(
@@ -524,8 +535,9 @@ fn render_rail_tabs(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow>
                 .window_control_area(WindowControlArea::Drag),
         );
 
+    let scope = ("sb-rail-list", data.active_space_id.0.as_u64_pair().0);
     if win.space_switch_seq == 0 {
-        return tabs_scroll.into_any_element();
+        return glide_scope(scope, tabs_scroll).into_any_element();
     }
     let dir = f32::from(win.space_switch_dir);
     div()
@@ -535,13 +547,16 @@ fn render_rail_tabs(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow>
         .w_full()
         .min_h_0()
         .overflow_hidden()
-        .child(tabs_scroll.relative().with_animation(
-            ("sb-space-fade", win.space_switch_seq),
-            tween(arona_motion::Tween::Slide),
-            move |el, delta| {
-                let t = delta.clamp(0.0, 1.0);
-                el.opacity(0.25 + 0.75 * t).left(px((1.0 - t) * 56.0 * dir))
-            },
+        .child(glide_scope(
+            scope,
+            tabs_scroll.relative().with_animation(
+                ("sb-space-fade", win.space_switch_seq),
+                tween(arona_motion::Tween::Slide),
+                move |el, delta| {
+                    let t = delta.clamp(0.0, 1.0);
+                    el.opacity(0.25 + 0.75 * t).left(px((1.0 - t) * 56.0 * dir))
+                },
+            ),
         ))
         .into_any_element()
 }
@@ -652,6 +667,7 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
         .space
         .map_or_else(|| "Space".to_owned(), |sp| sp.name.clone());
     let space_rename = SidebarRename::Space(active_space_id);
+    let show_remove = win.hovered_pinned_hdr || s.touch; // no hover on touch screens
     let show_space_header = can_delete_space || s.ctrl.sidebar_rename == Some(space_rename);
     let pinned_header = div()
         .id("sb-pinned-hdr")
@@ -662,6 +678,7 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
         .h(spx(28.))
         .pl(px(8.))
         .rounded(px(8.))
+        .eased()
         .on_hover(hover_flag(cx, |w| &mut w.hovered_pinned_hdr))
         .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface_hover))
         .on_drop(on_tab_drop(cx, |c, id, cx| {
@@ -697,14 +714,29 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
                 .flex_none()
                 .items_center()
                 .gap(px(2.))
-                .when(can_delete_space && win.hovered_pinned_hdr, |d| {
+                .when(can_delete_space, |d| {
                     d.child(
-                        square_btn("sb-remove-space", 28.0, pal)
-                            .tooltip(pal.tip("Remove Space"))
-                            .child(icon(Icon::Close, 14.0, pal.icon))
-                            .on_click(on_ctrl(cx, move |c, cx| {
-                                c.delete_space(active_space_id, cx)
-                            })),
+                        div()
+                            .flex_none()
+                            .child(
+                                square_btn("sb-remove-space", 28.0, pal)
+                                    .tooltip(pal.tip("Remove Space"))
+                                    .child(icon(Icon::Close, 14.0, pal.icon))
+                                    // Never clickable while it can't be seen.
+                                    .when(show_remove, |d| {
+                                        d.on_click(on_ctrl(cx, move |c, cx| {
+                                            c.delete_space(active_space_id, cx)
+                                        }))
+                                    }),
+                            )
+                            .with_spring(
+                                "sb-remove-space-in",
+                                crate::theme_util::spring_to(arona_motion::SpringToken::Edge, show_remove),
+                                move |el, phase| {
+                                    let t = phase.0.clamp(0.0, 1.0);
+                                    if !show_remove && t < 0.02 { el.invisible() } else { el.opacity(t) }
+                                },
+                            ),
                     )
                 })
                 .child(
@@ -733,13 +765,14 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
         .px(px(4.))
         .py(px(4.))
         .rounded(px(6.))
+        .eased()
         .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface_hover))
         .on_drop(on_tab_drop(cx, |c, id, cx| {
             c.move_tab_to_today(id, None, cx)
         }))
         .child(div().flex_1().h(px(1.)).bg(pal.chip))
         .when(!today.is_empty(), |d| {
-            d.child(
+            let clear =
                 div()
                     .id("sb-clear-today")
                     .flex()
@@ -748,14 +781,19 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
                     .px(px(6.))
                     .h(spx(20.))
                     .rounded(px(6.))
-                    .cursor_pointer()
                     .text_size(spx(11.))
                     .text_color(pal.label)
                     .hover(move |s| s.bg(pal.row_hover).text_color(pal.text))
                     .tooltip(pal.tip("Clear All Unpinned Today Tabs"))
+                    .tactile()
                     .on_click(on_ctrl(cx, move |c, cx| c.clear_today_tabs(cx)))
-                    .child("Clear"),
-            )
+                    .child("Clear");
+            d.child(arrive(
+                div().flex_none().child(clear),
+                "sb-clear-in",
+                arona_motion::Tween::Fade,
+                0.,
+            ))
         });
 
     let new_tab_hint = arona_core::shortcuts::binding_for("command_bar", &data.shortcut_overrides);
@@ -769,7 +807,6 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
         .h(px(s.row_h))
         .px(px(8.))
         .rounded(px(8.))
-        .cursor_pointer()
         .hover(move |s| s.bg(pal.row_hover))
         .text_color(pal.icon)
         .tooltip(pal.tip("New Tab (Ctrl+T)"))
@@ -777,6 +814,7 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
         .on_drop(on_tab_drop(cx, |c, id, cx| {
             c.move_tab_to_today(id, None, cx)
         }))
+        .tactile()
         .on_click(on_ctrl(cx, move |c, cx| c.open_new_tab_page(cx)))
         .child(icon(Icon::Plus, 16.0, pal.icon))
         .child(div().flex_1().min_w_0().truncate().child("New Tab"))
@@ -790,16 +828,16 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
             )
         });
 
-    let filter_bar = filter_open.then(|| {
+    let filter_bar =
         div()
             .id("sb-tab-filter")
+            .mt(px(-8.)) // cancels the top padding `reveal_host` adds
             .flex()
             .flex_none()
             .items_center()
             .gap(px(6.))
             .h(spx(30.))
             .px(px(8.))
-            .mb(px(6.))
             .rounded(px(8.))
             .bg(pal.surface)
             .border_1()
@@ -822,8 +860,16 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
                         this.controller
                             .update(cx, |c, cx| c.close_sidebar_filter(cx));
                     })),
-            )
-    });
+            );
+    let filter_bar = reveal_host(
+        div().id("sb-tab-filter-host").flex_none(),
+        "sb-tab-filter-wrap",
+        arona_motion::SpringToken::Reveal,
+        filter_open,
+        30.0 * ts() + 6.0,
+        Some(filter_bar.into_any_element()),
+        || {},
+    );
 
     let tabs_scroll = if filtering {
         let mut all_pinned_ids = Vec::new();
@@ -853,14 +899,17 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
             .children(matching_pinned)
             .children(matching_today)
             .when(no_matches, |d| {
-                d.child(
+                d.child(arrive(
                     div()
                         .px(px(8.))
                         .py(px(12.))
                         .text_size(spx(12.))
                         .text_color(pal.label)
                         .child("No matching tabs"),
-                )
+                    "sb-no-matches",
+                    arona_motion::Tween::Enter,
+                    0.,
+                ))
             })
     } else {
         div()
@@ -878,10 +927,12 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
                     });
                 }
             }))
-            .when(show_space_header, |d| d.child(pinned_header))
+            .when(show_space_header, |d| {
+                d.child(glide("sb-hdr-glide", pinned_header))
+            })
             .children(pinned_nodes(pinned, s, win, cx))
-            .child(divider_clear_row)
-            .child(new_tab_row)
+            .child(glide("sb-divider-glide", divider_clear_row))
+            .child(glide("sb-new-tab-glide", new_tab_row))
             .children(
                 today
                     .iter()
@@ -901,8 +952,11 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
         .flex_1()
         .min_h_0()
         .overflow_hidden()
-        .children(filter_bar)
-        .child(tabs_scroll);
+        .child(filter_bar)
+        .child(glide_scope(
+            ("sb-list", active_space_id.0.as_u64_pair().0),
+            tabs_scroll,
+        ));
 
     if win.space_switch_seq == 0 {
         return tabs_body.into_any_element();
@@ -1089,7 +1143,6 @@ fn pinned_nodes(
                 .px(px(8.))
                 .h(px(s.row_h))
                 .rounded(px(8.))
-                .cursor_pointer()
                 .text_color(if collapsed { pal.icon } else { pal.text })
                 .when(!collapsed, |d| d.font_weight(FontWeight::SEMIBOLD))
                 .hover(move |s| s.bg(pal.row_hover))
@@ -1182,6 +1235,7 @@ fn pinned_nodes(
                             .update(cx, |c, cx| c.open_context_menu(pos, items, cx));
                     }),
                 )
+                .tactile()
                 .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     this.controller.update(cx, |c, cx| {
@@ -1197,7 +1251,7 @@ fn pinned_nodes(
                 }))
                 .child(icon(Icon::ChevronRight, 14.0, pal.icon).with_spring(
                     ("folder-chev", folder_key(folder_id)),
-                    SpringAnimation::new(crate::theme_util::spring(arona_motion::SpringToken::Reveal)).to(!collapsed),
+                    crate::theme_util::spring_to(arona_motion::SpringToken::Reveal, !collapsed),
                     |el, phase| {
                         let t = phase.0.clamp(0.0, 1.0);
                         el.with_transformation(Transformation::rotate(radians(
@@ -1221,7 +1275,7 @@ fn pinned_nodes(
                             Icon::Folder,
                             16.0,
                             if collapsed { pal.icon } else { pal.accent },
-                        ))
+                        ).id("folder-icon").eased())
                     }
                 })
                 .child(label_or_rename(
@@ -1235,7 +1289,7 @@ fn pinned_nodes(
                         .child(SharedString::from(name.clone())),
                 ))
                 .when(is_live_folder, |d| {
-                    d.child(
+                    d.child(arrive(
                         div()
                             .flex_none()
                             .px(px(5.))
@@ -1249,17 +1303,23 @@ fn pinned_nodes(
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hex_rgba(tok(|t| t.success), 0.98))
                             .child("LIVE"),
-                    )
+                        "folder-live",
+                        arona_motion::Tween::Fade,
+                        0.,
+                    ))
                 })
                 .when(child_count > 0 && !hide_folder_counts, |d| {
-                    d.child(
+                    d.child(arrive(
                         div()
                             .flex_none()
                             .text_size(spx(11.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.label)
                             .child(child_count.to_string()),
-                    )
+                        "folder-count",
+                        arona_motion::Tween::Fade,
+                        0.,
+                    ))
                 })
                 .child(hover_actions(
                     div()
@@ -1276,18 +1336,40 @@ fn pinned_nodes(
 
             // Children sit behind a 1px guide line (margin-left 15, padding-left 8).
             let settled_folders = win.settled_folders.clone();
+            // The folder glides as a whole; its rows glide in their own scope, so only when they
+            // move inside it. A closed folder draws no scope: opening it shows no "new" rows.
+            let rows = move |t: f32| {
+                glide_scope(
+                    ("folder-rows", folder_key(folder_id)),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .gap(px(ROW_GAP))
+                        .children(child_elements)
+                        .when(!collapsing_extra_elements.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(ROW_GAP))
+                                    .opacity(t)
+                                    .children(collapsing_extra_elements),
+                            )
+                        }),
+                )
+            };
             let children_box = div()
                 .flex()
                 .flex_col()
                 .flex_none()
-                .gap(px(ROW_GAP))
                 .ml(px(15.))
                 .pl(px(8.))
                 .border_l_1()
                 .border_color(pal.guide)
                 .with_spring(
                     ("folder-children", folder_key(folder_id)),
-                    SpringAnimation::new(crate::theme_util::spring(arona_motion::SpringToken::Reveal)).to(!collapsed),
+                    crate::theme_util::spring_to(arona_motion::SpringToken::Reveal, !collapsed),
                     move |el, phase| {
                         let t = phase.0.clamp(0.0, 1.0);
                         if (collapsed && t <= 0.005) || (open_h <= 0.0 && collapsed_h <= 0.0) {
@@ -1299,7 +1381,7 @@ fn pinned_nodes(
                                     .h(px(collapsed_h))
                                     .opacity(1.0)
                                     .overflow_hidden()
-                                    .children(child_elements)
+                                    .child(rows(t))
                             } else {
                                 el.h(px(0.)).opacity(0.0).overflow_hidden().invisible()
                             }
@@ -1312,38 +1394,31 @@ fn pinned_nodes(
                                     .h(px(h))
                                     .opacity(1.0)
                                     .overflow_hidden()
-                                    .children(child_elements)
-                                    .when(!collapsing_extra_elements.is_empty(), |d| {
-                                        d.child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(ROW_GAP))
-                                                .opacity(t)
-                                                .children(collapsing_extra_elements),
-                                        )
-                                    })
+                                    .child(rows(t))
                             } else {
                                 el.pt(px(ROW_GAP * t))
                                     .h(px(open_h * t))
                                     .opacity(t)
                                     .overflow_hidden()
                                     .when(t < 0.02, |d| d.invisible())
-                                    .children(child_elements)
+                                    .child(rows(t))
                             }
                         }
                     },
                 );
 
             Some(
-                div()
-                    .id(("pin-folder-wrap", folder_key(folder_id)))
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .child(folder_header)
-                    .child(children_box)
-                    .into_any_element(),
+                glide(
+                    ("folder-glide", folder_key(folder_id)),
+                    div()
+                        .id(("pin-folder-wrap", folder_key(folder_id)))
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .child(folder_header)
+                        .child(children_box),
+                )
+                .into_any_element(),
             )
         })
         .collect()
@@ -1441,8 +1516,8 @@ fn tab_row(
                     .blur_radius(px(6.)),
             ])
         })
-        .cursor_pointer()
         .hover(move |s| s.bg(row_hover))
+        .tactile()
         .tooltip(row_tip)
         .on_hover(hover_id(cx, tid, |w| &mut w.hovered_tab));
     let row_el = tab_drag(row, tid, title.to_owned(), s, cx)
@@ -1561,18 +1636,21 @@ fn tab_row(
         )
         // Left of the title: the split/close buttons appear over the right end on hover.
         .when(s.ctrl.is_popout_tab(tid), |d| {
-            d.child(
+            d.child(arrive(
                 div()
                     .id(("tab-row-popout", key))
                     .flex_none()
                     .px(px(2.))
                     .tooltip(pal.tip("Popped out — click to focus window"))
                     .child(icon(Icon::Pip, 13.0, pal.accent)),
-            )
+                "tab-row-popout-in",
+                arona_motion::Tween::Enter,
+                0.,
+            ))
         })
         .when(tab.is_playing_audio || tab.is_muted, |d| {
             let muted = tab.is_muted;
-            d.child(
+            let mute_btn =
                 square_btn(("tab-row-mute", key), s.hit(24.0), pal)
                     .on_hover(cx.listener(track_actions_hover))
                     .tooltip(pal.tip(if muted { "Unmute Tab" } else { "Mute Tab" }))
@@ -1585,8 +1663,13 @@ fn tab_row(
                         14.0,
                         if muted { pal.dim } else { pal.accent },
                     ))
-                    .on_click(on_ctrl(cx, move |c, cx| c.toggle_mute_tab(tid, cx))),
-            )
+                    .on_click(on_ctrl(cx, move |c, cx| c.toggle_mute_tab(tid, cx)));
+            d.child(arrive(
+                div().flex_none().child(mute_btn),
+                if muted { "tab-row-muted" } else { "tab-row-audible" },
+                arona_motion::Tween::Enter,
+                0.,
+            ))
         })
         .child(label_or_rename(
             s,
@@ -1646,26 +1729,7 @@ fn tab_row(
             )
         });
 
-    if !win.seen_tab_ids.insert(tid) {
-        return Some(row_el.into_any_element());
-    }
-    let row_h = s.row_h;
-    Some(
-        div()
-            .w_full()
-            .flex_none()
-            .overflow_hidden()
-            .child(row_el)
-            .with_animation(
-                ("tab-row-enter", key),
-                tween(arona_motion::Tween::Settle),
-                move |el, delta| {
-                    let d = delta.clamp(0.0, 1.0);
-                    el.h(px(row_h * (0.65 + 0.35 * d))).opacity(0.25 + 0.75 * d)
-                },
-            )
-            .into_any_element(),
-    )
+    Some(glide(("tab-glide", key), row_el).into_any_element())
 }
 
 #[cfg(test)]

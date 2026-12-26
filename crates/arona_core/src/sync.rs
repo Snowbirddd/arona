@@ -406,6 +406,8 @@ pub struct WorkspaceSyncPayload {
     #[serde(default)]
     pub collapsed_sidebar_hover_expand: Option<bool>,
     #[serde(default)]
+    pub show_title_bar: Option<bool>,
+    #[serde(default)]
     pub hide_frame: bool,
     #[serde(default)]
     pub hide_folder_counts: bool,
@@ -462,6 +464,7 @@ impl WorkspaceSyncPayload {
             hide_top_bar: data.hide_top_bar,
             toolbar_layout: Some(data.effective_toolbar_layout()),
             collapsed_sidebar_hover_expand: Some(data.collapsed_sidebar_hover_expand),
+            show_title_bar: Some(data.show_title_bar),
             hide_frame: data.hide_frame,
             hide_folder_counts: data.hide_folder_counts,
             favorite_icon_size: data.favorite_icon_size,
@@ -510,6 +513,9 @@ impl WorkspaceSyncPayload {
         }
         if let Some(expand) = self.collapsed_sidebar_hover_expand {
             data.collapsed_sidebar_hover_expand = expand;
+        }
+        if let Some(show) = self.show_title_bar {
+            data.show_title_bar = show;
         }
         data.hide_frame = self.hide_frame;
         data.hide_folder_counts = self.hide_folder_counts;

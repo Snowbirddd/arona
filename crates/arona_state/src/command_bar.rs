@@ -1,13 +1,16 @@
 //! Floating centered Command Bar popup (`Ctrl+T` / `Ctrl+L`).
 
+use arona_ui_kit::motion::{Tactile as _, arrive, leave};
 use crate::theme_util::{spx, tween};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use arona_core::CommandKind;
 use arona_core::commands::{
-    CommandItem, CommandScope, PaletteIndex, PaletteTarget, parse_command_scope, query_palette,
+    CommandItem, CommandScope, PaletteIndex, PaletteTarget, parse_command_scope,
+    pin_to_folder_items, query_palette,
 };
+use arona_core::site_search::{SiteSearch, match_site};
 use arona_core::{DownloadStatus, FolderId, SidebarNode};
 use arona_core::search_suggest::{fetch_suggestions, suggest_url};
 use gpui::{
@@ -63,6 +66,10 @@ pub struct CommandBarWindow {
     selected: usize,
     scroll_handle: ScrollHandle,
     scope: CommandScope,
+    /// Site being searched directly (its name was typed, then Tab).
+    site: Option<&'static SiteSearch>,
+    /// Site that Tab would pick for the current text.
+    site_hint: Option<&'static SiteSearch>,
     mode: CommandBarMode,
     backdrop: Option<Arc<RenderImage>>,
     page_rect: Option<[f32; 4]>,
@@ -118,6 +125,7 @@ impl CommandBarWindow {
         let index = PaletteIndex::build(&controller.read(cx).data, &labels);
 
         let sub_input = cx.subscribe_in(&input, window, |this, _, ev, window, cx| match ev {
+            _ if this.closing => {}
             TextFieldEvent::Changed(q) => {
                 this.refresh(q, cx);
                 this.selected = 0;
@@ -257,6 +265,8 @@ impl CommandBarWindow {
             selected: 0,
             scroll_handle: ScrollHandle::new(),
             scope: CommandScope::All,
+            site: None,
+            site_hint: None,
             mode,
             backdrop,
             page_rect,
@@ -271,15 +281,51 @@ impl CommandBarWindow {
         this
     }
 
+    /// Enters or leaves (`None`) direct site search with an empty field.
+    fn set_site(&mut self, site: Option<&'static SiteSearch>, window: &mut Window, cx: &mut Context<Self>) {
+        self.site = site;
+        self.suggest_seq += 1;
+        self.input.update(cx, |tf, cx| tf.set_text("", window, cx));
+        self.refresh("", cx);
+        self.selected = 0;
+        self.scroll_handle.scroll_to_item(0);
+        cx.notify();
+    }
+
     fn refresh(&mut self, query: &str, cx: &mut Context<Self>) {
+        if let Some(site) = self.site {
+            let q = query.trim();
+            let (title, url) = if q.is_empty() {
+                (format!("Open {}", site.name), site.home_url())
+            } else {
+                (format!("Search {} for \"{q}\"", site.name), site.search_url(q))
+            };
+            self.scope = CommandScope::All;
+            self.site_hint = None;
+            self.results = vec![CommandItem {
+                title,
+                subtitle: url.clone(),
+                badge: site.name.to_owned(),
+                shortcut: "Enter".to_owned(),
+                score: 0,
+                kind: CommandKind::NavigateUrl(url),
+            }];
+            self.targets = vec![None];
+            return;
+        }
         let (scope, _) = parse_command_scope(query);
         self.scope = scope;
+        self.site_hint = (scope == CommandScope::All).then(|| match_site(query)).flatten();
         let data = &self.controller.read(cx).data;
         let direct = query_palette(data, &self.index, query, &mut self.hits);
         self.results.clear();
         self.targets.clear();
         if let Some(d) = direct {
             self.results.push(d);
+            self.targets.push(None);
+        }
+        for item in pin_to_folder_items(data, query) {
+            self.results.push(item);
             self.targets.push(None);
         }
         for &hit in &self.hits {
@@ -332,7 +378,7 @@ impl CommandBarWindow {
     fn request_suggestions(&mut self, query: String, cx: &mut Context<Self>) {
         self.suggest_seq += 1;
         let seq = self.suggest_seq;
-        if parse_command_scope(&query).0 != CommandScope::All {
+        if self.site.is_some() || parse_command_scope(&query).0 != CommandScope::All {
             return;
         }
         let data = &self.controller.read(cx).data;
@@ -384,6 +430,9 @@ impl CommandBarWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.closing {
+            return;
+        }
         let in_place = self.mode == CommandBarMode::EditCurrentUrl && !split && !peek;
         let opens_popup = peek
             || matches!(
@@ -422,15 +471,15 @@ impl CommandBarWindow {
         }
     }
 
-    fn close(&mut self, refocus_main: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, refocus_main: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing {
             return;
         }
         self.closing = true;
-        if let Some(old) = self.backdrop.take() {
-            cx.drop_image(old, Some(window));
-        }
         if self.inline_mode {
+            if let Some(old) = self.backdrop.take() {
+                cx.drop_image(old, Some(window));
+            }
             self.controller.update(cx, |ctrl, cx| ctrl.dismiss_inline_overlay(cx));
             return;
         }
@@ -441,7 +490,13 @@ impl CommandBarWindow {
             }
             ctrl.main_window_handle
         });
-        window.remove_window();
+        // The backdrop fades with the bar, so its image is released last.
+        let backdrop = self.backdrop.clone();
+        leave(window, cx, refocus_main && main_h.is_some(), move |window, cx| {
+            if let Some(old) = backdrop {
+                cx.drop_image(old, Some(window));
+            }
+        });
         if refocus_main && let Some(h) = main_h {
             cx.spawn(async move |_, cx| {
                 let _ = cx.update(|cx| {
@@ -473,7 +528,6 @@ impl Render for CommandBarWindow {
                     .px(px(12.))
                     .py(px(8.))
                     .rounded_lg()
-                    .cursor_pointer()
                     .when(is_selected, |d| {
                         d.bg(hex_rgba(theme.accent, 0.22))
                             .border_1()
@@ -484,6 +538,7 @@ impl Render for CommandBarWindow {
                             .border_color(hex_rgba(theme.border, 0.0))
                             .hover(|s| s.bg(subtle_white(0.06)))
                     })
+                    .tactile()
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.dispatch_kind(kind.clone(), false, false, window, cx);
                     }))
@@ -561,6 +616,24 @@ impl Render for CommandBarWindow {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.close(true, window, cx)),
             )
+            // Before the text field sees the key: Tab picks the hinted site, Backspace in an
+            // empty field leaves it again.
+            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                if this.closing {
+                    cx.stop_propagation();
+                    return;
+                }
+                if ev.keystroke.modifiers.modified() {
+                    return;
+                }
+                let next = match ev.keystroke.key.as_str() {
+                    "tab" if this.site_hint.is_some() => this.site_hint,
+                    "backspace" if this.site.is_some() && this.input.read(cx).text().is_empty() => None,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                this.set_site(next, window, cx);
+            }))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                 let m = &ev.keystroke.modifiers;
                 if (m.control || m.platform)
@@ -574,7 +647,10 @@ impl Render for CommandBarWindow {
                             cx.stop_propagation();
                             let edit_current = this.mode == CommandBarMode::EditCurrentUrl;
                             this.controller.update(cx, |c, cx| {
-                                if edit_current {
+                                let engine = c.data.active_profile().search_engine.clone();
+                                if let Some(urls) = arona_core::url_util::parse_url_list(&pasted, &engine) {
+                                    c.open_url_list(urls, cx);
+                                } else if edit_current {
                                     c.navigate_active_tab(pasted, cx);
                                 } else {
                                     c.open_url_in_new_tab(pasted, true, cx);
@@ -588,16 +664,20 @@ impl Render for CommandBarWindow {
             .child(
                 page_layer
                     .overflow_hidden()
-                    .when(self.backdrop.is_some(), |d| d.bg(hex_rgba(0x0B0C10, 1.0)))
                     .when_some(self.backdrop.clone(), |d, image| {
-                        d.child(
-                            img(image)
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .object_fit(ObjectFit::Fill),
-                        )
+                        let blur = div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .bg(hex_rgba(0x0B0C10, 1.0))
+                            .child(img(image).size_full().object_fit(ObjectFit::Fill));
+                        // Inline there is no page behind the bar to fade from.
+                        d.child(if self.inline_mode {
+                            blur.into_any_element()
+                        } else {
+                            arrive(blur, "cmd-bar-blur", arona_motion::Tween::Dim, 0.0)
+                        })
                     })
                     .child(
                         div()
@@ -621,7 +701,7 @@ impl Render for CommandBarWindow {
                     .max_w_full()
                     .max_h_full()
                     .p(px(12.))
-                    .child(
+                    .child(arrive(
                         orbit_floating_glass(
                             div()
                                 .flex()
@@ -638,8 +718,8 @@ impl Render for CommandBarWindow {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .when_some(self.scope.chip_label(), |d, chip| {
-                                    d.child(
+                                .when_some(self.site.map(|s| s.name).or(self.scope.chip_label()), |d, chip| {
+                                    d.child(arrive(
                                         div()
                                             .flex_none()
                                             .px(px(8.))
@@ -651,9 +731,24 @@ impl Render for CommandBarWindow {
                                             .text_xs()
                                             .text_color(hex_rgba(theme.text_primary, 0.96))
                                             .child(chip),
-                                    )
+                                        SharedString::from(format!("cmd-chip-{chip}")),
+                                        arona_motion::Tween::Fade,
+                                        0.0,
+                                    ))
                                 })
-                                .child(div().flex_1().min_w_0().child(self.input.clone())),
+                                .child(div().flex_1().min_w_0().child(self.input.clone()))
+                                .when_some(self.site_hint, |d, site| {
+                                    d.child(arrive(
+                                        div()
+                                            .flex_none()
+                                            .text_xs()
+                                            .text_color(hex_rgba(theme.text_muted, 0.95))
+                                            .child(format!("Tab  Search {}", site.name)),
+                                        SharedString::from(format!("cmd-hint-{}", site.name)),
+                                        arona_motion::Tween::Fade,
+                                        0.0,
+                                    ))
+                                }),
                         )
                         .child(
                             div()
@@ -698,16 +793,11 @@ impl Render for CommandBarWindow {
                                 .text_color(hex_rgba(theme.text_muted, 0.85))
                                 .child("Enter Open  ·  Shift+Enter Split  ·  Alt+Enter Peek  ·  @tabs @pins @history @closed >")
                                 .child("Esc"),
-                        )
-                        .with_animation(
-                            "cmd-bar-enter",
-                            tween(arona_motion::Tween::Hero),
-                            |el, delta| {
-                                let lift = (1.0 - delta) * -10.0;
-                                el.mt(px(lift)).opacity(delta.clamp(0.0, 1.0))
-                            },
                         ),
-                    ),
+                        "cmd-bar-enter",
+                        arona_motion::Tween::Hero,
+                        10.0,
+                    )),
             )
     }
 }

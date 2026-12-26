@@ -11,6 +11,7 @@
 //!   process forwarding over `CefProcessMessage("arona_bridge")`, keeping 100% compatibility
 //!   with `arona_core::boosts` (Autofill, Media, Peek, Element Zapper) with zero JS changes.
 
+mod black_tab;
 mod downloads;
 mod extensions;
 mod handlers;
@@ -957,6 +958,9 @@ impl WebEngine for CefEngine {
             } => {
                 if let Some(host) = browser.host() {
                     apply_browser_bounds(&host, rect, visible, prev_visible);
+                }
+                if visible && prev_visible != Some(true) {
+                    black_tab::watch(&self.shared, tab_id, black_tab::Trigger::Shown);
                 }
                 return;
             }

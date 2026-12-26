@@ -46,6 +46,144 @@ pub fn set_window_always_on_top(window: &Window, enabled: bool) {
     let _ = (window, enabled);
 }
 
+/// Name of the installed app that opens `scheme:` links, or `None` when nothing does.
+pub fn app_name_for_scheme(scheme: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Shell::{
+            ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_IS_PROTOCOL, ASSOCSTR_FRIENDLYAPPNAME, AssocQueryStringW,
+        };
+        use windows::core::{HSTRING, PCWSTR, PWSTR};
+        let mut buf = [0u16; 260];
+        let mut len = buf.len() as u32;
+        // SAFETY: `buf` and `len` describe the same live buffer; the call writes at most `len`.
+        let ok = unsafe {
+            AssocQueryStringW(
+                ASSOCF_IS_PROTOCOL | ASSOCF_INIT_IGNOREUNKNOWN,
+                ASSOCSTR_FRIENDLYAPPNAME,
+                &HSTRING::from(scheme),
+                PCWSTR::null(),
+                Some(PWSTR(buf.as_mut_ptr())),
+                &mut len,
+            )
+        }
+        .is_ok();
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(0);
+        (ok && end > 0).then(|| String::from_utf16_lossy(&buf[..end]))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = scheme;
+        None
+    }
+}
+
+/// Opens a link in its desktop app. `url` must come from `url_util::external_app_url`.
+pub fn open_external_app(url: String) {
+    #[cfg(windows)]
+    // Own thread: some handlers take seconds to answer. They also need COM to be started.
+    std::thread::spawn(move || {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        use windows::core::{HSTRING, PCWSTR, w};
+        // SAFETY: COM is started and stopped on this thread; the strings outlive the call.
+        unsafe {
+            let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let result = ShellExecuteW(
+                None,
+                w!("open"),
+                &HSTRING::from(url),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+            if result.0 as isize <= 32 {
+                tracing::warn!(code = result.0 as isize, "could not open the desktop app for a link");
+            }
+            if com.is_ok() {
+                CoUninitialize();
+            }
+        }
+    });
+    #[cfg(not(windows))]
+    let _ = url;
+}
+
+/// System-wide keyboard shortcut; released when dropped.
+pub struct GlobalHotkey {
+    #[cfg(windows)]
+    thread_id: u32,
+    #[cfg(windows)]
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl GlobalHotkey {
+    /// Calls `on_press` (on a private thread) for `chord`. `None` when it is unusable or another
+    /// app already owns it.
+    pub fn register(chord: &str, on_press: impl Fn() + Send + 'static) -> Option<Self> {
+        #[cfg(windows)]
+        {
+            use windows::Win32::System::Threading::GetCurrentThreadId;
+            use windows::Win32::UI::Input::KeyboardAndMouse::{
+                MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey,
+            };
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, WM_HOTKEY,
+            };
+            let (ctrl, alt, shift, vk) = arona_core::shortcuts::chord_to_vk(chord)?;
+            let (tx, rx) = std::sync::mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                let mut mods = MOD_NOREPEAT;
+                for (on, m) in [(ctrl, MOD_CONTROL), (alt, MOD_ALT), (shift, MOD_SHIFT)] {
+                    if on {
+                        mods |= m;
+                    }
+                }
+                // SAFETY: the hotkey belongs to this thread, which registers it, reads its
+                // messages and removes it again.
+                unsafe {
+                    if RegisterHotKey(None, 1, mods, u32::from(vk)).is_err() {
+                        let _ = tx.send(None);
+                        return;
+                    }
+                    let mut msg = MSG::default();
+                    // Creates the message queue, so the quit message in `drop` always arrives.
+                    let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                    let _ = tx.send(Some(GetCurrentThreadId()));
+                    // Ends on WM_QUIT (0) or an error (-1).
+                    while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                        if msg.message == WM_HOTKEY {
+                            on_press();
+                        }
+                    }
+                    let _ = UnregisterHotKey(None, 1);
+                }
+            });
+            rx.recv().ok().flatten().map(|thread_id| Self { thread_id, thread: Some(thread) })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (chord, on_press);
+            None
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for GlobalHotkey {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+        // SAFETY: only posts a message; a thread that is already gone makes the call fail.
+        let posted = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        // Wait until the shortcut is free, so registering it again right away works.
+        if posted.is_ok() && let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 /// Moves Win32 keyboard focus back from a child webview HWND to the host GPUI window.
 pub fn reclaim_win32_focus(window: &Window) {
     #[cfg(windows)]
@@ -654,5 +792,27 @@ mod win_hover_pill {
             let _ = SetTimer(Some(hwnd), HIDE_TIMER_ID, HIDE_TIMER_MS, None);
             let _ = InvalidateRect(Some(hwnd), None, false);
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod external_app_tests {
+    use super::*;
+
+    #[test]
+    fn unknown_schemes_have_no_app() {
+        assert_eq!(app_name_for_scheme("arona-test-no-such-app"), None);
+        // Known on every Windows install.
+        assert!(app_name_for_scheme("https").is_some() || app_name_for_scheme("ms-settings").is_some());
+    }
+
+    #[test]
+    fn global_hotkey_is_exclusive_and_released_on_drop() {
+        const CHORD: &str = "Ctrl+Alt+Shift+F23";
+        let first = GlobalHotkey::register(CHORD, || {}).expect("free chord");
+        assert!(GlobalHotkey::register(CHORD, || {}).is_none());
+        drop(first);
+        assert!(GlobalHotkey::register(CHORD, || {}).is_some());
+        assert!(GlobalHotkey::register("Ctrl+Nope", || {}).is_none());
     }
 }

@@ -15,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::super::{
-    CefSharedState, LiveView, PendingPageContextMenu, SendSync, apply_browser_bounds,
+    black_tab, CefSharedState, LiveView, PendingPageContextMenu, SendSync, apply_browser_bounds,
     apply_spellcheck_prefs, cef_str_to_string, cef_userfree_to_string, zoom_factor_to_cef_level,
 };
 use super::ui_handlers::pending_collapse_urls;
@@ -55,15 +55,25 @@ wrap_request_handler! {
             browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             request: Option<&mut Request>,
-            _user_gesture: i32,
+            user_gesture: i32,
             _is_redirect: i32,
         ) -> i32 {
-            if frame.is_none_or(|f| f.is_main() == 0) {
-                return 0;
-            }
             let url = request
                 .map(|r| CefString::from(&r.url()).to_string())
                 .unwrap_or_default();
+            if super::network::intercept_external_app(
+                &self.shared.tx,
+                self.opener_tab_id,
+                &url,
+                frame.as_deref(),
+                &self.opener_host,
+                user_gesture != 0,
+            ) {
+                return 1;
+            }
+            if frame.is_none_or(|f| f.is_main() == 0) {
+                return 0;
+            }
             if !url.is_empty()
                 && !url.eq_ignore_ascii_case("about:blank")
                 && self.shared.adblock.read().should_block_popup(
@@ -241,6 +251,9 @@ wrap_life_span_handler! {
                 }
                 if let Some((rect, visible)) = pending.latest_bounds {
                     apply_browser_bounds(&host, rect, visible, None);
+                    if visible {
+                        black_tab::watch(&self.shared, self.tab_id, black_tab::Trigger::Shown);
+                    }
                 } else {
                     apply_browser_bounds(&host, WebRect::default(), false, None);
                 }
@@ -334,6 +347,18 @@ wrap_life_span_handler! {
                     host: page_host,
                 });
 
+                return 1;
+            }
+
+            // `window.open("app://...")`: no window, just the app.
+            if super::network::intercept_external_app(
+                &self.shared.tx,
+                self.tab_id,
+                &url,
+                None,
+                &page_host,
+                has_user_gesture,
+            ) {
                 return 1;
             }
 

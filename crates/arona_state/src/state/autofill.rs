@@ -28,7 +28,7 @@ impl BrowserController {
         match generate_password(PasswordGenOptions::default()) {
             Ok(pw) => {
                 self.write_secret_to_clipboard(pw, cx);
-                self.show_toast("Generated a strong password and copied it to the clipboard", cx);
+                self.show_toast("Copied a new strong password to the clipboard", cx);
             }
             Err(err) => self.show_toast(err, cx),
         }
@@ -243,24 +243,12 @@ impl BrowserController {
     }
 
     pub fn clear_all_history(&mut self, cx: &mut Context<Self>) {
-        if !self.confirm_clear_history {
-            self.confirm_clear_history = true;
-            self.show_toast("Click Clear History again to confirm", cx);
-            return;
-        }
-        self.confirm_clear_history = false;
         self.data.history.clear();
         self.mark_dirty(cx);
         self.show_toast("Cleared all browsing history", cx);
     }
 
     pub fn clear_all_passwords(&mut self, cx: &mut Context<Self>) {
-        if !self.confirm_clear_passwords {
-            self.confirm_clear_passwords = true;
-            self.show_toast("Click again to delete all saved logins", cx);
-            return;
-        }
-        self.confirm_clear_passwords = false;
         self.revealed_password_ids.clear();
         self.password_vault.clear();
         self.save_password_vault(cx);

@@ -271,6 +271,65 @@ pub fn is_web_url(raw_url: &str) -> bool {
     starts("http://") || starts("https://")
 }
 
+/// Most links opened at once from a pasted list.
+pub const MAX_URL_LIST: usize = 50;
+
+/// Web addresses in a pasted list (one per line, or separated by spaces or commas). `None` unless
+/// there are at least two and nothing else but list markers (`-`, `1.`), so sentences stay searches.
+pub fn parse_url_list(raw: &str, engine: &SearchEngine) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for token in raw.split_whitespace() {
+        let token = token.trim_matches(|c| matches!(c, ',' | ';' | '<' | '>' | '"'));
+        if !token.contains(char::is_alphabetic) {
+            continue;
+        }
+        let resolved = resolve_input(token, engine);
+        if resolved == engine.search_url(token) || !is_web_url(&resolved) {
+            return None;
+        }
+        if !out.contains(&resolved) {
+            out.push(resolved);
+        }
+    }
+    out.truncate(MAX_URL_LIST);
+    (out.len() >= 2).then_some(out)
+}
+
+/// Schemes never handed to Windows: pages the browser owns, and handlers that run code, read
+/// local files or have been used in attacks (Chromium's deny list plus Windows' own).
+const NO_EXTERNAL_APP: &[&str] = &[
+    "http", "https", "ws", "wss", "about", "data", "blob", "filesystem", "javascript", "file",
+    "arona", "arona-ext", "extension", "chrome", "chrome-extension", "chrome-untrusted",
+    "chrome-error", "chrome-search", "devtools", "view-source", "edge", "microsoft-edge",
+    "afp", "disk", "disks", "hcp", "ie.http", "its", "mk", "ms-help", "ms-its", "nntp", "res",
+    "shell", "vbscript", "vnd.ms.radio", "ldap", "search", "search-ms", "ms-search", "ms-msdt",
+    "ms-officecmd", "ms-cxh", "ms-cxh-full", "ms-appinstaller", "ms-availablenetworks", "jar",
+];
+
+/// Lowercase scheme of a link that belongs to a desktop app (`discord://`, `mailto:`), or `None`
+/// when the browser handles it itself or it must not be opened.
+pub fn external_app_scheme(raw_url: &str) -> Option<String> {
+    let url = Url::parse(raw_url.trim()).ok()?;
+    let scheme = url.scheme();
+    // One letter is a drive (`C:`), not an app.
+    (scheme.len() > 1 && !NO_EXTERNAL_APP.contains(&scheme)).then(|| scheme.to_owned())
+}
+
+/// Link text safe to pass to Windows: quotes, spaces and other characters that could split a
+/// program's command line are percent-encoded. `None` for unusable or overlong links.
+pub fn external_app_url(raw_url: &str) -> Option<String> {
+    external_app_scheme(raw_url)?;
+    let mut out = String::with_capacity(raw_url.len());
+    for b in raw_url.trim().bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    (out.len() <= 8192).then_some(out)
+}
+
 /// Registrable domain (eTLD+1) from the Public Suffix List, private suffixes (`github.io`) included.
 /// IPs, `localhost` and bare suffixes have none and are returned whole.
 pub fn registrable_domain(host: &str) -> &str {
@@ -312,6 +371,45 @@ mod tests {
         ));
         assert!(!should_auto_peek_link(x, "https://accounts.google.com/o/oauth2/auth"));
         assert!(!should_auto_peek_link("arona://settings", "https://example.com"));
+    }
+
+    #[test]
+    fn url_lists_need_only_links() {
+        let e = SearchEngine::DuckDuckGo;
+        let list = |s: &str| parse_url_list(s, &e);
+        assert_eq!(
+            list("- https://a.example/x\r\n2. b.example,\nhttps://a.example/x"),
+            Some(vec!["https://a.example/x".to_owned(), "https://b.example".to_owned()])
+        );
+        assert_eq!(list("https://a.example"), None);
+        assert_eq!(list("github.com vs gitlab.com"), None);
+        assert_eq!(list("https://a.example file:///c:/x"), None);
+        assert_eq!(list("rust borrow checker"), None);
+        let many: String = (0..200).map(|i| format!("https://a.example/{i}\n")).collect();
+        assert_eq!(list(&many).unwrap().len(), MAX_URL_LIST);
+    }
+
+    #[test]
+    fn external_app_links_are_filtered_and_escaped() {
+        for (url, scheme) in [
+            ("discord://-/channels/1", "discord"),
+            ("MAILTO:a@b.example", "mailto"),
+            ("vscode://vscode.github-authentication/did-authenticate?code=1", "vscode"),
+        ] {
+            assert_eq!(external_app_scheme(url).as_deref(), Some(scheme));
+        }
+        for url in [
+            "https://a.example", "javascript:alert(1)", "file:///c:/x.exe", "C:\\x.exe", "arona://sync?x=1",
+            "ms-msdt:/id PCWDiagnostic", "SEARCH-MS:query=x", "shell:startup", "not a url", "",
+        ] {
+            assert_eq!(external_app_scheme(url), None, "{url}");
+            assert_eq!(external_app_url(url), None, "{url}");
+        }
+        assert_eq!(
+            external_app_url("app://x/\" --evil `a`|b\\c?ok=1%20&t=\u{e4}").as_deref(),
+            Some("app://x/%22%20--evil%20%60a%60%7Cb%5Cc?ok=1%20&t=%C3%A4")
+        );
+        assert_eq!(external_app_url(&format!("app://{}", "a".repeat(9000))), None);
     }
 
     #[test]

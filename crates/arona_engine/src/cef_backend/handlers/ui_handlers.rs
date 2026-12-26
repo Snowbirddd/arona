@@ -17,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use super::super::downloads::AronaDownloadHandler;
 use super::super::extensions::inject_matching_extension_scripts;
-use super::super::nudge_repaint;
+use super::super::{black_tab, nudge_repaint};
 use super::super::{
     CefSharedState, PendingPageContextMenu, SendSync, SitePermissionRules, cef_str_to_string,
     cef_userfree_to_string,
@@ -620,6 +620,7 @@ wrap_load_handler! {
             if let Some(host) = browser.as_ref().and_then(|b| b.host()) {
                 nudge_repaint(&host);
             }
+            black_tab::watch(&self.shared, self.tab_id, black_tab::Trigger::Loaded);
 
             if let Some(b) = browser.as_ref()
                 && let Some(urls) = pending_collapse_urls().lock().remove(&b.identifier())

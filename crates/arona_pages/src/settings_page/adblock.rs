@@ -67,7 +67,7 @@ pub(super) fn render_adblock_section(
         .enumerate()
         .map(|(i, (host, level))| {
             let h_clone = host.clone();
-            div()
+            let row = div()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -89,7 +89,8 @@ pub(super) fn render_adblock_section(
                                 c.update_adblock_extra(|e| _ = e.site_levels.remove(&h_clone), cx);
                             });
                         })),
-                )
+                );
+            glide(host.clone(), row)
         })
         .collect();
 
@@ -97,7 +98,7 @@ pub(super) fn render_adblock_section(
         .iter()
         .enumerate()
         .map(|(i, rule)| {
-            div()
+            let row = div()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -133,7 +134,8 @@ pub(super) fn render_adblock_section(
                             }
                         });
                     })),
-                )
+                );
+            glide(rule.clone(), row)
         })
         .collect();
 
@@ -142,7 +144,7 @@ pub(super) fn render_adblock_section(
         .enumerate()
         .map(|(i, host)| {
             let h_clone = host.clone();
-            div()
+            let row = div()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -174,10 +176,12 @@ pub(super) fn render_adblock_section(
                             cx.notify();
                         });
                     })),
-                )
+                );
+            glide(host.clone(), row)
         })
         .collect();
 
+    let mut twins = std::collections::HashMap::new();
     let log_rows: Vec<_> = log_entries
         .iter()
         .enumerate()
@@ -216,7 +220,7 @@ pub(super) fn render_adblock_section(
             };
             let allow_target = site_host.clone();
             let block_target = req_host.clone();
-            div()
+            let row = div()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -302,7 +306,11 @@ pub(super) fn render_adblock_section(
                                 )),
                             )
                         }),
-                )
+                );
+            // The same request can be logged twice within a millisecond.
+            let key = (entry.timestamp_ms, entry.url.clone());
+            let twin = twins.entry(key).and_modify(|n| *n += 1).or_insert(0usize);
+            glide(format!("{}-{twin}-{}", entry.timestamp_ms, entry.url), row)
         })
         .collect();
 
@@ -369,9 +377,18 @@ pub(super) fn render_adblock_section(
                     "To use another level on one site, click the shield icon in the top bar while on that site.",
                     theme,
                 ))
-                .children(site_level_rows),
+                .child(glide_scope(
+                    "ab-levels",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(chrome().card_gap))
+                        .when(site_level_rows.is_empty(), |d| d.hidden())
+                        .children(site_level_rows),
+                )),
         )
-        .child(
+        .child(glide(
+            "ab-what",
             section_card(theme)
                 .child(card_title("What to block", theme))
                 .child(toggle_row(
@@ -419,8 +436,9 @@ pub(super) fn render_adblock_section(
                     },
                     cx,
                 )),
-        )
-        .child(
+        ))
+        .child(glide(
+            "ab-paused-card",
             section_card(theme)
                 .child(card_title("Sites where blocking is paused", theme))
                 .when(allow_rows.is_empty(), |d| {
@@ -434,11 +452,20 @@ pub(super) fn render_adblock_section(
                         "Ads are shown on these sites. Click \"Resume blocking\" to block them again.",
                         theme,
                     ))
-                    .child(div().flex().flex_col().gap(px(4.)).children(allow_rows))
-                }),
-        )
-        .child(privacy::render_filter_lists_card(win, theme, cx))
-        .child(
+                })
+                .child(glide_scope(
+                    "ab-paused",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .when(allow_rows.is_empty(), |d| d.hidden())
+                        .children(allow_rows),
+                )),
+        ))
+        .child(glide("ab-lists", privacy::render_filter_lists_card(win, theme, cx)))
+        .child(glide(
+            "ab-own",
             section_card(theme)
                 .child(card_title("Your own rules", theme))
                 .child(card_note(
@@ -471,11 +498,18 @@ pub(super) fn render_adblock_section(
                             ),
                     )
                 })
-                .when(!rule_rows.is_empty(), |d| {
-                    d.child(div().flex().flex_col().gap(px(4.)).children(rule_rows))
-                }),
-        )
-        .child(
+                .child(glide_scope(
+                    "ab-rules",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .when(rule_rows.is_empty(), |d| d.hidden())
+                        .children(rule_rows),
+                )),
+        ))
+        .child(glide(
+            "ab-tester",
             section_card(theme)
                 .child(card_title("Live rule tester", theme))
                 .child(card_note(
@@ -493,7 +527,7 @@ pub(super) fn render_adblock_section(
                     )
                 })
                 .when_some(tester_result, |d, (label, badge_color, detail)| {
-                    d.child(
+                    d.child(arrive(
                         div()
                             .flex()
                             .items_center()
@@ -506,6 +540,7 @@ pub(super) fn render_adblock_section(
                             .border_color(subtle_white(0.06))
                             .child(
                                 div()
+                                    .id("badge")
                                     .flex_none()
                                     .px(px(8.))
                                     .py(px(3.))
@@ -515,6 +550,7 @@ pub(super) fn render_adblock_section(
                                     .border_color(hex_rgba(badge_color, 0.45))
                                     .text_size(spx(11.))
                                     .text_color(hex_rgba(ink(0xF5F6FA, false), 0.98))
+                                    .eased()
                                     .child(label),
                             )
                             .child(
@@ -526,10 +562,14 @@ pub(super) fn render_adblock_section(
                                     .text_color(hex_rgba(ink(0xE2E6F0, false), 0.94))
                                     .child(detail),
                             ),
-                    )
+                        "ab-tester-result",
+                        Tween::Enter,
+                        6.,
+                    ))
                 }),
-        )
-        .child(
+        ))
+        .child(glide(
+            "ab-log-card",
             section_card(theme)
                 .child(
                     div()
@@ -556,19 +596,19 @@ pub(super) fn render_adblock_section(
                     },
                     theme,
                 ))
-                .when(!log_rows.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .id("ab-live-log-list")
-                            .max_h(px(340.))
-                            .overflow_y_scroll()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .children(log_rows),
-                    )
-                }),
-        )
+                .child(glide_scope(
+                    "ab-log",
+                    div()
+                        .id("ab-live-log-list")
+                        .max_h(px(340.))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .when(log_rows.is_empty(), |d| d.hidden())
+                        .children(log_rows),
+                )),
+        ))
 }
 
 fn clean_host(raw: &str) -> String {

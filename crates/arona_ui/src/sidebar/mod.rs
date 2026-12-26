@@ -7,6 +7,7 @@ pub(crate) use header::address_kind;
 mod media;
 pub(crate) mod tabs;
 
+use arona_ui_kit::motion::{Tactile as _, arrive, glide, glide_scope};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,9 +21,9 @@ use arona_motion::ColorRgba;
 use gpui::{
     AnimationExt, AnyElement, AnyView, App, ClickEvent, Context, Div, ElementId,
     FontWeight, Image, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Render,
-    Rgba, SharedString, SpringAnimation, Stateful, StatefulInteractiveElement,
+    Rgba, SharedString, Stateful, StatefulInteractiveElement,
     Styled, Transformation, Window, WindowControlArea, div, linear_color_stop,
-    linear_gradient, prelude::*, px, radians, relative, svg, transparent_black,
+    linear_gradient, prelude::*, px, radians, relative, transparent_black,
 };
 
 use crate::browser_window::BrowserWindow;
@@ -30,7 +31,7 @@ use crate::command_bar::CommandBarMode;
 use crate::context_menu::{ContextMenuAction, ContextMenuItem, build_space_context_menu};
 use crate::state::{BrowserController, DrawerTab, SettingsSection, SidebarRename};
 use crate::theme_util::{
-    Icon, tween, spring, ctrl_svg as icon, format_bytes as format_dl_bytes, hex_rgba, icon_btn,
+    Icon, tween, ctrl_svg as icon, format_bytes as format_dl_bytes, hex_rgba, icon_btn,
     orbit_glass, render_site_glyph, spx, subtle_white, text_tooltip, text_tooltip_gated,
     to_gpui_rgba, tok, ts,
 };
@@ -161,9 +162,8 @@ fn square_btn(id: impl Into<ElementId>, size: f32, pal: Palette) -> Stateful<Div
         .justify_center()
         .size(px(size))
         .rounded(px(8.))
-        .cursor_pointer()
         .hover(move |s| s.bg(pal.row_hover))
-        .active(move |s| s.bg(pal.chip))
+        .tactile()
 }
 
 /// 34x34 centered icon tile for the CollapsedSidebar rail (Favorites, Pinned, and Today tabs).
@@ -208,10 +208,10 @@ fn rail_tab_tile(
                 pal.row_hover
             })
         })
-        .cursor_pointer()
+        .tactile()
         .tooltip(pal.tip(tab_tooltip_for(s, tab)))
         .when(is_focused, |d| {
-            d.child(
+            d.child(arrive(
                 div()
                     .absolute()
                     .left(px(2.))
@@ -219,7 +219,10 @@ fn rail_tab_tile(
                     .h(px(14.))
                     .rounded_full()
                     .bg(pal.accent),
-            )
+                "rail-focus",
+                arona_motion::Tween::Settle,
+                0.,
+            ))
         })
         .child(
             div()
@@ -235,7 +238,7 @@ fn rail_tab_tile(
                 )),
         )
         .when(tab.is_playing_audio || tab.is_muted, |d| {
-            d.child(
+            d.child(arrive(
                 div()
                     .absolute()
                     .top(px(3.))
@@ -244,7 +247,10 @@ fn rail_tab_tile(
                     .h(px(6.))
                     .rounded_full()
                     .bg(if tab.is_muted { pal.dim } else { pal.accent }),
-            )
+                if tab.is_muted { "rail-muted" } else { "rail-audible" },
+                arona_motion::Tween::Fade,
+                0.,
+            ))
         });
     tab_drag(tile, tid, title.to_owned(), s, cx).on_mouse_down(
         MouseButton::Middle,
@@ -386,7 +392,7 @@ fn hover_id<T: PartialEq + Copy + 'static>(
 }
 
 /// Spring host that grows to `total` px (8px of it top padding) while `show`, and collapses
-/// to nothing otherwise (calling `on_hidden` once it has).
+/// to nothing otherwise (calling `on_hidden` once it has). `total` may change while it is open.
 fn reveal_host(
     host: Stateful<Div>,
     id: &'static str,
@@ -396,27 +402,34 @@ fn reveal_host(
     child: Option<AnyElement>,
     on_hidden: impl FnOnce() + 'static,
 ) -> impl IntoElement {
-    host.with_spring(
-        id,
-        SpringAnimation::new(spring(spring_token)).to(show),
-        move |el, phase| {
-            let t = phase.0.clamp(0.0, 1.0);
-            if !show && t <= 0.01 {
-                on_hidden();
-                el.h(px(0.))
-                    .pt(px(0.))
-                    .opacity(0.0)
-                    .overflow_hidden()
-                    .invisible()
-            } else {
-                el.h(px(total * t))
-                    .pt(px(8.0 * t))
-                    .opacity(t)
-                    .overflow_hidden()
-                    .when(t < 0.02, |d| d.invisible())
-                    .children(child)
-            }
-        },
+    let reveal = move |total: f32| {
+        host.with_spring(
+            id,
+            crate::theme_util::spring_to(spring_token, show),
+            move |el, phase| {
+                let t = phase.0.clamp(0.0, 1.0);
+                if !show && t <= 0.01 {
+                    on_hidden();
+                    el.h(px(0.))
+                        .pt(px(0.))
+                        .opacity(0.0)
+                        .overflow_hidden()
+                        .invisible()
+                } else {
+                    el.h(px(total * t))
+                        .pt(px(8.0 * t))
+                        .opacity(t)
+                        .overflow_hidden()
+                        .when(t < 0.02, |d| d.invisible())
+                        .children(child)
+                }
+            },
+        )
+    };
+    div().flex_none().with_spring(
+        (id, 1usize),
+        crate::theme_util::spring_to(spring_token, total).with_epsilon(0.25),
+        move |el, total| el.child(reveal(total)),
     )
 }
 
@@ -447,7 +460,7 @@ fn hover_actions(
         ))
         .with_spring(
             anim_id,
-            SpringAnimation::new(spring(arona_motion::SpringToken::Edge)).to(shown),
+            crate::theme_util::spring_to(arona_motion::SpringToken::Edge, shown),
             move |el, phase| {
                 let alpha = phase.0.clamp(0.0, 1.0);
                 if !shown && alpha < 0.02 {
@@ -467,13 +480,17 @@ fn label_or_rename(s: &Sb, win: &BrowserWindow, target: SidebarRename, label: Di
     if s.ctrl.sidebar_rename != Some(target) {
         return label.into_any_element();
     }
-    div()
-        .flex_1()
-        .min_w_0()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .child(win.rename_input.clone())
-        .into_any_element()
+    arrive(
+        div()
+            .flex_1()
+            .min_w_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .child(win.rename_input.clone()),
+        "sb-rename-in",
+        arona_motion::Tween::Fade,
+        0.,
+    )
 }
 
 /// Hover text for a tab row / favorite tile: title, URL (cut to ~90 chars), and status metadata.
@@ -574,6 +591,7 @@ fn select_range(list: &[TabId], anchor: Option<TabId>, target: TabId) -> Vec<Tab
     }
 }
 
+/// Site icon, or a spinner while the page loads; each fades in when it takes over.
 fn render_site_icon(
     anim_id: impl Into<ElementId>,
     favicon: Option<Arc<Image>>,
@@ -583,33 +601,27 @@ fn render_site_icon(
     size_px: f32,
     theme: &arona_core::SpaceTheme,
 ) -> AnyElement {
-    if !is_loading {
-        return render_site_glyph(favicon, url, title, size_px);
+    let tile = div().flex_none().size(px(size_px));
+    let tile = if is_loading {
+        tile.flex()
+            .items_center()
+            .justify_center()
+            .rounded(px((size_px * 0.25).max(3.0)))
+            .bg(hex_rgba(theme.accent, 0.18))
+            .child(crate::theme_util::spinner("spin", (size_px - 4.0).max(8.0), hex_rgba(theme.accent, 1.0)))
+    } else {
+        tile.child(render_site_glyph(favicon, url, title, size_px))
+    };
+    arrive(tile, (anim_id.into(), if is_loading { "loading" } else { "loaded" }), arona_motion::Tween::Fade, 0.)
+}
+
+/// Leading mark of a toast: a tick that pops in after copying something, a dot otherwise.
+// ponytail: goes by the message text; give toasts a kind once a second kind needs its own mark.
+pub(crate) fn toast_mark(msg: &str, seq: u64, accent: Rgba) -> AnyElement {
+    if msg.starts_with("Copied") {
+        return crate::theme_util::check_pop(("toast-tick", seq), 13.0, accent).into_any_element();
     }
-    div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .size(px(size_px))
-        .rounded(px((size_px * 0.25).max(3.0)))
-        .bg(hex_rgba(theme.accent, 0.18))
-        .child(
-            svg()
-                .data(Icon::Spinner.svg())
-                .size(px((size_px - 4.0).max(8.0)))
-                .text_color(hex_rgba(theme.accent, 1.0))
-                .with_animation(
-                    anim_id,
-                    tween(arona_motion::Tween::Spin),
-                    |el, delta| {
-                        el.with_transformation(Transformation::rotate(radians(
-                            delta * std::f32::consts::TAU,
-                        )))
-                    },
-                ),
-        )
-        .into_any_element()
+    div().size(px(5.)).rounded_full().flex_none().bg(accent).into_any_element()
 }
 
 /// Recursively collects `(FolderId, name)` pairs from a pinned `SidebarNode` tree.
@@ -834,11 +846,9 @@ pub fn render_sidebar(
             win.hovered_pinned_hdr = false;
         }
         win.last_space_id = Some(active_space_id);
-        win.seen_tab_ids = current_tab_ids.clone();
         win.selected_tabs.clear();
         win.select_anchor = None;
     } else {
-        win.seen_tab_ids.retain(|id| current_tab_ids.contains(id));
         win.selected_tabs.retain(|id| {
             current_tab_ids.contains(id) && !data.favorites.iter().any(|f| f.tab_id == *id)
         });
@@ -857,11 +867,11 @@ pub fn render_sidebar(
 
     // Status toast, docked above the footer.
     let toast_a = toast_alpha.clamp(0.0, 1.0);
-    let status_toast = ctrl
-        .toast
+    let status_toast = win
+        .last_toast
         .as_ref()
         .filter(|_| toast_a > 0.02)
-        .map(|(msg, _)| {
+        .map(|(msg, seq)| {
             div()
                 .flex_none()
                 .h(px((8.0 + 28.0 * ts()) * toast_a))
@@ -881,15 +891,8 @@ pub fn render_sidebar(
                     )
                     .bg(hex_rgba(s.theme.surface_bg, 0.94))
                     .border_color(hex_rgba(s.theme.accent, 0.55))
-                    .child(
-                        div()
-                            .w(px(5.))
-                            .h(px(5.))
-                            .rounded_full()
-                            .flex_none()
-                            .bg(accent_gpui),
-                    )
-                    .child(
+                    .child(toast_mark(msg, *seq, accent_gpui))
+                    .child(arrive(
                         div()
                             .flex_1()
                             .min_w_0()
@@ -897,7 +900,10 @@ pub fn render_sidebar(
                             .text_color(hex_rgba(s.theme.text_primary, 0.96))
                             .truncate()
                             .child(SharedString::from(msg.clone())),
-                    ),
+                        ("toast-text", ctrl.toast_seq),
+                        arona_motion::Tween::Fade,
+                        0.,
+                    )),
                 )
         });
 
@@ -929,7 +935,8 @@ pub fn render_sidebar(
         .w(px(sidebar_width))
         .h_full()
         .overflow_hidden()
-        .child(
+        .child(glide_scope(
+            ("sb-column", usize::from(rail_mode)),
             div()
                 .w(px(content_w))
                 .flex_none()
@@ -959,14 +966,33 @@ pub fn render_sidebar(
                     }
                     hdr
                 })
-                .child(tabs::render(&s, win, cx))
+                // The list slides as one block when the Favorites above it gain or lose a row.
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .w_full()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(glide(
+                            "sb-tabs-block",
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .w_full()
+                                .min_h_0()
+                                .child(tabs::render(&s, win, cx)),
+                        )),
+                )
                 .when(!rail_mode, |d| {
                     d.children(status_toast)
                         .child(downloads_flyout)
                         .child(media::render(&s, win, cx))
                 })
                 .child(footer),
-        )
+        ))
         .when(rail_transition, |d| {
             let t = (sidebar_width - COLLAPSED_SIDEBAR_WIDTH) / (full_w - COLLAPSED_SIDEBAR_WIDTH).max(1.0);
             d.child(header::render_fav_morph(

@@ -1,5 +1,6 @@
 //! In-window Peek popview overlay rendered inside BrowserWindow.
 
+use arona_ui_kit::motion::{Tactile as _, arrive};
 use arona_core::url_util::display_host;
 use std::sync::Arc;
 
@@ -12,7 +13,7 @@ use crate::peek_window::{
     INLINE_PEEK_HEADER_HEIGHT, INLINE_PEEK_INSET, peek_security_el,
 };
 use crate::theme_util::{
-    Icon, ctrl_svg, glass_active, glass_fill, glass_hover, glass_stroke, hex_rgba,
+    Icon, ctrl_svg, glass_fill, glass_hover, glass_stroke, hex_rgba,
     orbit_edge_highlight, text_tooltip, to_gpui_rgba,
 };
 
@@ -82,9 +83,9 @@ pub fn render_inline_peek_overlay(
         }
     };
     let p = win.inline_peek_spring.value();
-    let expanding = win.closing_inline_peek_expanding || p > 1.0;
+    let expanding = win.closing_inline_peek_expanding;
     let expand_t = (p - 1.0).clamp(0.0, 1.0);
-    if !interactive && ((expanding && expand_t >= 0.99) || (!expanding && p <= 0.01)) {
+    if !interactive && ((expanding && expand_t >= 1.0) || (!expanding && p <= 0.01)) {
         return None;
     }
     let alpha = if expanding {
@@ -107,7 +108,7 @@ pub fn render_inline_peek_overlay(
         can_fwd,
     } = visual;
 
-    let (card_x, card_y, card_w, card_h) = crate::content_frame::inline_peek_card(win, window);
+    let (card_x, card_y, card_w, card_h) = crate::content_frame::inline_peek_card(win, window, cx);
     // Touch: as tall as the header allows (the web view below it is placed in arona_state).
     let btn = if win.touch_ui { INLINE_PEEK_HEADER_HEIGHT } else { 24.0 };
 
@@ -125,16 +126,14 @@ pub fn render_inline_peek_overlay(
             .w(px(btn))
             .h(px(btn))
             .rounded(px(6.))
-            .cursor_pointer()
             .hover(|s| s.bg(gpui::rgba(glass_hover())))
-            .active(|s| s.bg(gpui::rgba(glass_active())))
+            .tactile()
             .tooltip(tip(label))
-            .child(ctrl_svg(icon, 14.0, color))
+            .child(ctrl_svg(icon, 14.0, color).id("icon").eased())
     };
 
-    // Keep the frosted backdrop opaque while closing so the underlying dark frame never flashes
-    // before the native CEF WebView reappears on the final frame.
-    let backdrop_alpha = if interactive || !expanding { 1.0 } else { alpha };
+    // The frosted backdrop stays opaque to the end, closing or expanding, so the dark frame under it
+    // never flashes before the native CEF WebViews reappear on the final frame.
     let backdrop_el = backdrop.zip(backdrop_rect).map(|(img_arc, [bx, by, bw, bh])| {
         gpui::img(img_arc)
             .absolute()
@@ -143,7 +142,6 @@ pub fn render_inline_peek_overlay(
             .w(px(bw))
             .h(px(bh))
             .object_fit(gpui::ObjectFit::Fill)
-            .opacity(backdrop_alpha)
     });
 
     let scrim_alpha = if backdrop_el.is_some() { 0.42 } else { 0.64 };
@@ -263,9 +261,8 @@ pub fn render_inline_peek_overlay(
                                 .h(px(22.))
                                 .px(px(8.))
                                 .rounded(px(6.))
-                                .cursor_pointer()
                                 .hover(|s| s.bg(gpui::rgba(glass_hover())))
-                                .active(|s| s.bg(gpui::rgba(glass_active())))
+                                .tactile()
                                 .tooltip(tip("Copy link URL"))
                                 .when(interactive, |b| {
                                     b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -291,13 +288,16 @@ pub fn render_inline_peek_overlay(
                                         .child(SharedString::from(display_title)),
                                 )
                                 .when(show_separate_host, |pill| {
-                                    pill.child(
+                                    pill.child(arrive(
                                         div()
                                             .flex_none()
                                             .text_xs()
                                             .text_color(hex_rgba(theme.text_muted, 0.68))
                                             .child(SharedString::from(host)),
-                                    )
+                                        "inline-peek-host",
+                                        arona_motion::Tween::Enter,
+                                        0.0,
+                                    ))
                                 })
                                 .child(ctrl_svg(
                                     Icon::Link,

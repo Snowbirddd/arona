@@ -1,3 +1,5 @@
+use arona_motion::Tween;
+use arona_ui_kit::motion::{Tactile as _, arrive};
 use arona_core::appearance::{
     ColorOverrides, FrostIntensity, UiStyle, WindowBackdrop, apply_pack, export_pack, import_pack,
     reset_all, resolve,
@@ -55,7 +57,7 @@ fn render_layout_preview(
     selected: bool,
     group_name: &'static str,
     theme: &SpaceTheme,
-) -> gpui::Div {
+) -> gpui::Stateful<gpui::Div> {
     let accent_color = ColorRgba::from_hex(theme.accent);
     let bg_start = to_gpui_rgba(
         ColorRgba::from_hex(theme.sidebar_bg)
@@ -175,16 +177,12 @@ fn render_layout_preview(
     let accent_hex = theme.accent;
     let border_hex = theme.border;
     div()
+        .id("preview")
         .w(px(148.))
         .h(px(96.))
         .p(px(8.))
         .rounded(px(10.))
         .overflow_hidden()
-        .bg(linear_gradient(
-            135.0,
-            linear_color_stop(bg_start, 0.0),
-            linear_color_stop(bg_end, 1.0),
-        ))
         .when(selected, |d| {
             d.border_2()
                 .border_color(hex_rgba(accent_hex, 0.95))
@@ -200,6 +198,13 @@ fn render_layout_preview(
                 .border_color(hex_rgba(border_hex, 0.6))
                 .group_hover(group_name, move |s| s.border_color(hex_rgba(accent_hex, 0.55)))
         })
+        .eased()
+        // On its own layer: an eased gradient would wait and then jump instead of blending.
+        .child(div().absolute().inset_0().rounded(px(9.)).bg(linear_gradient(
+            135.0,
+            linear_color_stop(bg_start, 0.0),
+            linear_color_stop(bg_end, 1.0),
+        )))
         .child(mini_window)
 }
 
@@ -233,10 +238,10 @@ pub(super) fn render_ui_style_card(
             .flex_col()
             .items_center()
             .gap(px(8.))
-            .cursor_pointer()
             .child(render_layout_preview(layout, style, selected, group_name, theme))
             .child(
                 div()
+                    .id("label")
                     .text_xs()
                     .text_center()
                     .when(selected, |d| {
@@ -249,8 +254,10 @@ pub(super) fn render_ui_style_card(
                                 s.text_color(hex_rgba(ink(0xE2E5EE, false), 0.96))
                             })
                     })
+                    .eased()
                     .child(style.label()),
             )
+            .tactile()
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.controller.update(cx, |c, cx| {
                     c.data.appearance.ui_style = style;
@@ -359,7 +366,7 @@ pub(super) fn render_ui_style_card(
                 theme,
             ))
             .when(win_transparency_off, |d| {
-                d.child(
+                d.child(arrive(
                     div()
                         .flex()
                         .flex_wrap()
@@ -375,29 +382,35 @@ pub(super) fn render_ui_style_card(
                                     cx.open_url("ms-settings:colors");
                                 }),
                         ),
-                )
+                    "win-transparency-off",
+                    Tween::Enter,
+                    6.,
+                ))
             })
             .when(active_backdrop == WindowBackdrop::FrostedGlass, |d| {
-                d.child(choice_group(
+                let group = choice_group(
                     "Frost intensity",
                     "How heavy the Acrylic frosted blur is.",
                     frost_btns,
                     theme,
-                ))
+                );
+                d.child(arrive(group, "frost-group", Tween::Enter, 6.))
             })
             .when(!active_backdrop.is_default(), |d| {
-                d.child(choice_group(
+                let tint = choice_group(
                     "Tint opacity",
                     "How strongly your Space theme tints the translucent chrome.",
                     opacity_btns,
                     theme,
-                ))
-                .child(choice_group(
+                );
+                let surface = choice_group(
                     "Surface opacity",
                     "Transparency of surfaces: sidebar tiles, address bar, drawer, and built-in pages.",
                     surface_opacity_btns,
                     theme,
-                ))
+                );
+                d.child(arrive(tint, "tint-group", Tween::Enter, 6.))
+                    .child(arrive(surface, "surface-group", Tween::Enter, 6.))
             })
         })
         .into_any_element()
@@ -408,10 +421,10 @@ pub(super) fn render_toolbar_layout_card(
     win: &PagesView,
     theme: &SpaceTheme,
     cx: &mut Context<PagesView>,
-) -> AnyElement {
-    let (active_layout, hover_expand) = {
+) -> gpui::Div {
+    let (active_layout, hover_expand, show_title_bar) = {
         let data = &win.controller.read(cx).data;
-        (data.effective_toolbar_layout(), data.collapsed_sidebar_hover_expand)
+        (data.effective_toolbar_layout(), data.collapsed_sidebar_hover_expand, data.show_title_bar)
     };
     let options: [(ToolbarLayout, &'static str, &'static str, &'static str); 3] = [
         (
@@ -445,10 +458,10 @@ pub(super) fn render_toolbar_layout_card(
                 .flex_col()
                 .items_center()
                 .gap(px(8.))
-                .cursor_pointer()
                 .child(render_layout_preview(layout, UiStyle::Default, selected, group_name, theme))
                 .child(
                     div()
+                        .id("label")
                         .text_xs()
                         .text_center()
                         .when(selected, |d| {
@@ -461,8 +474,10 @@ pub(super) fn render_toolbar_layout_card(
                                     s.text_color(hex_rgba(ink(0xE2E5EE, false), 0.96))
                                 })
                         })
+                        .eased()
                         .child(label),
                 )
+                .tactile()
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.controller
                         .update(cx, |c, cx| c.set_toolbar_layout(layout, cx));
@@ -476,6 +491,21 @@ pub(super) fn render_toolbar_layout_card(
             theme,
         ))
         .child(div().flex().flex_wrap().gap(px(14.)).children(cards))
+        .child(toggle_row(
+            "set-show-title-bar",
+            "Always show the title bar",
+            "For the Single toolbar layout: keeps the bar with the page title and window buttons visible. When off, it appears when you move the pointer to the top edge.",
+            show_title_bar,
+            theme,
+            |this, _, _, cx| {
+                this.controller.update(cx, |c, cx| {
+                    c.data.show_title_bar = !c.data.show_title_bar;
+                    c.mark_dirty(cx);
+                    cx.notify();
+                });
+            },
+            cx,
+        ))
         .child(toggle_row(
             "set-collapsed-hover-expand",
             "Expand collapsed sidebar on hover",
@@ -491,14 +521,13 @@ pub(super) fn render_toolbar_layout_card(
             },
             cx,
         ))
-        .into_any_element()
 }
 
 pub(super) fn render_appearance_extra_cards(
     win: &PagesView,
     theme: &SpaceTheme,
     cx: &mut Context<PagesView>,
-) -> Vec<AnyElement> {
+) -> Vec<gpui::Div> {
     let (ap, ntp, cmd, space_id, space_colors, resolved) = {
         let data = &win.controller.read(cx).data;
         let active_sp = data.active_space();
@@ -815,7 +844,6 @@ pub(super) fn render_appearance_extra_cards(
                 .px(px(10.))
                 .py(px(5.))
                 .rounded_md()
-                .cursor_pointer()
                 .border_1()
                 .border_color(if selected {
                     hex_rgba(theme.accent, 0.9)
@@ -835,6 +863,7 @@ pub(super) fn render_appearance_extra_cards(
                         .border_color(hex_rgba(theme.border, 0.9)),
                 )
                 .child(txt)
+                .tactile()
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     let tf = this.settings_inputs.as_ref().map(|s| s.pin_hex.clone());
                     if let Some(s) = this.settings_inputs.as_mut() {
@@ -880,7 +909,7 @@ pub(super) fn render_appearance_extra_cards(
                 )),
             )
             .when(is_pinned, |d| {
-                d.child(
+                d.child(arrive(
                     pill_btn("set-pin-clear", "Clear pin", false, theme).on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
                             this.controller.update(cx, |c, cx| {
@@ -894,10 +923,13 @@ pub(super) fn render_appearance_extra_cards(
                             });
                         },
                     )),
-                )
+                    "set-pin-clear-in",
+                    Tween::Enter,
+                    0.,
+                ))
             })
             .when(!active_pins.is_empty(), |d| {
-                d.child(
+                d.child(arrive(
                     pill_btn("set-pin-clear-all", "Clear scope", false, theme).on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.controller.update(cx, |c, cx| {
@@ -911,7 +943,10 @@ pub(super) fn render_appearance_extra_cards(
                             });
                         }),
                     ),
-                )
+                    "set-pin-clear-all-in",
+                    Tween::Enter,
+                    0.,
+                ))
             })
     });
 
@@ -938,7 +973,7 @@ pub(super) fn render_appearance_extra_cards(
                 )),
             )
             .when(cmd.placeholder.is_some(), |d| {
-                d.child(
+                d.child(arrive(
                     pill_btn("set-cmd-ph-reset", "Reset", false, theme).on_click(cx.listener(
                         move |this, _: &ClickEvent, window, cx| {
                             tf_reset.update(cx, |input, cx| input.set_text("", window, cx));
@@ -949,7 +984,10 @@ pub(super) fn render_appearance_extra_cards(
                             });
                         },
                     )),
-                )
+                    "set-cmd-ph-reset-in",
+                    Tween::Enter,
+                    0.,
+                ))
             })
     });
 
@@ -989,12 +1027,7 @@ pub(super) fn render_appearance_extra_cards(
             .child(setting_row(
                 "OLED font smoothing",
                 "Uses grayscale antialiasing to prevent color fringing on OLED panels. Applies to UI immediately and websites after restart.",
-                pill_btn(
-                    "set-oled-font",
-                    if ap.oled_font_fix.unwrap_or(false) { "On" } else { "Off" },
-                    ap.oled_font_fix.unwrap_or(false),
-                    theme,
-                )
+                crate::theme_util::switch("set-oled-font", ap.oled_font_fix.unwrap_or(false), theme)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     let next = this.controller.update(cx, |c, cx| {
                         let next = !c.data.appearance.oled_font_fix.unwrap_or(false);
@@ -1034,12 +1067,7 @@ pub(super) fn render_appearance_extra_cards(
             .child(setting_row(
                 "Smooth animations",
                 "Adapt spring timing to your monitor's live refresh rate (e.g. 240 Hz, 144 Hz, 60 Hz).",
-                pill_btn(
-                    "set-smooth-anim",
-                    if ap.smooth_animations.unwrap_or(true) { "On" } else { "Off" },
-                    ap.smooth_animations.unwrap_or(true),
-                    theme,
-                )
+                crate::theme_util::switch("set-smooth-anim", ap.smooth_animations.unwrap_or(true), theme)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.controller.update(cx, |c, cx| {
                         let cur = c.data.appearance.smooth_animations.unwrap_or(true);
@@ -1049,8 +1077,7 @@ pub(super) fn render_appearance_extra_cards(
                     });
                 })),
                 theme,
-            ))
-            .into_any_element(),
+            )),
         section_card(theme)
             .child(card_title("New Tab Page and Command Bar", theme))
             .child(ntp_toggle(
@@ -1118,8 +1145,7 @@ pub(super) fn render_appearance_extra_cards(
                         theme,
                     ))
                     .child(row)
-            }))
-            .into_any_element(),
+            })),
         section_card(theme)
             .child(card_title("Advanced color pins", theme))
             .child(setting_row(
@@ -1152,8 +1178,7 @@ pub(super) fn render_appearance_extra_cards(
                 theme,
             ))
             .child(div().flex().flex_wrap().gap(px(6.)).children(pin_token_btns))
-            .children(pin_editor_row)
-            .into_any_element(),
+            .children(pin_editor_row),
         section_card(theme)
             .child(card_title("Preset packs and reset", theme))
             .child(setting_row(
@@ -1174,7 +1199,7 @@ pub(super) fn render_appearance_extra_cards(
                                     Ok(json) => {
                                         cx.write_to_clipboard(ClipboardItem::new_string(json));
                                         this.controller
-                                            .update(cx, |c, cx| c.show_toast("Appearance pack copied", cx));
+                                            .update(cx, |c, cx| c.show_toast("Copied appearance pack", cx));
                                     }
                                     Err(e) => {
                                         this.controller.update(cx, |c, cx| {
@@ -1229,7 +1254,6 @@ pub(super) fn render_appearance_extra_cards(
                     },
                 )),
                 theme,
-            ))
-            .into_any_element(),
+            )),
     ]
 }

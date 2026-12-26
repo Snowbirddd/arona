@@ -1,5 +1,6 @@
 //! Minimalist Arona New Tab Page rendered inside the content viewport when no live tab is active.
 
+use arona_ui_kit::motion::{Tactile as _, glide, glide_scope};
 use crate::theme_util::spx;
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
@@ -165,6 +166,7 @@ pub fn render_new_tab_page(
         .focus_handle(cx)
         .is_focused(window);
     let search_pill = div()
+        .id("ntp-search-pill")
         .w_full()
         .flex()
         .items_center()
@@ -179,6 +181,7 @@ pub fn render_new_tab_page(
             subtle_white(0.10)
         })
         .bg(hex_rgba(theme.surface_bg, (0.85 * crate::theme_util::surface_alphas().3).clamp(0.14, 0.85)))
+        .eased()
         .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
             let m = &ev.keystroke.modifiers;
             if (m.control || m.platform)
@@ -201,12 +204,12 @@ pub fn render_new_tab_page(
 
     // 3. Favorites quick-launch row (up to 8 borderless softly-filled rounded tiles).
     let favorites_section = (!favorites.is_empty()).then(|| {
-        let tiles: Vec<AnyElement> = favorites
+        let tiles: Vec<_> = favorites
             .into_iter()
             .map(|(tid, url, title, icon)| {
                 let tile_label = SharedString::from(title.clone());
                 let tooltip_text = format!("{title} — {}", display_host(&url));
-                div()
+                let tile = div()
                     .id(SharedString::from(format!("ntp-fav-{}", tid.0)))
                     .flex()
                     .flex_col()
@@ -218,13 +221,13 @@ pub fn render_new_tab_page(
                     .py(px(10.))
                     .rounded_xl()
                     .bg(subtle_white(0.045))
-                    .cursor_pointer()
                     .hover(|s| s.bg(subtle_white(0.10)))
                     .tooltip(text_tooltip(
                         tooltip_text,
                         theme.sidebar_bg,
                         theme.text_primary,
                     ))
+                    .tactile()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.controller
                             .update(cx, |c, cx| c.activate_tab(tid, cx));
@@ -238,25 +241,27 @@ pub fn render_new_tab_page(
                             .text_color(hex_rgba(theme.text_primary, 0.82))
                             .truncate()
                             .child(tile_label),
-                    )
-                    .into_any_element()
+                    );
+                glide(tid.0, tile)
             })
             .collect();
 
-        div()
-            .w_full()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_center()
-            .gap(px(8.))
-            .children(tiles)
-            .into_any_element()
+        div().w_full().child(glide_scope(
+            "ntp-tiles",
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .children(tiles),
+        ))
     });
 
     // 4. Recent history section (up to 5 clean recent history items).
     let history_section = (!recent_history.is_empty()).then(|| {
-        let rows: Vec<AnyElement> = recent_history
+        let rows: Vec<_> = recent_history
             .into_iter()
             .enumerate()
             .map(|(idx, (url, title, icon))| {
@@ -264,7 +269,7 @@ pub fn render_new_tab_page(
                 let title_ss = SharedString::from(title.clone());
                 let host_ss = SharedString::from(host);
                 let nav_url = url.clone();
-                div()
+                let row = div()
                     .id(SharedString::from(format!("ntp-hist-{idx}")))
                     .w_full()
                     .flex()
@@ -274,8 +279,8 @@ pub fn render_new_tab_page(
                     .px(px(12.))
                     .py(px(7.))
                     .rounded_lg()
-                    .cursor_pointer()
                     .hover(|s| s.bg(subtle_white(0.07)))
+                    .tactile()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         let target = nav_url.clone();
                         this.controller
@@ -307,27 +312,29 @@ pub fn render_new_tab_page(
                             .text_color(hex_rgba(theme.text_muted, 0.68))
                             .truncate()
                             .child(host_ss),
-                    )
-                    .into_any_element()
+                    );
+                glide(url, row)
             })
             .collect();
 
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(
-                div()
-                    .px(px(12.))
-                    .pb(px(4.))
-                    .text_size(spx(11.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(hex_rgba(theme.text_muted, 0.65))
-                    .child("Recent"),
-            )
-            .children(rows)
-            .into_any_element()
+        div().w_full().child(glide_scope(
+            "ntp-rows",
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .px(px(12.))
+                        .pb(px(4.))
+                        .text_size(spx(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(hex_rgba(theme.text_muted, 0.65))
+                        .child("Recent"),
+                )
+                .children(rows),
+        ))
     });
 
     // 5. Quiet keyboard-shortcut footer hints.
@@ -338,7 +345,7 @@ pub fn render_new_tab_page(
         .child("Ctrl+T Command Bar · Ctrl+S Sidebar · Ctrl+Shift+B Top Bar · Ctrl+, Settings");
 
     // Full-viewport centered vertical stack with generous breathing room.
-    div()
+    let page = div()
         .flex_1()
         .w_full()
         .h_full()
@@ -358,11 +365,12 @@ pub fn render_new_tab_page(
                 .flex_col()
                 .items_center()
                 .gap(px(22.))
-                .child(header)
-                .child(search_pill)
-                .when_some(favorites_section, |d, el| d.child(el))
-                .when_some(history_section, |d, el| d.child(el))
-                .when(show_hint, |d| d.child(footer)),
-        )
-        .into_any_element()
+                .child(glide("ntp-header", header))
+                .child(glide("ntp-search", search_pill))
+                .when_some(favorites_section, |d, el| d.child(glide("ntp-favorites", el)))
+                .when_some(history_section, |d, el| d.child(glide("ntp-history", el)))
+                .when(show_hint, |d| d.child(glide("ntp-hint", footer))),
+        );
+    // Around the whole page: the centered column itself moves when a section grows.
+    glide_scope("ntp", page).into_any_element()
 }

@@ -1,13 +1,14 @@
 //! Floating MRU visual tab switcher popup (`Ctrl+Tab`) rendered in its own `WindowKind::PopUp` HWND.
 
-use crate::theme_util::{spx, tween};
+use arona_ui_kit::motion::{Tactile as _, arrive, leave};
+use crate::theme_util::spx;
 use crate::theme_util::ink;
 use std::sync::Arc;
 use std::time::Instant;
 
 use arona_core::{SpaceId, TabId};
 use gpui::{
-    AnimationExt, App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle,
+    App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle,
     Focusable, FontWeight, Image, InteractiveElement, KeyDownEvent, MouseButton, ObjectFit,
     ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, WindowHandle, div, img, point, prelude::*, px, size, transparent_black,
@@ -153,9 +154,15 @@ impl TabSwitcherWindow {
             self.controller.update(cx, |ctrl, cx| ctrl.dismiss_inline_overlay(cx));
             return;
         }
-        let main_h = self.controller.read(cx).main_window_handle;
+        let my_handle = window.window_handle();
+        let main_h = self.controller.update(cx, |ctrl, _| {
+            if ctrl.tab_switcher_window.map(gpui::AnyWindowHandle::from) == Some(my_handle) {
+                ctrl.tab_switcher_window = None;
+            }
+            ctrl.main_window_handle
+        });
         let ctrl_entity = self.controller.clone();
-        window.remove_window();
+        leave(window, cx, refocus_main && main_h.is_some(), |_, _| {});
         if refocus_main && let Some(h) = main_h {
             cx.spawn(async move |_, cx| {
                 let _ = cx.update(|cx| {
@@ -227,7 +234,6 @@ impl Render for TabSwitcherWindow {
                     .px(px(10.))
                     .rounded_lg()
                     .flex_shrink_0()
-                    .cursor_pointer()
                     .when(is_selected, |d| {
                         d.bg(hex_rgba(accent, 0.16))
                             .border_1()
@@ -244,6 +250,7 @@ impl Render for TabSwitcherWindow {
                             cx.notify();
                         }
                     }))
+                    .tactile()
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.selected = idx;
                         this.confirm(window, cx);
@@ -356,6 +363,9 @@ impl Render for TabSwitcherWindow {
             .id("tab-switcher-root")
             .track_focus(&self.focus_handle)
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.closing {
+                    return;
+                }
                 match ev.keystroke.key.as_str() {
                     "tab" => {
                         if ev.keystroke.modifiers.shift {
@@ -390,7 +400,7 @@ impl Render for TabSwitcherWindow {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.close(true, window, cx)),
             )
-            .child(
+            .child(arrive(
                 orbit_floating_glass(
                     div()
                         .flex()
@@ -469,16 +479,11 @@ impl Render for TabSwitcherWindow {
                             .text_xs()
                             .text_color(hex_rgba(ink(0x8A8F9E, true), 0.90))
                             .child("Tab / Arrows Cycle  ·  Enter Switch  ·  Esc Cancel"),
-                    )
-                    .with_animation(
-                        "tab-switcher-enter",
-                        tween(arona_motion::Tween::Panel),
-                        |el, delta| {
-                            el.mt(px((1.0 - delta) * -9.0))
-                                .opacity(delta.clamp(0.0, 1.0))
-                        },
                     ),
-            )
+                "tab-switcher-enter",
+                arona_motion::Tween::Panel,
+                9.0,
+            ))
     }
 }
 

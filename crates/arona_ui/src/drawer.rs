@@ -2,6 +2,7 @@
 //! Boost Studio (CSS/JS/Tint/Element Zapper + Userscripts), Adblock Shield,
 //! Space & Profile Customizer (8 live palettes), and Library (Archive/History/Downloads).
 
+use arona_ui_kit::motion::{Tactile as _, glide, glide_scope};
 use crate::theme_util::{spx, tween};
 
 use arona_core::url_util::display_host;
@@ -33,6 +34,8 @@ pub struct DrawerInputs {
     pub userscript_name: Entity<TextField>,
     pub userscript_pattern: Entity<TextField>,
     pub userscript_js: Entity<TextField>,
+    /// Stays while the drawer closes, so it leaves with the panel it was showing.
+    last_tab: DrawerTab,
 }
 
 impl DrawerInputs {
@@ -49,6 +52,7 @@ impl DrawerInputs {
             userscript_pattern: cx
                 .new(|cx| TextField::new("*.example.com or *", false, window, cx)),
             userscript_js: cx.new(|cx| TextField::new("// Userscript JS", true, window, cx)),
+            last_tab: DrawerTab::BoostStudio,
         }
     }
 
@@ -143,8 +147,12 @@ pub fn render_drawer(
             .active_space()
             .map(|s| s.theme.clone())
             .unwrap_or_else(|| SpaceTheme::presets()[0].clone());
-        (ctrl.active_drawer.unwrap_or(DrawerTab::BoostStudio), theme)
+        (ctrl.active_drawer, theme)
     };
+    let active_tab = win.drawer_inputs.as_mut().map_or(DrawerTab::BoostStudio, |inputs| {
+        inputs.last_tab = active_tab.unwrap_or(inputs.last_tab);
+        inputs.last_tab
+    });
     let hover_bg = subtle_white(0.08);
     // Finger-size tap targets on touch; phones get the full width so inputs aren't squeezed.
     let (touch, panel_w) = (win.touch_ui, if win.compact_ui { drawer_w } else { DRAWER_PANEL_WIDTH });
@@ -162,7 +170,6 @@ pub fn render_drawer(
             .py(px(if touch { 11. } else { 5. }))
             .rounded_md()
             .text_xs()
-            .cursor_pointer()
             .tooltip(tip(tooltip_text))
             .when(is_cur, |d| {
                 d.bg(hex_rgba(theme.accent, 0.24))
@@ -173,6 +180,7 @@ pub fn render_drawer(
                     .hover(move |s| s.bg(hover_bg))
             })
             .child(label)
+            .tactile()
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.controller.update(cx, |c, cx| {
                     c.active_drawer = Some(tab);
@@ -305,16 +313,14 @@ fn boost_pill(id: SharedString, label: SharedString, active: bool, theme: &Space
         .py_1()
         .rounded_md()
         .text_xs()
-        .cursor_pointer()
-        .when(active, |d| {
-            d.bg(hex_rgba(theme.accent, 0.28))
-                .border_1()
-                .border_color(hex_rgba(theme.accent, 0.9))
-        })
+        .border_1()
+        .border_color(hex_rgba(theme.accent, if active { 0.9 } else { 0.0 }))
+        .when(active, |d| d.bg(hex_rgba(theme.accent, 0.28)))
         .when(!active, |d| {
             d.bg(hex_rgba(theme.frame_bg, 0.7))
                 .hover(move |s| s.bg(hover_bg))
         })
+        .tactile()
         .child(label)
 }
 
@@ -343,7 +349,6 @@ fn boost_step_slider(
                 .id(SharedString::from(format!("{id}-{k}")))
                 .flex_1()
                 .h(px(12.))
-                .cursor_pointer()
                 .bg(if v == value {
                     hex_rgba(theme.accent, 1.0)
                 } else if filled {
@@ -352,6 +357,7 @@ fn boost_step_slider(
                     hex_rgba(theme.frame_bg, 0.8)
                 })
                 .hover(|s| s.bg(subtle_white(0.3)))
+                .tactile()
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     let mut nv = visual.clone();
                     set(&mut nv, v);
@@ -503,23 +509,7 @@ fn render_boost_panel(
             let host_clone = host.clone();
             let boost_css_tint = boost_css.clone();
             let boost_js_tint = boost_js.clone();
-            div()
-                .id(SharedString::from(format!("tint-{i}")))
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .text_xs()
-                .cursor_pointer()
-                .when(active, |d| {
-                    d.bg(hex_rgba(theme.accent, 0.28))
-                        .border_1()
-                        .border_color(hex_rgba(theme.accent, 0.9))
-                })
-                .when(!active, |d| {
-                    d.bg(hex_rgba(theme.frame_bg, 0.7))
-                        .hover(move |s| s.bg(hover_bg))
-                })
-                .child(tint.label())
+            boost_pill(SharedString::from(format!("tint-{i}")), tint.label().into(), active, theme)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     let css = boost_css_tint.read(cx).text().to_owned();
                     let js = boost_js_tint.read(cx).text().to_owned();
@@ -536,7 +526,7 @@ fn render_boost_panel(
         .map(|(i, sel)| {
             let sel_clone = sel.clone();
             let host_clone = host.clone();
-            div()
+            let chip = div()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -562,7 +552,8 @@ fn render_boost_panel(
                             cx.notify();
                         });
                     })),
-                )
+                );
+            glide(SharedString::from(format!("zap-{sel}")), chip)
         })
         .collect();
 
@@ -571,7 +562,7 @@ fn render_boost_panel(
         .enumerate()
         .map(|(i, us)| {
             let uid = us.id;
-            div()
+            let row = div()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -592,10 +583,10 @@ fn render_boost_panel(
                         .items_center()
                         .gap_1()
                         .child(
-                            icon_btn(
+                            crate::theme_util::switch(
                                 SharedString::from(format!("us-toggle-{i}")),
-                                if us.enabled { "On" } else { "Off" },
-                                hover_bg,
+                                us.enabled,
+                                &theme,
                             )
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.controller.update(cx, |c, cx| {
@@ -621,7 +612,8 @@ fn render_boost_panel(
                                     });
                                 })),
                         ),
-                )
+                );
+            glide(("us-row", uid.0.as_u64_pair().0), row)
         })
         .collect();
 
@@ -649,7 +641,7 @@ fn render_boost_panel(
     let host_for_toggle = host.clone();
     let host_for_apply = host.clone();
 
-    div()
+    let top = div()
         .flex()
         .flex_col()
         .gap(px(14.))
@@ -715,7 +707,6 @@ fn render_boost_panel(
                         .justify_center()
                         .py_1p5()
                         .rounded_lg()
-                        .cursor_pointer()
                         .bg(if zap_active {
                             hex_rgba(0xec4899, 0.35)
                         } else {
@@ -733,12 +724,18 @@ fn render_boost_panel(
                         } else {
                             "Zap Page Elements"
                         })
+                        .tactile()
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.controller.update(cx, |c, cx| c.toggle_zap_mode(cx));
                         })),
                 )
                 .children(zap_chips),
-        )
+        );
+    // Everything below a list slides as one block; lists inside it glide in a scope of their own.
+    let rest = div()
+        .flex()
+        .flex_col()
+        .gap(px(14.))
         .child(
             div()
                 .flex()
@@ -767,9 +764,9 @@ fn render_boost_panel(
                 .border_1()
                 .border_color(hex_rgba(theme.accent, 0.9))
                 .text_xs()
-                .cursor_pointer()
                 .hover(|s| s.bg(hex_rgba(theme.accent, 0.45)))
                 .child("Apply Boost Live")
+                .tactile()
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     let css = boost_css_apply.read(cx).text().to_owned();
                     let js = boost_js_apply.read(cx).text().to_owned();
@@ -812,7 +809,8 @@ fn render_boost_panel(
                 )
                 .children(script_rows)
                 .when(!menu_rows.is_empty(), |d| {
-                    d.child(
+                    d.child(glide(
+                        "us-menu",
                         div()
                             .flex()
                             .flex_col()
@@ -825,10 +823,11 @@ fn render_boost_panel(
                                     .child("Script Actions"),
                             )
                             .children(menu_rows),
-                    )
+                    ))
                 }),
-        )
-        .into_any_element()
+        );
+    let rest = glide("dr-boost-rest", div().child(glide_scope("dr-boost-below", rest)));
+    glide_scope("dr-boost", top.child(rest)).into_any_element()
 }
 
 fn render_adblock_panel(
@@ -860,7 +859,7 @@ fn render_adblock_panel(
         .iter()
         .enumerate()
         .map(|(i, rule)| {
-            div()
+            let row = div()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -884,7 +883,8 @@ fn render_adblock_panel(
                             });
                         }),
                     ),
-                )
+                );
+            glide(SharedString::from(rule.clone()), row)
         })
         .collect();
 
@@ -909,7 +909,7 @@ fn render_adblock_panel(
         })
         .collect();
 
-    div()
+    let top = div()
         .flex()
         .flex_col()
         .gap(px(14.))
@@ -933,15 +933,7 @@ fn render_adblock_panel(
                         ),
                 )
                 .child(
-                    icon_btn(
-                        "ab-global-toggle",
-                        if profile_enabled { "On" } else { "Off" },
-                        hover_bg,
-                    )
-                    .bg(hex_rgba(
-                        if profile_enabled { theme.accent } else { theme.frame_bg },
-                        0.3,
-                    ))
+                    crate::theme_util::switch("ab-global-toggle", profile_enabled, &theme)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.controller.update(cx, |c, cx| {
                             let pid = c.data.active_profile().id;
@@ -1003,7 +995,11 @@ fn render_adblock_panel(
                         })),
                 )
                 .children(rule_rows),
-        )
+        );
+    let rest = div()
+        .flex()
+        .flex_col()
+        .gap(px(14.))
         .child(hairline(theme.border))
         .child(
             div()
@@ -1012,8 +1008,8 @@ fn render_adblock_panel(
                 .gap(px(6.))
                 .child(div().text_xs().text_color(hex_rgba(theme.text_muted, 1.0)).child("Recent Blocked Requests"))
                 .children(log_rows),
-        )
-        .into_any_element()
+        );
+    glide_scope("dr-shield", top.child(glide("dr-shield-rest", rest))).into_any_element()
 }
 
 fn render_space_panel(
@@ -1058,7 +1054,6 @@ fn render_space_panel(
                 .px(px(10.))
                 .py(px(6.))
                 .rounded_lg()
-                .cursor_pointer()
                 .bg(hex_rgba(preset.sidebar_bg, 0.95))
                 .border_1()
                 .border_color(if is_cur {
@@ -1069,6 +1064,7 @@ fn render_space_panel(
                 .text_color(hex_rgba(preset.text_primary, 1.0))
                 .child(div().w(px(10.)).h(px(10.)).rounded_full().bg(hex_rgba(preset.accent, 1.0)))
                 .child(div().text_xs().child(SharedString::from(labels[i].clone())))
+                .tactile()
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     let rgb = theme_color_for_target(&p_clone, this.color_picker_target);
                     this.color_picker_hsv = rgb_to_hsv(rgb);
@@ -1210,7 +1206,6 @@ fn render_space_panel(
                         .w_full()
                         .h(spx(32.))
                         .rounded_lg()
-                        .cursor_pointer()
                         .bg(hex_rgba(0xef4444, 0.14))
                         .border_1()
                         .border_color(hex_rgba(0xef4444, 0.35))
@@ -1220,6 +1215,7 @@ fn render_space_panel(
                         .gap(px(6.))
                         .child(ctrl_svg(Icon::Close, 12.0, hex_rgba(0xfca5a5, 1.0)))
                         .child("Remove Space")
+                        .tactile()
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.controller.update(cx, |c, cx| c.delete_space(sid, cx));
                         })),
@@ -1241,11 +1237,11 @@ fn render_library_panel(
 
     let hist_rows: Vec<_> = history
         .into_iter()
-        .enumerate()
-        .map(|(i, item)| {
+        .map(|item| {
             let url = item.url.clone();
-            div()
-                .id(SharedString::from(format!("lib-hist-{i}")))
+            let id = SharedString::from(format!("{} {url}", item.visited_at.timestamp_micros()));
+            let row = div()
+                .id("lib-hist")
                 .flex()
                 .items_center()
                 .justify_between()
@@ -1253,7 +1249,6 @@ fn render_library_panel(
                 .py(px(6.))
                 .rounded_lg()
                 .bg(hex_rgba(theme.frame_bg, 0.6))
-                .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
                 .text_xs()
                 .child(
@@ -1263,27 +1258,30 @@ fn render_library_panel(
                         item.title
                     })),
                 )
+                .tactile()
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.controller
                         .update(cx, |c, cx| c.open_url_in_new_tab(url.clone(), true, cx));
-                }))
+                }));
+            glide(id, div().child(row))
         })
         .collect();
 
     let dl_rows: Vec<_> = downloads
         .into_iter()
         .map(|dl| {
-            div()
+            let row = div()
                 .px(px(10.))
                 .py(px(6.))
                 .rounded_lg()
                 .bg(hex_rgba(theme.frame_bg, 0.6))
                 .text_xs()
-                .child(SharedString::from(dl.filename))
+                .child(SharedString::from(dl.filename));
+            glide(("lib-dl", dl.id.as_u64_pair().0), row)
         })
         .collect();
 
-    div()
+    let top = div()
         .flex()
         .flex_col()
         .gap(px(14.))
@@ -1318,7 +1316,11 @@ fn render_library_panel(
                         ),
                 )
                 .children(hist_rows),
-        )
+        );
+    let rest = div()
+        .flex()
+        .flex_col()
+        .gap(px(14.))
         .child(hairline(theme.border))
         .child(
             div()
@@ -1340,6 +1342,7 @@ fn render_library_panel(
                         ),
                 )
                 .children(dl_rows),
-        )
-        .into_any_element()
+        );
+    let rest = glide("dr-lib-rest", div().child(glide_scope("dr-lib-downloads", rest)));
+    glide_scope("dr-lib", top.child(rest)).into_any_element()
 }

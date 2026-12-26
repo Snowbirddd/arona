@@ -1,5 +1,6 @@
 //! Full-viewport Linear-styled Downloads Page (`arona://downloads`, `Ctrl+J`).
 
+use arona_ui_kit::motion::{Tactile as _, glide, glide_scope};
 use crate::theme_util::spx;
 use crate::theme_util::ink;
 use std::collections::HashMap;
@@ -11,7 +12,7 @@ use arona_core::{DownloadEntry, DownloadStatus, SpaceTheme};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, ElementId, Entity, InteractiveElement, ParentElement,
+    AnimationExt, AnyElement, ClickEvent, Context, Div, ElementId, Entity, InteractiveElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px,
 };
 
@@ -204,20 +205,8 @@ pub fn render_downloads_page(
                 .px(px(10.))
                 .rounded_md()
                 .text_xs()
-                .cursor_pointer()
                 .when(active, |d| {
-                    d.bg(subtle_white(0.08))
-                        .text_color(hex_rgba(ink(0xF5F6FA, false), 1.0))
-                        .child(
-                            div()
-                                .absolute()
-                                .left(px(0.))
-                                .top(px(6.))
-                                .w(px(2.))
-                                .h(spx(16.))
-                                .rounded_full()
-                                .bg(hex_rgba(theme.accent, 0.95)),
-                        )
+                    d.bg(subtle_white(0.08)).text_color(hex_rgba(ink(0xF5F6FA, false), 1.0))
                 })
                 .when(!active, |d| {
                     d.text_color(hex_rgba(ink(0x8A8F9E, true), 0.96))
@@ -225,36 +214,57 @@ pub fn render_downloads_page(
                 })
                 .child(
                     div()
+                        .id("mark")
+                        .absolute()
+                        .left(px(0.))
+                        .top(px(6.))
+                        .w(px(2.))
+                        .h(spx(16.))
+                        .rounded_full()
+                        .bg(hex_rgba(theme.accent, 0.95))
+                        .opacity(if active { 1.0 } else { 0.0 })
+                        .eased(),
+                )
+                .child(
+                    div()
                         .flex()
                         .items_center()
                         .gap(px(8.))
                         .child(
                             div()
+                                .id("icon")
                                 .w(px(14.))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .opacity(if active { 0.95 } else { 0.65 })
-                                .child(ctrl_svg(
-                                    f.icon(),
-                                    12.,
-                                    hex_rgba(if active { ink(0xF5F6FA, false) } else { ink(0x8A8F9E, true) }, 1.0),
-                                )),
+                                .eased()
+                                .child(
+                                    ctrl_svg(
+                                        f.icon(),
+                                        12.,
+                                        hex_rgba(if active { ink(0xF5F6FA, false) } else { ink(0x8A8F9E, true) }, 1.0),
+                                    )
+                                    .id("glyph")
+                                    .eased(),
+                                ),
                         )
                         .child(f.label()),
                 )
-                .when(cnt > 0, |d| {
-                    d.child(
-                        div()
-                            .px(px(6.))
-                            .py(px(1.))
-                            .rounded_full()
-                            .bg(subtle_white(0.07))
-                            .text_size(spx(10.))
-                            .text_color(hex_rgba(ink(0x9BA1B0, true), 0.92))
-                            .child(cnt.to_string()),
-                    )
-                })
+                .child(
+                    div()
+                        .id("count")
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded_full()
+                        .bg(subtle_white(0.07))
+                        .text_size(spx(10.))
+                        .text_color(hex_rgba(ink(0x9BA1B0, true), 0.92))
+                        .opacity(if cnt > 0 { 1.0 } else { 0.0 })
+                        .eased()
+                        .child(cnt.to_string()),
+                )
+                .tactile()
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.controller.update(cx, |c, cx| {
                         c.downloads_filter = f;
@@ -428,35 +438,38 @@ pub fn render_downloads_page(
     };
     let item_cards: Vec<AnyElement> = if filtered.is_empty() {
         vec![
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(6.))
-                .py(px(42.))
-                .px(px(20.))
-                .rounded_lg()
-                .bg(hex_rgba(linear_card(), crate::theme_util::surface_alphas().3))
-                .border_1()
-                .border_color(subtle_white(0.07))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(hex_rgba(ink(0xC8CDD8, true), 0.92))
-                        .child(if query_is_empty {
-                            "No downloads here yet"
-                        } else {
-                            "No downloads match your filter"
-                        }),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(hex_rgba(ink(0x6B7080, true), 0.9))
-                        .child("Files you download in Arona appear here with live progress and quick actions."),
-                )
-                .into_any_element(),
+            glide(
+                "dl-empty",
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.))
+                    .py(px(42.))
+                    .px(px(20.))
+                    .rounded_lg()
+                    .bg(hex_rgba(linear_card(), crate::theme_util::surface_alphas().3))
+                    .border_1()
+                    .border_color(subtle_white(0.07))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(hex_rgba(ink(0xC8CDD8, true), 0.92))
+                            .child(if query_is_empty {
+                                "No downloads here yet"
+                            } else {
+                                "No downloads match your filter"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(hex_rgba(ink(0x6B7080, true), 0.9))
+                            .child("Files you download in Arona appear here with live progress and quick actions."),
+                    ),
+            )
+            .into_any_element(),
         ]
     } else {
         // ponytail: render only the newest MAX_DOWNLOAD_CARDS; use search to reach older ones.
@@ -472,6 +485,7 @@ pub fn render_downloads_page(
                 let has_path = !save_path.is_empty();
                 // Cached; the Open / Show in Folder handlers still check the disk on click.
                 let file_exists = file_exists[i];
+                let i = dl_id;
                 let host = display_host(&dl.url);
                 let time_str = format_timestamp(dl.started_at);
 
@@ -528,7 +542,7 @@ pub fn render_downloads_page(
                 let path_for_reveal = save_path;
                 let url_for_copy = url;
 
-                div()
+                let card = div()
                     .id(SharedString::from(format!("dl-card-{i}")))
                     .flex()
                     .flex_col()
@@ -593,6 +607,7 @@ pub fn render_downloads_page(
                                                     )
                                                     .child(
                                                         div()
+                                                            .id("status")
                                                             .flex_none()
                                                             .px(px(6.))
                                                             .py(px(1.))
@@ -600,6 +615,7 @@ pub fn render_downloads_page(
                                                             .bg(hex_rgba(status_col, 0.16))
                                                             .text_size(spx(10.))
                                                             .text_color(hex_rgba(status_col, 0.98))
+                                                            .eased()
                                                             .child(SharedString::from(status_label)),
                                                     ),
                                             )
@@ -624,7 +640,8 @@ pub fn render_downloads_page(
                                         |d| {
                                             let cid = cef_id.unwrap_or(0);
                                             let paused = dl.paused;
-                                            d.child(
+                                            d.child(glide(
+                                                "pause",
                                                 pill_btn(
                                                     SharedString::from(format!("dl-pause-{i}")),
                                                     if paused { "Resume" } else { "Pause" },
@@ -638,8 +655,9 @@ pub fn render_downloads_page(
                                                         });
                                                     },
                                                 )),
-                                            )
-                                            .child(
+                                            ))
+                                            .child(glide(
+                                                "cancel",
                                                 pill_btn(
                                                     SharedString::from(format!("dl-cancel-{i}")),
                                                     "Cancel",
@@ -653,14 +671,15 @@ pub fn render_downloads_page(
                                                         });
                                                     },
                                                 )),
-                                            )
+                                            ))
                                         },
                                     )
                                     .when(
                                         dl.status == DownloadStatus::Completed && file_exists,
                                         |d| {
                                             let open_p = path_for_open.clone();
-                                            d.child(
+                                            d.child(glide(
+                                                "open",
                                                 pill_btn(
                                                     SharedString::from(format!("dl-open-{i}")),
                                                     "Open",
@@ -675,12 +694,13 @@ pub fn render_downloads_page(
                                                         });
                                                     },
                                                 )),
-                                            )
+                                            ))
                                         },
                                     )
                                     .when(has_path, |d| {
                                         let rev_p = path_for_reveal.clone();
-                                        d.child(
+                                        d.child(glide(
+                                            "show",
                                             pill_btn(
                                                 SharedString::from(format!("dl-show-{i}")),
                                                 "Show in Folder",
@@ -695,7 +715,7 @@ pub fn render_downloads_page(
                                                     });
                                                 },
                                             )),
-                                        )
+                                        ))
                                     })
                                     .when(!url_for_copy.is_empty(), |d| {
                                         let copy_u = url_for_copy.clone();
@@ -733,8 +753,9 @@ pub fn render_downloads_page(
                                     ),
                             ),
                     )
-                    .when(dl.status == DownloadStatus::InProgress, |d| {
-                        d.child(
+                    .when(dl.status == DownloadStatus::InProgress && dl.total_bytes > 0, |d| {
+                        d.child(glide(
+                            "bar",
                             div()
                                 .w_full()
                                 .h(px(3.))
@@ -746,15 +767,16 @@ pub fn render_downloads_page(
                                         .h_full()
                                         .rounded_full()
                                         .bg(hex_rgba(theme.accent, 0.95))
-                                        .w(gpui::relative(if dl.total_bytes > 0 {
-                                            progress_ratio.max(0.03)
-                                        } else {
-                                            0.35
-                                        })),
+                                        .with_spring(
+                                            "fill",
+                                            crate::theme_util::spring_to(arona_motion::SpringToken::Reveal, progress_ratio.max(0.03)),
+                                            |el, w| el.w(gpui::relative(w.clamp(0.0, 1.0))),
+                                        ),
                                 ),
-                        )
-                    })
-                    .into_any_element()
+                        ))
+                    });
+                // The card's own parts move inside a scope of their own, apart from the card's slide.
+                glide(dl_id, div().child(glide_scope("parts", card))).into_any_element()
             })
             .collect()
     };
@@ -830,7 +852,17 @@ pub fn render_downloads_page(
                                 ),
                         )
                         .child(search_input)
-                        .child(div().flex().flex_col().gap(px(8.)).children(item_cards)),
+                        // Another filter is another list: it fades in as a whole.
+                        .child(glide_scope(
+                            "dl-lists",
+                            glide(
+                                ("dl-list", filter as usize),
+                                div().child(glide_scope(
+                                    "dl-cards",
+                                    div().flex().flex_col().gap(px(8.)).children(item_cards),
+                                )),
+                            ),
+                        )),
                 ),
         )
         .into_any_element()

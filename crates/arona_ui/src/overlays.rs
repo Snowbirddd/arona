@@ -2,6 +2,8 @@
 //! Android draws instead of OS popup windows (`ctrl.inline_overlay`). Every box stays inside the
 //! safe area and above the soft keyboard (`content_frame::safe_insets`).
 
+use arona_motion::Tween;
+use arona_ui_kit::motion::{Tactile as _, arrive};
 use arona_core::url_util::{display_host, is_internal_page_url};
 use arona_core::{BrowserAction, SpaceTheme};
 use gpui::{
@@ -117,7 +119,7 @@ pub fn render_mobile_bar(win: &BrowserWindow, theme: &SpaceTheme, cx: &mut Conte
                 .pr(px(12.))
                 .rounded(px(20.))
                 .bg(rgba(glass_fill()))
-                .cursor_pointer()
+                .tactile()
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.controller.update(cx, |c, cx| {
                         let cur = c.data.active_tab().map(|t| t.url.clone()).unwrap_or_default();
@@ -133,6 +135,7 @@ pub fn render_mobile_bar(win: &BrowserWindow, theme: &SpaceTheme, cx: &mut Conte
                         .justify_center()
                         .w(px(40.))
                         .h(px(40.))
+                        .tactile()
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, ev: &MouseDownEvent, _, cx| {
@@ -163,7 +166,7 @@ pub fn render_mobile_bar(win: &BrowserWindow, theme: &SpaceTheme, cx: &mut Conte
                 .justify_center()
                 .w(px(44.))
                 .h(px(44.))
-                .cursor_pointer()
+                .tactile()
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.controller.update(cx, |c, cx| c.open_or_step_tab_switcher(0, cx))
                 }))
@@ -226,12 +229,11 @@ fn render_mobile_menu(win: &BrowserWindow, theme: &SpaceTheme, window: &Window, 
             .px(px(14.))
             .h(px(row_h))
             .rounded(px(10.))
-            .cursor_pointer()
             .hover(|s| s.bg(subtle_white(0.08)))
-            .active(|s| s.bg(subtle_white(0.14)))
             .child(ctrl_svg(icon, 16.0, text))
             .child(div().flex_1().text_size(spx(14.)).text_color(text).child(label))
             .when(label == "Desktop Site" && desktop, |d| d.child(ctrl_svg(Icon::Check, 16.0, text)))
+            .tactile()
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.controller.update(cx, move |ctrl, cx| {
                     ctrl.set_mobile_menu_open(false, cx);
@@ -239,7 +241,7 @@ fn render_mobile_menu(win: &BrowserWindow, theme: &SpaceTheme, window: &Window, 
                 });
             }))
     }).collect::<Vec<_>>();
-    div()
+    let sheet = div()
         .absolute()
         .inset_0()
         .child(backdrop("mb-menu-dim", rgba(0x00000044), |this, cx| {
@@ -259,8 +261,8 @@ fn render_mobile_menu(win: &BrowserWindow, theme: &SpaceTheme, window: &Window, 
                     .overflow_y_scroll()
                     .children(rows),
             ),
-        )
-        .into_any_element()
+        );
+    arrive(sheet, "mb-menu-in", Tween::Enter, 0.0)
 }
 
 /// Phone panels that slide over the page: the More sheet, sidebar and drawer.
@@ -285,7 +287,7 @@ pub fn render_mobile_panels(
     if drawer_open {
         let w = (vp_w - l - r).max(260.0);
         let drawer = crate::drawer::render_drawer(win, w, window, cx);
-        out.push(
+        out.push(arrive(
             div()
                 .absolute()
                 .inset_0()
@@ -298,14 +300,16 @@ pub fn render_mobile_panels(
                     }),
                     cx,
                 ))
-                .child(div().absolute().top(px(t)).bottom(px(b)).left(px(l)).w(px(w)).occlude().child(drawer))
-                .into_any_element(),
-        );
+                .child(div().absolute().top(px(t)).bottom(px(b)).left(px(l)).w(px(w)).occlude().child(drawer)),
+            "mb-drawer-in",
+            Tween::Enter,
+            0.0,
+        ));
     }
     if sidebar_open {
         let w = win.sidebar_open_w;
         let sidebar = crate::sidebar::render_sidebar(win, w, toast_alpha, accent, theme, false, cx);
-        out.push(
+        out.push(arrive(
             div()
                 .absolute()
                 .inset_0()
@@ -329,9 +333,11 @@ pub fn render_mobile_panels(
                         .bg(hex_rgba(theme.sidebar_bg, 1.0))
                         .occlude()
                         .child(sidebar),
-                )
-                .into_any_element(),
-        );
+                ),
+            "mb-sidebar-in",
+            Tween::Enter,
+            0.0,
+        ));
     }
     if win.controller.read(cx).mobile_menu_open {
         out.push(render_mobile_menu(win, theme, window, cx));
@@ -388,7 +394,12 @@ pub fn render_inline_overlay(win: &BrowserWindow, window: &Window, cx: &mut Cont
         div()
             .absolute()
             .inset_0()
-            .child(backdrop("inline-overlay-dim", rgba(dim), dismiss_overlay, cx))
+            .child(arrive(
+                backdrop("inline-overlay-dim", rgba(dim), dismiss_overlay, cx),
+                "inline-overlay-dim-in",
+                Tween::Dim,
+                0.0,
+            ))
             .child(content)
             .into_any_element(),
     )

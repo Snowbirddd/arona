@@ -1,5 +1,3 @@
-use crate::theme_util::spx;
-use crate::theme_util::ink;
 use super::*;
 use arona_core::site_controls::{
     PixivControlPanelSettings, RedditControlPanelSettings, XControlPanelSettings, YouTubeControlPanelSettings,
@@ -41,30 +39,7 @@ fn control_toggle_row(
             .border_color(chrome().line(0.05))
             .child(row_text(label.into(), desc.into()))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_none()
-                    .min_w(px(48.))
-                    .h(spx(chrome().pill_h))
-                    .px(px(12.))
-                    .rounded(px(chrome().pill_r))
-                    .text_xs()
-                    .cursor_default()
-                    .when(on, |d| {
-                        d.bg(hex_rgba(theme.accent, 0.18))
-                            .border_1()
-                            .border_color(hex_rgba(theme.accent, 0.55))
-                            .text_color(hex_rgba(ink(0xF5F6FA, false), 1.0))
-                    })
-                    .when(!on, |d| {
-                        d.bg(hex_rgba(linear_ctrl(), 0.9))
-                            .border_1()
-                            .border_color(subtle_white(0.08))
-                            .text_color(hex_rgba(ink(0xC8CDD8, true), 0.92))
-                    })
-                    .child(if on { "On" } else { "Off" }),
+                crate::theme_util::switch(id, on, theme).cursor_default().opacity(0.5),
             ),
     )
 }
@@ -111,6 +86,8 @@ fn render_panel_section<T: 'static>(
     for (group_title, items) in groups {
         let mut card = section_card(theme)
             .when(!on, |d| d.opacity(0.55))
+            .id(*group_title)
+            .eased()
             .child(card_title(group_title, theme));
         for item in *items {
             let toggle = item.toggle;

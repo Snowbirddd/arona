@@ -4,6 +4,7 @@
 //! CEF view is reparented into this always-on-top GPUI window and injected CSS makes its largest
 //! playing `<video>` fill the viewport. Closing restores the view and removes the styles.
 
+use arona_ui_kit::motion::Tactile as _;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use arona_core::TabId;
@@ -758,10 +759,10 @@ impl Render for PipWindow {
                 .justify_center()
                 .size(px(24.))
                 .rounded_md()
-                .cursor_pointer()
                 .opacity(0.65)
                 .group_hover("pip-bar", |s| s.opacity(1.0))
                 .hover(move |s| s.bg(hover).opacity(1.0))
+                .tactile()
                 .child(svg().data(icon.svg()).size(px(14.)).text_color(hex_rgba(0xffffff, 0.95)))
         };
 

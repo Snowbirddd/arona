@@ -1,6 +1,7 @@
 //! Floating Peek (`Shift+Click`) and Mini Window (`Ctrl+Alt+N`) windows.
 
 
+use arona_ui_kit::motion::Tactile as _;
 use arona_core::TabId;
 use arona_core::url_util::{display_host, resolve_input};
 use arona_engine::{WebRect, WebViewConfig};
@@ -361,13 +362,13 @@ impl Render for PeekWindow {
                             .border_1()
                             .border_color(hex_rgba(theme.accent, 0.65))
                             .text_xs()
-                            .cursor_pointer()
                             .hover(|s| s.bg(hex_rgba(theme.accent, 0.35)))
                             .tooltip(tip("Promote to Space Tab"))
                             .child(match self.mode {
                                 PeekMode::MiniWindow => "Move to Space",
                                 PeekMode::Peek | PeekMode::ExtensionPopup => "Expand to Tab",
                             })
+                            .tactile()
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.controller.update(cx, |ctrl, cx| {
                                     ctrl.expand_peek_to_tab(tab_id, false, cx);

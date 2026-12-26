@@ -1,5 +1,6 @@
 //! Mini media player for a tab playing in the background.
 
+use arona_ui_kit::motion::Tactile as _;
 use super::*;
 
 /// Shown only for a tab that is playing, not on screen (there the page's own controls are
@@ -99,8 +100,8 @@ fn card(s: &Sb, m: MediaSnapshot, cx: &Context<BrowserWindow>) -> AnyElement {
                         .flex_1()
                         .min_w_0()
                         .overflow_hidden()
-                        .cursor_pointer()
                         .tooltip(pal.tip("Jump to Playing Tab"))
+                        .tactile()
                         .on_click(on_ctrl(cx, move |c, cx| c.activate_tab(mid, cx)))
                         .child(render_site_icon(
                             SharedString::from("mini-media-icon"),
@@ -115,14 +116,17 @@ fn card(s: &Sb, m: MediaSnapshot, cx: &Context<BrowserWindow>) -> AnyElement {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(
+                                .child(arrive(
                                     div()
                                         .line_height(spx(17.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text)
                                         .truncate()
-                                        .child(SharedString::from(m.title)),
-                                )
+                                        .child(SharedString::from(m.title.clone())),
+                                    SharedString::from(m.title),
+                                    arona_motion::Tween::Enter,
+                                    0.,
+                                ))
                                 .child(
                                     div()
                                         .text_size(spx(11.))
@@ -178,10 +182,15 @@ fn card(s: &Sb, m: MediaSnapshot, cx: &Context<BrowserWindow>) -> AnyElement {
                         .hover(|s| s.opacity(0.85))
                         .active(move |s| s.bg(pal.accent))
                         .tooltip(pal.tip("Pause / Play"))
-                        .child(icon(
-                            if m.playing { Icon::Pause } else { Icon::Play },
-                            16.0,
-                            pal.on_accent,
+                        .child(arrive(
+                            icon(
+                                if m.playing { Icon::Pause } else { Icon::Play },
+                                16.0,
+                                pal.on_accent,
+                            ),
+                            if m.playing { "playing" } else { "paused" },
+                            arona_motion::Tween::Fade,
+                            0.,
                         ))
                         .on_click(on_ctrl(cx, move |c, cx| c.media_toggle_play_pause(mid, cx))),
                 )
@@ -192,14 +201,19 @@ fn card(s: &Sb, m: MediaSnapshot, cx: &Context<BrowserWindow>) -> AnyElement {
                         .hover(move |s| s.bg(pal.guide))
                         .active(move |s| s.bg(pal.guide))
                         .tooltip(pal.tip(if m.muted { "Unmute Tab" } else { "Mute Tab" }))
-                        .child(icon(
-                            if m.muted {
-                                Icon::VolumeOff
-                            } else {
-                                Icon::VolumeOn
-                            },
-                            16.0,
-                            pal.text,
+                        .child(arrive(
+                            icon(
+                                if m.muted {
+                                    Icon::VolumeOff
+                                } else {
+                                    Icon::VolumeOn
+                                },
+                                16.0,
+                                pal.text,
+                            ),
+                            if m.muted { "muted" } else { "audible" },
+                            arona_motion::Tween::Fade,
+                            0.,
                         ))
                         .on_click(on_ctrl(cx, move |c, cx| c.toggle_mute_tab(mid, cx))),
                 )

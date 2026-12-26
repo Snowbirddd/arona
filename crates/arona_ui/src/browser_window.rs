@@ -29,6 +29,7 @@ use windows::Win32::{
     },
 };
 
+use crate::ActivePage;
 use crate::color_picker::{ColorTarget, format_hex_color, parse_hex_color, rgb_to_hsv};
 use crate::content_frame::{
     bezel_pad, fit_sidebar, live_page_w, mobile_bars, render_content_body, render_top_bar,
@@ -65,9 +66,15 @@ pub struct BrowserWindow {
     pub cached_inline_peek_visual: Option<crate::inline_peek::ClosingPeekVisual>,
     pub closing_inline_peek: Option<crate::inline_peek::ClosingPeekVisual>,
     pub closing_inline_peek_expanding: bool,
+    /// `inline_peek_spring` value when Peek began to expand: a card still opening grows from there.
+    peek_expand_from: f32,
     pub last_active_tab_id: Option<TabId>,
     /// Whether Settings/Downloads was open on the previous layout pass, so leaving it animates the tab switch.
     pub last_was_internal_open: bool,
+    /// Internal page shown on the previous layout pass (`None`: a web page), so opening one in the same tab eases in.
+    last_page: Option<ActivePage>,
+    /// The newest toast and its `toast_seq`, kept so it can fade out after `ctrl.toast` is `None`.
+    pub last_toast: Option<(String, u64)>,
     /// True while transitioning out of `CollapsedSidebar` into `SingleToolbar` so Essentials don't dip.
     pub transitioning_from_rail: bool,
     last_toolbar_layout: Option<ToolbarLayout>,
@@ -131,7 +138,6 @@ pub struct BrowserWindow {
     pub(crate) last_media_snapshot: Option<crate::sidebar::MediaSnapshot>,
     pub(crate) media_settled: Rc<Cell<bool>>,
     pub(crate) settled_folders: Rc<RefCell<HashSet<FolderId>>>,
-    pub seen_tab_ids: HashSet<TabId>,
     /// Debounce timestamp for Space switcher scroll-wheel cycling.
     pub last_space_scroll: Option<std::time::Instant>,
     pub last_space_id: Option<SpaceId>,
@@ -184,7 +190,7 @@ impl BrowserWindow {
         let main_bounds = window.bounds();
 
         // `raw` seeds the colour editor (stored colours); everything drawn uses the resolved `theme`.
-        let (start_background_loops, sidebar_w, sidebar_collapsed, hide_top_bar, toolbar_layout, raw, theme) = {
+        let (start_background_loops, sidebar_w, sidebar_collapsed, auto_hide, toolbar_layout, raw, theme) = {
             let ctrl = controller.read(cx);
             let raw = ctrl.data.active_space().map_or_else(|| arona_core::SpaceTheme::presets()[0].clone(), |s| s.theme.clone());
             set_tokens(resolve(&ctrl.data, ctrl.data.active_space_id));
@@ -193,7 +199,7 @@ impl BrowserWindow {
                 ctrl.main_window_handle.is_none(),
                 tok(|t| t.sidebar_w),
                 ctrl.data.sidebar_collapsed,
-                layout == ToolbarLayout::SingleToolbar,
+                ctrl.data.top_bar_auto_hides(),
                 layout,
                 raw,
                 active_theme(&ctrl.data),
@@ -207,8 +213,8 @@ impl BrowserWindow {
         } else {
             sidebar_w
         };
-        let init_top_bar = if hide_top_bar { 0.0 } else { top_chrome_h() };
-        let init_toolbar_mode = if hide_top_bar { 0.0 } else { 1.0 };
+        let init_top_bar = if auto_hide { 0.0 } else { top_chrome_h() };
+        let init_toolbar_mode = if toolbar_layout == ToolbarLayout::SingleToolbar { 0.0 } else { 1.0 };
         let init_multiple_mode = if toolbar_layout == ToolbarLayout::MultipleToolbars {
             1.0
         } else {
@@ -446,7 +452,10 @@ impl BrowserWindow {
             })
             .detach();
 
-            controller.update(cx, |c, cx| c.check_filter_lists_on_startup(cx));
+            controller.update(cx, |c, cx| {
+                c.check_filter_lists_on_startup(cx);
+                c.apply_global_hotkey(cx);
+            });
 
             // 2. Low-frequency periodic idle tab hibernation (15m) & dirty save (every 60s)
             let ctrl_timer = controller.downgrade();
@@ -581,8 +590,11 @@ impl BrowserWindow {
             cached_inline_peek_visual: None,
             closing_inline_peek: None,
             closing_inline_peek_expanding: false,
+            peek_expand_from: 1.0,
             last_active_tab_id: None,
             last_was_internal_open: false,
+            last_page: None,
+            last_toast: None,
             transitioning_from_rail: false,
             last_toolbar_layout: None,
             frame_bg_spring: ColorSpring::from_hex(theme.frame_bg, SpringPreset::SpaceSwipe),
@@ -636,7 +648,6 @@ impl BrowserWindow {
             last_media_snapshot: None,
             media_settled: Rc::new(Cell::new(false)),
             settled_folders: Rc::new(RefCell::new(HashSet::new())),
-            seen_tab_ids: HashSet::new(),
             last_space_scroll: None,
             last_space_id: None,
             space_switch_seq: 0,
@@ -689,6 +700,7 @@ impl BrowserWindow {
             active_tid,
             internal_open,
             animate_tab_switch,
+            page,
         ) = {
             let ctrl = self.controller.read(cx);
             set_tokens(resolve(&ctrl.data, ctrl.data.active_space_id));
@@ -719,25 +731,39 @@ impl BrowserWindow {
                 }
                 self.last_toolbar_layout = Some(layout);
             }
-            let hide_top_bar = layout == ToolbarLayout::SingleToolbar;
-            if !hide_top_bar {
+            let auto_hide = ctrl.data.top_bar_auto_hides();
+            if !auto_hide {
                 self.top_bar_hover_reveal = false;
             }
-            let tb = if self.fullscreen || (hide_top_bar && !self.top_bar_hover_reveal) {
+            let tb = if self.fullscreen || (auto_hide && !self.top_bar_hover_reveal) {
                 0.0
             } else {
                 top_chrome_h()
             };
             self.top_bar_height_spring.set_target(tb);
             self.toolbar_mode_spring
-                .set_target(if hide_top_bar { 0.0 } else { 1.0 });
+                .set_target(if layout == ToolbarLayout::SingleToolbar { 0.0 } else { 1.0 });
             self.multiple_mode_spring
                 .set_target(if layout == ToolbarLayout::MultipleToolbars {
                     1.0
                 } else {
                     0.0
                 });
+            let page = if ctrl.settings_page_open {
+                Some(ActivePage::Settings)
+            } else if ctrl.downloads_page_open {
+                Some(ActivePage::Downloads)
+            } else if active_tab.is_some_and(|t| arona_core::url_util::is_history_url(&t.url)) {
+                Some(ActivePage::History)
+            } else if active_is_easels {
+                Some(ActivePage::Easels)
+            } else {
+                (!active_is_web).then_some(ActivePage::NewTab)
+            };
             let toast_on = ctrl.toast.is_some();
+            if let Some((msg, _)) = &ctrl.toast {
+                self.last_toast = Some((msg.clone(), ctrl.toast_seq));
+            }
             let zoomed = ctrl.data.active_tab().is_some_and(|t| (t.zoom - 1.0).abs() > 0.004);
             let zoom_on = (ctrl.zoom_badge_visible || zoomed) && !internal_open && active_is_web;
             let drag_split = if self.dragging_tab_id.is_some() && !internal_open {
@@ -757,6 +783,7 @@ impl BrowserWindow {
                 ctrl.data.active_tab_id(),
                 internal_open,
                 internal_open || !active_is_web,
+                page,
             )
         };
         // Leaving Settings/Downloads for a web tab also needs the transition.
@@ -790,7 +817,7 @@ impl BrowserWindow {
             0.0
         };
 
-        if self.last_active_tab_id != active_tid {
+        if self.last_active_tab_id != active_tid || (page.is_some() && self.last_page != page) {
             if self.last_active_tab_id.is_some() {
                 if animate_tab_switch {
                     self.tab_switch_spring.snap(0.0);
@@ -802,6 +829,7 @@ impl BrowserWindow {
             self.last_active_tab_id = active_tid;
         }
         self.last_was_internal_open = internal_open;
+        self.last_page = page;
 
         if !self.dragging_sidebar {
             self.sidebar_width_spring.set_target(sidebar_target);
@@ -842,6 +870,12 @@ impl BrowserWindow {
         self.transitioning_from_rail = false;
     }
 
+    /// The tab a Peek is growing into, and the spring value it started from.
+    pub(crate) fn expanding_peek(&self) -> Option<(TabId, f32)> {
+        let closing = self.closing_inline_peek.as_ref().filter(|_| self.closing_inline_peek_expanding)?;
+        Some((closing.tab_id, self.peek_expand_from))
+    }
+
     /// Points `inline_peek_spring` at open/closed/expand and keeps the closing-fade snapshot in sync.
     fn update_inline_peek_spring(&mut self, cx: &mut Context<Self>) {
         let reduced = tok(|t| t.reduced_motion);
@@ -872,7 +906,7 @@ impl BrowserWindow {
             self.cached_inline_peek_visual = visual.or_else(|| self.cached_inline_peek_visual.take());
             if self.last_inline_peek.map(|(_, s)| s) != Some(seq) {
                 self.last_inline_peek = Some((tab_id, seq));
-                self.inline_peek_spring.snap(if reduced { 1.0 } else { 0.0 });
+                self.inline_peek_spring = Spring::new(if reduced { 1.0 } else { 0.0 }, SpringPreset::Poured);
             }
             self.inline_peek_spring.set_target(1.0);
         } else {
@@ -880,6 +914,11 @@ impl BrowserWindow {
                 if !reduced {
                     self.closing_inline_peek = self.cached_inline_peek_visual.take();
                     self.closing_inline_peek_expanding = expanded;
+                    if expanded {
+                        // Slows down into its place; the opening spring overshoots, so it would stop hard.
+                        self.peek_expand_from = self.inline_peek_spring.value();
+                        self.inline_peek_spring = Spring::new(1.0, SpringPreset::Snappy);
+                    }
                     self.inline_peek_spring
                         .set_target(if expanded { 2.0 } else { 0.0 });
                 } else {
@@ -893,17 +932,14 @@ impl BrowserWindow {
                     self.inline_peek_spring.snap(0.0);
                 }
             }
-            let done = if self.closing_inline_peek_expanding {
-                self.inline_peek_spring.is_settled() || self.inline_peek_spring.value() >= 1.98
-            } else {
-                self.inline_peek_spring.is_settled() || self.inline_peek_spring.value() <= 0.01
-            };
+            let done = self.inline_peek_spring.is_settled()
+                || (!self.closing_inline_peek_expanding && self.inline_peek_spring.value() <= 0.01);
             if self.closing_inline_peek.is_some() && done {
                 if let Some(img) = self.closing_inline_peek.take().and_then(|v| v.backdrop) {
                     img.remove_asset(cx);
                 }
                 self.closing_inline_peek_expanding = false;
-                self.inline_peek_spring.snap(0.0);
+                self.inline_peek_spring = Spring::new(0.0, SpringPreset::Poured);
             }
         }
     }
@@ -1023,7 +1059,7 @@ impl BrowserWindow {
             let drawer_w = if ctrl.active_drawer.is_some() { 320.0 } else { 0.0 };
             let full_w = fit_sidebar(vp_w, bezel_pad(), tok(|t| t.sidebar_w), drawer_w);
             (
-                layout == ToolbarLayout::SingleToolbar,
+                ctrl.data.top_bar_auto_hides(),
                 collapsed,
                 rail_hover_expand,
                 full_w,
@@ -1088,7 +1124,7 @@ impl BrowserWindow {
     fn ensure_auto_hide_top_bar_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let data = &self.controller.read(cx).data;
         let layout = data.effective_toolbar_layout();
-        let hide_top_bar = layout == ToolbarLayout::SingleToolbar;
+        let hide_top_bar = data.top_bar_auto_hides();
         let rail_hover_expand = !data.sidebar_collapsed
             && layout == ToolbarLayout::CollapsedSidebar
             && data.collapsed_sidebar_hover_expand;
@@ -1399,8 +1435,7 @@ impl Render for BrowserWindow {
             };
             let toast_bottom = if internal_rail_open { 56.0 } else { 14.0 };
             let toast_a = toast_alpha.clamp(0.0, 1.0);
-            let msg_opt = self.controller.read(cx).toast.as_ref().map(|(m, _)| m.clone());
-            msg_opt.map(|msg| {
+            self.last_toast.clone().map(|(msg, seq)| {
                 orbit_glass(
                     div()
                         .absolute()
@@ -1417,14 +1452,7 @@ impl Render for BrowserWindow {
                 .bg(hex_rgba(theme.surface_bg, 0.95 * toast_a))
                 .border_color(hex_rgba(theme.accent, 0.55 * toast_a))
                 .opacity(toast_a)
-                .child(
-                    div()
-                        .w(px(5.))
-                        .h(px(5.))
-                        .rounded_full()
-                        .flex_none()
-                        .bg(to_gpui_rgba(accent)),
-                )
+                .child(crate::sidebar::toast_mark(&msg, seq, to_gpui_rgba(accent)))
                 .child(
                     div()
                         .flex_1()
@@ -1573,7 +1601,7 @@ impl Render for BrowserWindow {
                         let drawer_w = if ctrl.active_drawer.is_some() { 320.0 } else { 0.0 };
                         let full_w = fit_sidebar(vp_w, bezel_pad(), tok(|t| t.sidebar_w), drawer_w);
                         (
-                            layout == ToolbarLayout::SingleToolbar,
+                            data.top_bar_auto_hides(),
                             collapsed,
                             rail_hover_expand,
                             full_w,

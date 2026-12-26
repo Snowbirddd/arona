@@ -1,5 +1,6 @@
 //! Bottom of the sidebar: downloads flyout, Space switcher, profile button and tool buttons.
 
+use arona_ui_kit::motion::Tactile as _;
 use super::*;
 
 /// One row of the downloads flyout: name, Open / Show in Folder, status line, progress bar.
@@ -51,7 +52,7 @@ fn download_row(
         DownloadStatus::Canceled | DownloadStatus::Interrupted => hex_rgba(tok(|t| t.danger), 0.92),
     };
 
-    div()
+    let row = div()
         .id(SharedString::from(format!("sb-dl-row-{dl_id}")))
         .flex()
         .flex_col()
@@ -61,6 +62,7 @@ fn download_row(
         .px(px(6.))
         .rounded(px(7.))
         .hover(|s| s.bg(subtle_white(0.06)))
+        .eased()
         .child(
             div()
                 .flex()
@@ -87,7 +89,7 @@ fn download_row(
                         .px_1()
                         .tooltip(s.pal.tip(label))
                     };
-                    d.child(
+                    d.child(arrive(
                         div()
                             .flex()
                             .flex_none()
@@ -115,7 +117,10 @@ fn download_row(
                                     c.reveal_download_in_folder(&save_path, cx)
                                 })),
                             ),
-                    )
+                        "sb-dl-actions-in",
+                        arona_motion::Tween::Enter,
+                        0.,
+                    ))
                 }),
         )
         .child(
@@ -127,23 +132,28 @@ fn download_row(
         )
         .when(is_active, |d| {
             d.child(progress_bar(
+                "sb-dl-bar",
                 pct.unwrap_or(0.35).clamp(0.04, 1.0),
                 subtle_white(0.10),
                 accent,
             ))
-        })
-        .into_any_element()
+        });
+    glide(("sb-dl-glide", dl_id.as_u64_pair().0), row).into_any_element()
 }
 
-/// Thin rounded progress bar filled to `ratio`.
-fn progress_bar(ratio: f32, track: Rgba, fill: Rgba) -> Div {
+/// Thin rounded progress bar whose fill moves to `ratio`.
+fn progress_bar(id: impl Into<ElementId>, ratio: f32, track: Rgba, fill: Rgba) -> Div {
     div()
         .w_full()
         .h(px(3.))
         .rounded_full()
         .bg(track)
         .overflow_hidden()
-        .child(div().h_full().w(relative(ratio)).rounded_full().bg(fill))
+        .child(div().h_full().rounded_full().bg(fill).with_spring(
+            id,
+            crate::theme_util::spring_to(arona_motion::SpringToken::Reveal, ratio),
+            |el, ratio| el.w(relative(ratio.clamp(0.0, 1.0))),
+        ))
 }
 
 const USAGE_FLYOUT_H: f32 = 168.0;
@@ -172,8 +182,8 @@ fn vpn_card(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -> AnyElem
             .bg(pal.chip)
             .text_size(spx(11.))
             .text_color(hex_rgba(theme.text_primary, 0.95))
-            .cursor_pointer()
             .hover(|s| s.bg(subtle_white(0.14)))
+            .tactile()
             .child(text)
     };
     let mut card = orbit_glass(
@@ -186,7 +196,7 @@ fn vpn_card(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -> AnyElem
             .flex()
             .items_center()
             .gap(px(6.))
-            .child(div().size(px(6.)).rounded_full().bg(dot))
+            .child(div().id("sb-vpn-dot").size(px(6.)).rounded_full().bg(dot).eased())
             .child(
                 div()
                     .text_xs()
@@ -194,19 +204,27 @@ fn vpn_card(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -> AnyElem
                     .text_color(hex_rgba(theme.text_primary, 0.96))
                     .child("Mullvad VPN"),
             )
-            .child(
+            .child(arrive(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_size(spx(10.5))
                     .text_color(hex_rgba(theme.text_muted, 0.9))
-                    .child(label),
-            ),
+                    .child(label.clone()),
+                SharedString::from(label),
+                arona_motion::Tween::Fade,
+                0.,
+            )),
     );
     if !c.vpn_has_login {
         card = card
-            .child(div().px(px(2.)).child(win.vpn_input.clone()))
+            .child(arrive(
+                div().px(px(2.)).child(win.vpn_input.clone()),
+                "sb-vpn-login-in",
+                arona_motion::Tween::Enter,
+                0.,
+            ))
             .child(
                 btn("sb-vpn-login", "Log in & connect").on_click(cx.listener(
                     |this, _: &ClickEvent, _, cx| {
@@ -245,12 +263,13 @@ fn vpn_card(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -> AnyElem
                     .text_size(spx(11.))
                     .text_color(hex_rgba(theme.text_primary, if sel { 1.0 } else { 0.8 }))
                     .when(sel, |d| d.bg(pal.chip).font_weight(FontWeight::SEMIBOLD))
-                    .cursor_pointer()
                     .hover(|s| s.bg(subtle_white(0.1)))
                     .child(name)
+                    .tactile()
                     .on_click(on_ctrl(cx, move |c, cx| c.vpn_set_city(pick.clone(), cx)))
             }));
-        card = card.child(list)
+        card = card
+            .child(arrive(list, "sb-vpn-list-in", arona_motion::Tween::Enter, 0.))
             .child(
                 div()
                     .flex()
@@ -306,7 +325,12 @@ fn usage_row(s: &Sb, label: &str, readout: String, ratio: f32) -> Div {
                         .child(readout),
                 ),
         )
-        .child(progress_bar(ratio.clamp(0.0, 1.0), pal.chip, pal.accent))
+        .child(progress_bar(
+            SharedString::from(label.to_owned()),
+            ratio.clamp(0.0, 1.0),
+            pal.chip,
+            pal.accent,
+        ))
 }
 
 fn usage_card(u: &crate::system_usage::SystemUsage, s: &Sb) -> AnyElement {
@@ -408,12 +432,17 @@ fn render_rail_footer(s: &Sb, cx: &Context<BrowserWindow>) -> [AnyElement; 2] {
                 this.controller
                     .update(cx, |c, cx| c.open_context_menu(pos, items, cx));
             }),
-        );
-    if space_icon.trim().is_empty() {
-        space_btn = space_btn.child(icon(Icon::Globe, 16.0, pal.icon));
-    } else {
-        space_btn = space_btn.child(SharedString::from(space_icon));
-    }
+        )
+        .child(arrive(
+            if space_icon.trim().is_empty() {
+                div().child(icon(Icon::Globe, 16.0, pal.icon))
+            } else {
+                div().child(SharedString::from(space_icon))
+            },
+            ("sb-rail-space-in", active_space_id.0.as_u64_pair().0),
+            arona_motion::Tween::Enter,
+            0.,
+        ));
     if can_delete_space {
         space_btn = space_btn
             .on_click(on_ctrl(cx, move |c, cx| c.cycle_space(1, cx)))
@@ -508,7 +537,11 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
                 tot.saturating_add(d.total_bytes),
             )
         });
-    let overall_progress = (active_count > 0 && total_sum > 0)
+    let mut active = downloads.iter().filter(|d| d.status == DownloadStatus::InProgress);
+    // One download of unknown size makes the total unknown.
+    let sizes_known = active.clone().all(|d| d.total_bytes > 0);
+    let all_paused = active.all(|d| d.paused);
+    let overall_progress = (active_count > 0 && sizes_known)
         .then(|| (rx_sum as f32 / total_sum as f32).clamp(0.0, 1.0));
 
     let downloads_card = orbit_glass(
@@ -534,7 +567,12 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
                     .items_center()
                     .gap(px(6.))
                     .when(active_count > 0, |d| {
-                        d.child(div().w(px(6.)).h(px(6.)).rounded_full().bg(pal.accent))
+                        d.child(arrive(
+                            div().w(px(6.)).h(px(6.)).rounded_full().bg(pal.accent),
+                            "sb-dl-active-dot",
+                            arona_motion::Tween::Fade,
+                            0.,
+                        ))
                     })
                     .child(
                         div()
@@ -556,8 +594,8 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
                     .rounded(px(5.))
                     .text_size(spx(10.5))
                     .text_color(pal.accent)
-                    .cursor_pointer()
                     .hover(|s| s.bg(subtle_white(0.08)))
+                    .tactile()
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.downloads_flyout_pinned = false;
                         this.downloads_trigger_hovered = false;
@@ -569,7 +607,7 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
             ),
     )
     .when(downloads.is_empty(), |d| {
-        d.child(
+        d.child(arrive(
             div()
                 .flex()
                 .items_center()
@@ -593,9 +631,21 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
                     .tooltip(pal.tip("Open Downloads Folder"))
                     .on_click(on_ctrl(cx, move |c, cx| c.open_downloads_folder(cx))),
                 ),
-        )
+            "sb-dl-empty-in",
+            arona_motion::Tween::Enter,
+            0.,
+        ))
     })
-    .children(downloads.iter().map(|entry| download_row(s, entry, cx)))
+    .when(!downloads.is_empty(), |d| {
+        d.child(glide_scope(
+            "sb-dl-rows",
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .children(downloads.iter().map(|entry| download_row(s, entry, cx))),
+        ))
+    })
     .into_any_element();
     let flyout_h = if downloads.is_empty() {
         76.0
@@ -695,7 +745,7 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
         let sp_name = sp.name.clone();
         let (accent, text_primary, text_muted) =
             (theme.accent, theme.text_primary, theme.text_muted);
-        div()
+        let dot = div()
             .id(SharedString::from(format!("space-dot-{}", sid.0)))
             .flex()
             .flex_none()
@@ -731,7 +781,7 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
             .on_click(on_ctrl(cx, move |c, cx| c.switch_space(sid, cx)))
             .with_spring(
                 SharedString::from(format!("space-dot-spring-{}", sid.0)),
-                SpringAnimation::new(crate::theme_util::spring(arona_motion::SpringToken::Dot)).to(is_cur),
+                crate::theme_util::spring_to(arona_motion::SpringToken::Dot, is_cur),
                 move |el, phase| {
                     let t = phase.0.clamp(0.0, 1.0);
                     let text_col = phase.interpolate_clamped(
@@ -742,7 +792,8 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
                         .border_color(hex_rgba(accent, t))
                         .text_color(text_col)
                 },
-            )
+            );
+        glide(("space-dot-glide", sid.0.as_u64_pair().0), div().flex_none().child(dot))
     });
     let spaces_row = div()
         .flex()
@@ -768,7 +819,8 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
             let step = if delta < 0.0 { 1 } else { -1 };
             this.controller.update(cx, |c, cx| c.cycle_space(step, cx));
         }))
-        .child(
+        .child(glide_scope(
+            "dock-spaces",
             div()
                 .id("dock-spaces-scroll")
                 .flex()
@@ -778,7 +830,7 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
                 .min_w_0()
                 .overflow_x_scroll()
                 .children(space_buttons),
-        )
+        ))
         .child(
             square_btn("dock-add-space", 28.0, pal)
                 .tooltip(pal.tip("Create New Space"))
@@ -806,9 +858,9 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
         .px(px(if s.compact { 6. } else { 8. }))
         .min_w_0()
         .rounded(px(8.))
-        .cursor_pointer()
         .hover(move |s| s.bg(pal.row_hover))
         .tooltip(pal.tip(format!("Profile: {} · Manage Profiles", profile.name)))
+        .tactile()
         .on_click(on_ctrl(cx, move |c, cx| {
             c.toggle_settings_page(Some(SettingsSection::Profiles), cx)
         }))
@@ -854,7 +906,6 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
         .child(
             square_btn("dock-downloads-btn", tool_size, pal)
                 .relative()
-                .when(active_count > 0, |d| d.bg(hex_rgba(theme.accent, 0.20)))
                 .when(
                     active_count == 0
                         && (s.ctrl.downloads_page_open || win.downloads_flyout_pinned),
@@ -866,26 +917,35 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
                     this.usage_flyout_pinned = false;
                     cx.notify();
                 }))
-                .child(icon(
-                    Icon::Download,
-                    16.0,
+                .map(|d| {
                     if active_count > 0 {
-                        pal.accent
+                        // Nothing moves while everything is paused, so nothing spins.
+                        let ratio = overall_progress.or(all_paused.then_some(0.0));
+                        let ring = tool_size - 4.0;
+                        d.child(arrive(
+                            icon(Icon::Download, 13.0, pal.accent),
+                            "dock-dl-busy",
+                            arona_motion::Tween::Fade,
+                            0.,
+                        ))
+                        .child(arrive(
+                            div().absolute().top(px(2.)).left(px(2.)).size(px(ring)).child(
+                                crate::theme_util::progress_ring("dock-dl-ring", ratio, ring, pal.chip, pal.accent),
+                            ),
+                            "dock-dl-ring-in",
+                            arona_motion::Tween::Fade,
+                            0.,
+                        ))
+                    } else if s.ctrl.download_done.is_some() {
+                        d.child(crate::theme_util::check_pop("dock-dl-done", 16.0, pal.accent))
                     } else {
-                        pal.icon
-                    },
-                ))
-                .when(active_count > 0, |d| {
-                    let ratio = overall_progress.unwrap_or(0.4).clamp(0.08, 1.0);
-                    d.child(
-                        progress_bar(ratio, pal.chip, pal.accent)
-                            .absolute()
-                            .left(px(5.))
-                            .right(px(5.))
-                            .bottom(px(3.))
-                            .h(px(2.5))
-                            .w_auto(),
-                    )
+                        d.child(arrive(
+                            icon(Icon::Download, 16.0, pal.icon),
+                            "dock-dl-idle",
+                            arona_motion::Tween::Fade,
+                            0.,
+                        ))
+                    }
                 }),
         );
 
@@ -903,7 +963,13 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
         // Without the profile switcher the icons spread over the full width instead of hugging the right.
         .when(!has_profile_btn, |d| d.justify_between())
         .when(has_profile_btn, |d| {
-            d.child(profile_btn).child(
+            d.child(arrive(
+                div().min_w_0().child(profile_btn),
+                "sb-profile-in",
+                arona_motion::Tween::Enter,
+                0.,
+            ))
+            .child(
                 div()
                     .flex_1()
                     .h_full()
@@ -911,8 +977,8 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
             )
         })
         .child(downloads_btn)
-        .when(data.vpn_enabled, |d| d.child(
-            tool("dock-vpn", Icon::Shield, win.vpn_flyout_pinned || s.ctrl.vpn_status == arona_state::VpnStatus::Connected)
+        .when(data.vpn_enabled, |d| d.child(arrive(
+            div().flex_none().child(tool("dock-vpn", Icon::Shield, win.vpn_flyout_pinned || s.ctrl.vpn_status == arona_state::VpnStatus::Connected)
                 .on_hover(hover_flag(cx, |w| &mut w.vpn_trigger_hovered))
                 .tooltip(pal.tip("Mullvad VPN"))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -921,8 +987,11 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
                     this.downloads_flyout_pinned = false;
                     this.usage_flyout_pinned = false;
                     cx.notify();
-                })),
-        ))
+                }))),
+            "dock-vpn-in",
+            arona_motion::Tween::Enter,
+            0.,
+        )))
         .child(
             tool("dock-usage", Icon::Activity, win.usage_flyout_pinned)
                 .on_hover(hover_flag(cx, |w| &mut w.usage_trigger_hovered))
@@ -958,7 +1027,9 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
         .gap(px(8.))
         .pt(px(BLOCK_GAP))
         // The space switcher is only useful with a second space (Settings can add one).
-        .when(can_delete_space, |d| d.child(spaces_row))
+        .when(can_delete_space, |d| {
+            d.child(arrive(spaces_row, "sb-spaces-in", arona_motion::Tween::Enter, 0.))
+        })
         .child(footer_row);
     [
         div()

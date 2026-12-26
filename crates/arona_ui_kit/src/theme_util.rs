@@ -1,5 +1,6 @@
 //! Shared color conversion and compact UI styling helpers for `arona_ui`.
 
+use crate::motion::Tactile as _;
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,7 +11,7 @@ use arona_core::url_util::display_host;
 use arona_motion::ColorRgba;
 use chrono::{DateTime, Local, Utc};
 use gpui::{
-    AnyElement, AnyView, AnyWindowHandle, App, Bounds, BoxShadow, Context, DisplayId, Div,
+    AnimationExt, AnyElement, AnyView, AnyWindowHandle, App, Bounds, BoxShadow, Context, DisplayId, Div,
     ElementId, FontWeight, Image, InteractiveElement, IntoElement, ObjectFit, ParentElement,
     Pixels, Render, Rgba, SharedString, Stateful, Styled, Task, TextRun, WeakEntity, Window,
     WindowBounds, WindowKind, WindowOptions, div, img,
@@ -34,6 +35,12 @@ pub fn tok<R>(f: impl FnOnce(&Tokens) -> R) -> R {
 }
 
 pub fn set_tokens(t: Tokens) {
+    let glide = arona_motion::scale_duration_ms(
+        arona_motion::timing::WHEEL_GLIDE.as_millis() as u64,
+        t.duration_scale,
+        t.reduced_motion,
+    );
+    gpui::set_wheel_glide(glide.as_secs_f32() * 1000.0);
     TOKENS.set(t);
 }
 
@@ -63,6 +70,11 @@ pub fn tween_ms(t: arona_motion::Tween, base_ms: u64) -> gpui::Animation {
     if t.is_loop() { a.repeat_synced().with_max_fps(30.) } else { a }
 }
 
+/// Fill of a hold-to-confirm button: linear and never rescaled, so it always shows the real time left.
+pub fn hold_fill() -> gpui::Animation {
+    gpui::Animation::new(arona_motion::timing::HOLD_CONFIRM)
+}
+
 /// Spring for a motion token, rescaled by the active motion tokens (critically damped when reduced).
 pub fn spring(s: arona_motion::SpringToken) -> gpui::SpringConfig {
     let (scale, reduced) = tok(|k| (k.duration_scale, k.reduced_motion));
@@ -70,9 +82,23 @@ pub fn spring(s: arona_motion::SpringToken) -> gpui::SpringConfig {
     gpui::SpringConfig::new(c.stiffness, c.damping, c.mass)
 }
 
+/// Spring towards `target`; with motion off it is there at once.
+pub fn spring_to<T: gpui::SpringTarget>(s: arona_motion::SpringToken, target: T) -> gpui::SpringAnimation<T> {
+    let off = tok(|k| k.reduced_motion || k.duration_scale <= 0.01);
+    gpui::SpringAnimation::new(spring(s)).to(target).playback(if off {
+        gpui::SpringPlayback::Completed
+    } else {
+        gpui::SpringPlayback::Running
+    })
+}
+
 /// Rem size and font family from the tokens; apply to the root element of every window.
 pub fn root_type<E: Styled>(el: E, window: &mut Window) -> E {
     window.set_rem_size(px(tok(|t| t.rem_px)));
+    let el = match crate::motion::leaving_opacity(window) {
+        Some(o) => el.opacity(o),
+        None => el,
+    };
     match tok(|t| t.font_family.clone()) {
         Some(f) => el.font_family(f),
         None => el,
@@ -176,7 +202,7 @@ struct TooltipPill {
 
 impl Render for TooltipPill {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        root_type(div(), window).size_full().p(px(TOOLTIP_OUTER_PAD)).child(
+        root_type(div(), window).size_full().p(px(TOOLTIP_OUTER_PAD)).child(crate::motion::arrive(
             div()
                 .size_full()
                 .flex()
@@ -197,7 +223,10 @@ impl Render for TooltipPill {
                         .split('\n')
                         .map(|line| SharedString::from(line.to_owned())),
                 ),
-        )
+            "tooltip",
+            arona_motion::Tween::Fade,
+            0.,
+        ))
     }
 }
 
@@ -214,11 +243,16 @@ impl Render for TooltipView {
     }
 }
 
+/// Tooltips never have the keyboard, so nothing needs refocusing.
+fn fade_tooltip(handle: AnyWindowHandle, cx: &mut App) {
+    let _ = handle.update(cx, |_, window, cx| crate::motion::leave(window, cx, true, |_, _| ()));
+}
+
 fn close_tooltip_popup(handle: AnyWindowHandle, cx: &mut App) {
     if OPEN_TOOLTIP_POPUP.get() == Some(handle) {
         OPEN_TOOLTIP_POPUP.set(None);
     }
-    let _ = handle.update(cx, |_, window, _| window.remove_window());
+    fade_tooltip(handle, cx);
 }
 
 /// Screen-space bounds just below-right of the cursor, sized to the text and clamped to the display.
@@ -353,7 +387,7 @@ fn open_tooltip_popup(
         return;
     }
     if let Some(old) = OPEN_TOOLTIP_POPUP.take() {
-        let _ = old.update(cx, |_, window, _| window.remove_window());
+        fade_tooltip(old, cx);
     }
     let mut options = popup_window_options(bounds, display_id);
     options.focus = false;
@@ -373,7 +407,7 @@ fn open_tooltip_popup(
             return;
         };
         if let Some(old) = OPEN_TOOLTIP_POPUP.take() {
-            let _ = old.update(cx, |_, window, _| window.remove_window());
+            fade_tooltip(old, cx);
         }
         OPEN_TOOLTIP_POPUP.set(Some(handle));
         view.update(cx, |v, _| v.popup = Some(handle));
@@ -594,10 +628,9 @@ pub fn svg_icon_btn(
         .w(px(28.))
         .h(px(26.))
         .rounded_md()
-        .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
-        .active(|s| s.bg(rgba(glass_active())))
-        .child(ctrl_svg(icon, size, color))
+        .tactile()
+        .child(ctrl_svg(icon, size, color).id("icon").eased())
 }
 
 /// Preserves pure `#000000` Obsidian Black on internal pages; otherwise returns `fallback`.
@@ -616,9 +649,8 @@ pub fn icon_btn(id: impl Into<ElementId>, label: impl IntoElement, hover_bg: Rgb
         .h(spx(26.))
         .rounded_md()
         .text_xs()
-        .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
-        .active(|s| s.bg(rgba(glass_active())))
+        .tactile()
         .child(label)
 }
 
@@ -701,7 +733,6 @@ pub fn pill_btn(
         .px(px(pad_x))
         .rounded_md()
         .text_xs()
-        .cursor_pointer()
         .when(selected, |d| {
             d.bg(hex_rgba(theme.accent, 0.18))
                 .border_1()
@@ -715,7 +746,105 @@ pub fn pill_btn(
                 .text_color(hex_rgba(ink(0xC8CDD8, true), 0.92))
                 .hover(move |s| s.bg(hover_bg))
         })
+        .tactile()
         .child(label.to_owned())
+}
+
+/// Sliding on/off switch, ready for `.on_click(...)`. The knob's place shows the state without colour.
+pub fn switch(id: impl Into<ElementId>, on: bool, theme: &SpaceTheme) -> Stateful<Div> {
+    let accent = theme.accent;
+    let knob_on = if arona_core::appearance::contrast(0xFFFFFF, accent) >= 2.0 { 0xFFFFFF } else { 0x15171C };
+    let (track_off, track_on) = (hex_rgba(linear_ctrl(), 0.9), hex_rgba(accent, 0.95));
+    let (line_off, line_on) = (subtle_white(0.16), hex_rgba(accent, 0.95));
+    let (knob_off, knob_on) = (hex_rgba(ink(0xA4A9B6, true), 1.0), hex_rgba(knob_on, 1.0));
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(if cfg!(target_os = "android") { 36. } else { 26. }))
+        .tactile()
+        .child(div().relative().w(px(34.)).h(px(20.)).rounded_full().border_1().with_spring(
+            "switch",
+            spring_to(arona_motion::SpringToken::Dot, on),
+            move |track, phase| {
+                track
+                    .bg(phase.interpolate_clamped(track_off, track_on))
+                    .border_color(phase.interpolate_clamped(line_off, line_on))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(2.))
+                            .left(px(2. + 14. * phase.0.clamp(0.0, 1.0)))
+                            .size(px(14.))
+                            .rounded_full()
+                            .bg(phase.interpolate_clamped(knob_off, knob_on)),
+                    )
+            },
+        ))
+}
+
+/// Endless loading spinner.
+pub fn spinner(id: impl Into<ElementId>, size: f32, color: Rgba) -> impl IntoElement {
+    ctrl_svg(Icon::Spinner, size, color).with_animation(id, tween(arona_motion::Tween::Spin), |el, t| {
+        el.with_transformation(gpui::Transformation::rotate(gpui::radians(t * std::f32::consts::TAU)))
+    })
+}
+
+/// Tick that pops in once per `id`.
+pub fn check_pop(id: impl Into<ElementId>, side: f32, color: Rgba) -> impl IntoElement {
+    ctrl_svg(Icon::Check, side, color).with_animation(id, tween(arona_motion::Tween::Pop), |el, t| {
+        el.with_transformation(gpui::Transformation::scale(size(t, t)))
+    })
+}
+
+/// Ring filled clockwise from the top to `ratio`; a spinner when the amount is unknown.
+pub fn progress_ring(id: &'static str, ratio: Option<f32>, side: f32, track: Rgba, fill: Rgba) -> AnyElement {
+    let Some(ratio) = ratio else {
+        return spinner(id, side, fill).into_any_element();
+    };
+    div()
+        .size(px(side))
+        .with_spring(
+            id,
+            spring_to(arona_motion::SpringToken::Reveal, ratio.clamp(0.0, 1.0)),
+            move |el, ratio| {
+                el.child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            for (part, color) in [(1.0, track), (ratio, fill)] {
+                                if let Some(path) = ring_path(bounds, part) {
+                                    window.paint_path(path, color);
+                                }
+                            }
+                        },
+                    )
+                    .size_full(),
+                )
+            },
+        )
+        .into_any_element()
+}
+
+fn ring_path(bounds: Bounds<Pixels>, ratio: f32) -> Option<gpui::Path<Pixels>> {
+    const STROKE: f32 = 2.0;
+    let ratio = ratio.clamp(0.0, 1.0);
+    if ratio < 0.005 {
+        return None;
+    }
+    let (c, r) = (bounds.center(), px((f32::from(bounds.size.width) - STROKE) / 2.0));
+    let at = |part: f32| {
+        let a = part * std::f32::consts::TAU;
+        point(c.x + r * a.sin(), c.y - r * a.cos())
+    };
+    let mut path = gpui::PathBuilder::stroke(px(STROKE));
+    path.move_to(at(0.0));
+    // Two arcs: one arc can't draw a full circle, as its ends would be the same point.
+    for part in [ratio / 2.0, ratio] {
+        path.arc_to(point(r, r), px(0.), false, true, at(part));
+    }
+    path.build().ok()
 }
 
 pub fn format_bytes(bytes: u64) -> String {
@@ -850,6 +979,17 @@ pub fn render_site_glyph(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ring_covers_its_share_of_the_circle() {
+        let bounds = Bounds { origin: point(px(10.), px(10.)), size: size(px(28.), px(28.)) };
+        let extent = |ratio| ring_path(bounds, ratio).map(|p| (f32::from(p.bounds.size.width), f32::from(p.bounds.size.height)));
+        assert_eq!(extent(0.0), None);
+        for (ratio, w, h) in [(0.25, 14., 14.), (0.5, 14., 28.), (1.0, 28., 28.)] {
+            let (got_w, got_h) = extent(ratio).expect("a visible ring");
+            assert!((got_w - w).abs() < 1.6 && (got_h - h).abs() < 1.6, "{ratio}: {got_w} x {got_h}");
+        }
+    }
 
     /// Phase 1 gate: an untouched workspace resolves to the literals the UI draws with today.
     #[test]

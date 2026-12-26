@@ -1473,6 +1473,9 @@ pub struct BrowserData {
     /// Smoothly expand the 52 px Collapsed Sidebar rail to full width when hovered.
     #[serde(default)]
     pub collapsed_sidebar_hover_expand: bool,
+    /// Keep the title bar on screen in the Single toolbar layout, instead of only while hovering the top edge.
+    #[serde(default)]
+    pub show_title_bar: bool,
     /// Preferred toolbar & sidebar arrangement (`None` derives from `hide_top_bar`).
     #[serde(default)]
     pub toolbar_layout: Option<ToolbarLayout>,
@@ -1494,6 +1497,12 @@ pub struct BrowserData {
     pub air_traffic_rules: Vec<AirTrafficRule>,
     #[serde(default)]
     pub live_folders: Vec<LiveFolderFeed>,
+    /// `(site, link scheme)` pairs that open their desktop app without asking.
+    #[serde(default)]
+    pub external_apps_allowed: std::collections::BTreeSet<(String, String)>,
+    /// The Mini Window shortcut also works while another app is focused (off by default).
+    #[serde(default)]
+    pub mini_window_global: bool,
     #[serde(default)]
     pub site_permissions: HashMap<String, HashMap<SitePermissionKind, PermissionDecision>>,
     /// Fetch Command Bar search suggestions from the profile's search engine (off by default).
@@ -1725,6 +1734,7 @@ impl BrowserData {
             android_desktop_mode: false,
             android_webview_debugging: false,
             collapsed_sidebar_hover_expand: false,
+            show_title_bar: false,
             toolbar_layout: None,
             hide_frame: false,
             hide_folder_counts: false,
@@ -1734,6 +1744,8 @@ impl BrowserData {
             easels: Vec::new(),
             air_traffic_rules: Vec::new(),
             live_folders: Vec::new(),
+            external_apps_allowed: Default::default(),
+            mini_window_global: false,
             site_permissions: HashMap::new(),
             search_suggestions: false,
             cpu_core_limit: 0,
@@ -1778,6 +1790,11 @@ impl BrowserData {
         } else {
             ToolbarLayout::MultipleToolbars
         })
+    }
+
+    /// Whether the top bar is hidden until the pointer reaches the top edge.
+    pub fn top_bar_auto_hides(&self) -> bool {
+        self.effective_toolbar_layout() == ToolbarLayout::SingleToolbar && !self.show_title_bar
     }
 
     /// Normalizes a user-supplied hostname or URL for the Mini Media Player exclusion list.
@@ -2383,6 +2400,11 @@ impl BrowserData {
 
     /// Pins a Today/Favorite tab into the active Space's Pinned area (or into a folder).
     pub fn pin_tab(&mut self, tab_id: TabId, folder_id: Option<FolderId>) {
+        self.pin_tab_in(tab_id, self.active_space_id, folder_id);
+    }
+
+    /// [`Self::pin_tab`] into a given Space.
+    pub fn pin_tab_in(&mut self, tab_id: TabId, space_id: SpaceId, folder_id: Option<FolderId>) {
         if let Some(tab) = self.tabs.get_mut(&tab_id) {
             if tab.pinned_url.is_none() {
                 tab.pinned_url = Some(tab.url.clone());
@@ -2395,7 +2417,7 @@ impl BrowserData {
             space.today.retain(|&id| id != tab_id);
             remove_tab_from_nodes(&mut space.pinned, tab_id);
         }
-        if let Some(space) = self.active_space_mut() {
+        if let Some(space) = self.spaces.iter_mut().find(|s| s.id == space_id) {
             let node = SidebarNode::Tab { tab_id };
             match folder_id {
                 Some(fid) => space.add_node_to_folder(fid, node),
@@ -5108,6 +5130,10 @@ mod tests {
                 serde_json::from_value(serde_json::to_value(&data).unwrap()).unwrap();
             assert_eq!(roundtrip.toolbar_layout, Some(layout));
             assert_eq!(roundtrip.effective_toolbar_layout(), layout);
+            assert_eq!(roundtrip.top_bar_auto_hides(), layout == ToolbarLayout::SingleToolbar);
+            data.show_title_bar = true;
+            assert!(!data.top_bar_auto_hides());
+            data.show_title_bar = false;
         }
     }
 

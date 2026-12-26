@@ -27,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LR_LOADFROMFILE, LR_SHARED, LoadImageW, SM_CXICON,
     SM_CXSMICON, SM_CYICON, SM_CYSMICON, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SendMessageW, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-    WDA_EXCLUDEFROMCAPTURE, WM_SETICON, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_NOACTIVATE,
+    WDA_EXCLUDEFROMCAPTURE, WM_SETICON, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME,
 };
 #[cfg(windows)]
@@ -119,6 +119,21 @@ pub fn strip_popup_window_frame(_window: &gpui::Window) {}
 /// WS_EX_TRANSPARENT`), for display-only popups such as tooltips.
 #[cfg(windows)]
 pub fn make_popup_passive(window: &gpui::Window) {
+    add_ex_style(window, WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0);
+}
+
+/// [`make_popup_passive`] for a closing popup, so clicks reach what is under it. Windows only lets
+/// them through a window that is layered as well.
+#[cfg(windows)]
+pub(crate) fn let_clicks_through(window: &gpui::Window) {
+    add_ex_style(window, WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0);
+}
+
+#[cfg(not(windows))]
+pub(crate) fn let_clicks_through(_window: &gpui::Window) {}
+
+#[cfg(windows)]
+fn add_ex_style(window: &gpui::Window, bits: u32) {
     let hwnd = match crate::win_util::hwnd_from_window(window) {
         Some(arona_engine::ParentWindowHandle::Win32(raw)) if raw != 0 => {
             HWND(raw as *mut c_void)
@@ -127,8 +142,7 @@ pub fn make_popup_passive(window: &gpui::Window) {
     };
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        let passive = ex | WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0;
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, passive as isize);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex | bits) as isize);
     }
 }
 

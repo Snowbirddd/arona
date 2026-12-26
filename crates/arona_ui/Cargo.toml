@@ -16,3 +16,8 @@ chrono.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+flume.workspace = true
+parking_lot.workspace = true

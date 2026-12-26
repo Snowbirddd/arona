@@ -26,6 +26,7 @@ pub mod password_vault;
 pub mod search_suggest;
 pub mod shortcuts;
 pub mod site_controls;
+pub mod site_search;
 pub mod store;
 pub mod sync;
 pub mod updater;

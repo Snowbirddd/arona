@@ -663,7 +663,9 @@ fn main() {
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let line = format!("unix {secs} thread {:?}\n{info}\n\n", std::thread::current().name());
+        // Only filled in when RUST_BACKTRACE is set.
+        let stack = std::backtrace::Backtrace::capture();
+        let line = format!("unix {secs} thread {:?}\n{info}\n{stack}\n\n", std::thread::current().name());
         let _ = std::fs::OpenOptions::new()
             .create(true)
             .append(true)

@@ -12,7 +12,7 @@ pub(super) fn render_history_privacy_section(
         .expect("settings_inputs initialized");
     let history_search_tf = inputs.history_search.clone();
 
-    let (total_hist, confirm_clear, filtered_hist) = {
+    let (total_hist, filtered_hist) = {
         let query = history_search_tf.read(cx).text().trim();
         let query_is_empty = query.is_empty();
         let ctrl = win.controller.read(cx);
@@ -29,25 +29,28 @@ pub(super) fn render_history_privacy_section(
             .take(200)
             .cloned()
             .collect();
-        (ctrl.data.history.len(), ctrl.confirm_clear_history, filtered)
+        (ctrl.data.history.len(), filtered)
     };
     let hover_bg = subtle_white(0.08);
 
     let hist_rows: Vec<_> = if filtered_hist.is_empty() {
         vec![
-            div()
-                .px(px(12.))
-                .py(px(12.))
-                .rounded_lg()
-                .bg(hex_rgba(theme.frame_bg, 0.65))
-                .text_xs()
-                .text_color(hex_rgba(theme.text_muted, 0.9))
-                .child(if total_hist == 0 {
-                    "Nothing here yet. Pages you visit will show up here."
-                } else {
-                    "No pages match your search."
-                })
-                .into_any_element(),
+            glide(
+                "no-history",
+                div()
+                    .px(px(12.))
+                    .py(px(12.))
+                    .rounded_lg()
+                    .bg(hex_rgba(theme.frame_bg, 0.65))
+                    .text_xs()
+                    .text_color(hex_rgba(theme.text_muted, 0.9))
+                    .child(if total_hist == 0 {
+                        "Nothing here yet. Pages you visit will show up here."
+                    } else {
+                        "No pages match your search."
+                    }),
+            )
+            .into_any_element(),
         ]
     } else {
         filtered_hist
@@ -72,7 +75,9 @@ pub(super) fn render_history_privacy_section(
                     item.visited_at.with_timezone(&Local).format("%Y-%m-%d %H:%M")
                 );
 
-                div()
+                // A page can be listed more than once, so its address alone isn't enough.
+                let id = format!("{}-{}", item.url, item.visited_at.timestamp_micros());
+                let row = div()
                     .id(SharedString::from(format!("hp-hist-{i}")))
                     .flex()
                     .items_center()
@@ -84,8 +89,8 @@ pub(super) fn render_history_privacy_section(
                     .bg(hex_rgba(theme.frame_bg, 0.72))
                     .border_1()
                     .border_color(hex_rgba(theme.border, 0.4))
-                    .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
+                    .tactile()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.controller.update(cx, |c, cx| {
                             c.open_url_in_new_tab(open_url.clone(), true, cx);
@@ -126,8 +131,8 @@ pub(super) fn render_history_privacy_section(
                                     c.delete_history_entry(del_url.clone(), cx);
                                 });
                             })),
-                    )
-                    .into_any_element()
+                    );
+                glide(id, row).into_any_element()
             })
             .collect()
     };
@@ -178,9 +183,10 @@ pub(super) fn render_history_privacy_section(
                         ),
                 )
                 .child(history_search_tf)
-                .child(div().flex().flex_col().gap(px(6.)).children(hist_rows)),
+                .child(glide_scope("hp-rows", div().flex().flex_col().gap(px(6.)).children(hist_rows))),
         )
-        .child(
+        .child(glide(
+            "hp-ads",
             section_card(theme).child(
                 div()
                     .flex()
@@ -208,9 +214,10 @@ pub(super) fn render_history_privacy_section(
                         ),
                     ),
             ),
-        )
+        ))
         // Destructive actions live apart from everything else, in a red-bordered card.
-        .child(
+        .child(glide(
+            "hp-danger",
             danger_card(theme)
                 .child(card_title("Danger zone: clear data", theme))
                 .child(
@@ -233,33 +240,19 @@ pub(super) fn render_history_privacy_section(
                                         .child("Delete all browsing history"),
                                 )
                                 .child(card_note(
-                                    if confirm_clear {
-                                        "Are you sure? Every page in your history will be deleted. This can't be undone.".to_owned()
-                                    } else {
-                                        format!("Removes every page from your history on {}. You'll be asked to confirm.", crate::THIS_DEVICE)
-                                    },
+                                    format!("Removes every page from your history on {}. This can't be undone.", crate::THIS_DEVICE),
                                     theme,
                                 )),
                         )
-                        .child(
-                            pill_btn(
-                                "hp-clear-hist",
-                                if confirm_clear {
-                                    "Yes, delete everything"
-                                } else {
-                                    "Clear history"
-                                },
-                                confirm_clear,
-                                theme,
-                            )
-                            .text_color(hex_rgba(DANGER_RED, 1.0))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.controller
-                                    .update(cx, |c, cx| c.clear_all_history(cx));
-                            })),
-                        ),
+                        .child(crate::hold::hold_btn(
+                            pill_btn("hp-clear-hist", "Hold to clear history", false, theme),
+                            "hp-clear-hist",
+                            win,
+                            crate::state::BrowserController::clear_all_history,
+                            cx,
+                        )),
                 ),
-        )
+        ))
         .into_any_element()
 }
 
@@ -295,7 +288,7 @@ pub(super) fn render_filter_lists_card(
     win: &PagesView,
     theme: &SpaceTheme,
     cx: &mut Context<PagesView>,
-) -> AnyElement {
+) -> Div {
     let url_tf = win
         .settings_inputs
         .as_ref()
@@ -325,7 +318,7 @@ pub(super) fn render_filter_lists_card(
             );
             let meta = format!("{} rules · {updated}", sub.rule_count);
             let (u_toggle, u_refresh, u_del) = (sub.url.clone(), sub.url.clone(), sub.url.clone());
-            div()
+            let row = div()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -350,12 +343,7 @@ pub(super) fn render_filter_lists_card(
                         ),
                 )
                 .child(
-                    pill_btn(
-                        SharedString::from(format!("fl-toggle-{i}")),
-                        if sub.enabled { "On" } else { "Off" },
-                        sub.enabled,
-                        theme,
-                    )
+                    crate::theme_util::switch(SharedString::from(format!("fl-toggle-{i}")), sub.enabled, theme)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.controller.update(cx, |c, cx| {
                             let Some(s) = c.data.filter_subscriptions.iter_mut().find(|s| s.url == u_toggle) else {
@@ -398,8 +386,8 @@ pub(super) fn render_filter_lists_card(
                             });
                         }),
                     ),
-                )
-                .into_any_element()
+                );
+            glide(sub.url, row)
         })
         .collect();
 
@@ -431,7 +419,7 @@ pub(super) fn render_filter_lists_card(
                     )),
                 ),
         )
-        .child(div().flex().flex_col().gap(px(4.)).children(rows))
+        .child(glide_scope("fl-rows", div().flex().flex_col().gap(px(4.)).children(rows)))
         .child(
             div()
                 .flex()
@@ -468,7 +456,6 @@ pub(super) fn render_filter_lists_card(
                     )),
                 ),
         )
-        .into_any_element()
 }
 
 pub(super) fn render_import_section(
@@ -496,15 +483,18 @@ pub(super) fn render_import_section(
 
     let browser_cards: Vec<_> = if profiles.is_empty() {
         vec![
-            div()
-                .px(px(12.))
-                .py(px(10.))
-                .rounded_lg()
-                .bg(hex_rgba(theme.frame_bg, 0.7))
-                .text_xs()
-                .text_color(hex_rgba(theme.text_muted, 0.9))
-                .child("No other browsers were found on this computer. You can still import from a file or folder below.")
-                .into_any_element(),
+            glide(
+                "no-browsers",
+                div()
+                    .px(px(12.))
+                    .py(px(10.))
+                    .rounded_lg()
+                    .bg(hex_rgba(theme.frame_bg, 0.7))
+                    .text_xs()
+                    .text_color(hex_rgba(theme.text_muted, 0.9))
+                    .child("No other browsers were found on this computer. You can still import from a file or folder below."),
+            )
+            .into_any_element(),
         ]
     } else {
         profiles
@@ -534,7 +524,8 @@ pub(super) fn render_import_section(
                 let gecko_pw_for_pw = gecko_primary_pw_tf.clone();
                 let gecko_pw_for_all = gecko_primary_pw_tf.clone();
 
-                div()
+                let id = p.profile_dir.display().to_string();
+                let row = div()
                     .id(SharedString::from(format!("imp-prof-{i}")))
                     .flex()
                     .items_center()
@@ -664,8 +655,8 @@ pub(super) fn render_import_section(
                                         .update(cx, |c, cx| c.import_browser_all(i, &pw, cx));
                                 })),
                             ),
-                    )
-                    .into_any_element()
+                    );
+                glide(id, row).into_any_element()
             })
             .collect()
     };
@@ -684,7 +675,8 @@ pub(super) fn render_import_section(
             theme,
         ))
         .when_some(summary, |d, msg| {
-            d.child(
+            d.child(glide(
+                "imp-summary",
                 div()
                     .p(px(12.))
                     .rounded_xl()
@@ -694,9 +686,10 @@ pub(super) fn render_import_section(
                     .text_xs()
                     .text_color(hex_rgba(theme.text_primary, 0.98))
                     .child(SharedString::from(msg)),
-            )
+            ))
         })
-        .child(
+        .child(glide(
+            "imp-browsers",
             section_card(theme)
                 .when(cfg!(target_os = "android"), |d| d.hidden())
                 .child(
@@ -725,7 +718,7 @@ pub(super) fn render_import_section(
                             ),
                         ),
                 )
-                .child(div().flex().flex_col().gap(px(8.)).children(browser_cards))
+                .child(glide_scope("imp-rows", div().flex().flex_col().gap(px(8.)).children(browser_cards)))
                 .child(hairline(theme.border))
                 .child(
                     div()
@@ -744,8 +737,9 @@ pub(super) fn render_import_section(
                         ))
                         .child(gecko_primary_pw_tf),
                 ),
-        )
-        .child(
+        ))
+        .child(glide(
+            "imp-file",
             section_card(theme)
                 .child(card_title("Import passwords from a file", theme))
                 .child(card_note(
@@ -807,8 +801,9 @@ pub(super) fn render_import_section(
                             ),
                         ),
                 ),
-        )
-        .child(
+        ))
+        .child(glide(
+            "imp-folder",
             section_card(theme)
                 .when(cfg!(target_os = "android"), |d| d.hidden())
                 .child(card_title("Import from a folder", theme))
@@ -890,7 +885,7 @@ pub(super) fn render_import_section(
                             ),
                         ),
                 ),
-        )
+        ))
         .into_any_element()
 }
 
@@ -995,9 +990,10 @@ pub(super) fn render_sync_section(
             &format!("Keep your tabs, history and passwords in sync between your devices using a server you run yourself. Everything is encrypted before it leaves {}.", crate::THIS_DEVICE),
             theme,
         ))
-        .children(pending_card)
+        .children(pending_card.map(|card| glide("sync-pending", card)))
         // 1. On/off + current status.
-        .child(
+        .child(glide(
+            "sync-status",
             section_card(theme)
                 .child(toggle_row(
                     "sync-enable-toggle",
@@ -1040,9 +1036,10 @@ pub(super) fn render_sync_section(
                             ),
                         ),
                 ),
-        )
+        ))
         // 2. What to sync.
-        .child(
+        .child(glide(
+            "sync-what",
             section_card(theme)
                 .child(card_title("What to sync", theme))
                 .child(toggle_row(
@@ -1084,9 +1081,10 @@ pub(super) fn render_sync_section(
                     },
                     cx,
                 )),
-        )
+        ))
         // 3. Server setup.
-        .child(
+        .child(glide(
+            "sync-server",
             section_card(theme)
                 .child(card_title("Your sync server", theme))
                 .child(card_note(
@@ -1158,9 +1156,10 @@ pub(super) fn render_sync_section(
                             ),
                         ),
                 ),
-        )
+        ))
         // 4. Details for troubleshooting; kept last and small.
-        .child(
+        .child(glide(
+            "sync-details",
             section_card(theme)
                 .child(card_title("Technical details", theme))
                 .child(card_note(
@@ -1188,7 +1187,7 @@ pub(super) fn render_sync_section(
                         .text_color(hex_rgba(theme.text_muted, 0.78))
                         .child(format!("Setup link: {pairing_preview}")),
                 ),
-        )
+        ))
         .into_any_element()
 }
 

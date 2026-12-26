@@ -1,7 +1,8 @@
 //! Floating radial/honeycomb circular extension bubble cluster popup (`WindowKind::PopUp`)
 //! rendered cleanly above native WebView2 child HWNDs.
 
-use crate::theme_util::{spx, tween, tween_ms};
+use arona_ui_kit::motion::{Tactile as _, arrive, leave};
+use crate::theme_util::{spx, tween_ms};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -141,7 +142,7 @@ impl ExtensionClusterWindow {
         }
     }
 
-    fn close(&mut self, refocus_main: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, refocus_main: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing {
             return;
         }
@@ -157,7 +158,7 @@ impl ExtensionClusterWindow {
             }
             ctrl.main_window_handle
         });
-        window.remove_window();
+        leave(window, cx, refocus_main && main_h.is_some(), |_, _| {});
         if refocus_main && let Some(h) = main_h {
             cx.spawn(async move |_, cx| {
                 let _ = cx.update(|cx| {
@@ -198,7 +199,6 @@ impl Render for ExtensionClusterWindow {
         // Bubble 0: left-middle `•••` anchor -> Settings > Extensions
         let anchor_bubble = div()
             .id("ext-cluster-manage")
-            .absolute()
             .w(px(BUBBLE_SIZE))
             .h(px(BUBBLE_SIZE))
             .rounded_full()
@@ -208,7 +208,6 @@ impl Render for ExtensionClusterWindow {
             .bg(hex_rgba(0x1c1c20, 0.96))
             .border_1()
             .border_color(subtle_white(0.14))
-            .cursor_pointer()
             .hover(|s| {
                 s.bg(hex_rgba(0x2a2a30, 0.98))
                     .border_color(subtle_white(0.28))
@@ -219,6 +218,7 @@ impl Render for ExtensionClusterWindow {
                 theme.text_primary,
             ))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .tactile()
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 this.controller.update(cx, |ctrl, cx| {
@@ -230,17 +230,14 @@ impl Render for ExtensionClusterWindow {
                 Icon::More,
                 15.0,
                 hex_rgba(theme.text_primary, 0.92),
-            ))
-            .with_animation(
-                "ext-cluster-bubble-anim-0",
-                tween(arona_motion::Tween::Enter),
-                move |el, delta| {
-                    let t = delta.clamp(0.0, 1.0);
-                    el.left(px(ANCHOR_X)).top(px(ANCHOR_Y)).opacity(t)
-                },
-            )
-            .into_any_element();
-        bubbles.push(anchor_bubble);
+            ));
+        // The entrance drives a wrapper's opacity, so a bubble's own hover and press can ease.
+        bubbles.push(arrive(
+            div().absolute().left(px(ANCHOR_X)).top(px(ANCHOR_Y)).child(anchor_bubble),
+            "ext-cluster-bubble-anim-0",
+            arona_motion::Tween::Enter,
+            0.0,
+        ));
 
         // Extension bubbles fanning out in a staggered honeycomb from the anchor
         for (entry_idx, entry) in self.entries.iter().enumerate() {
@@ -279,7 +276,6 @@ impl Render for ExtensionClusterWindow {
 
             let bubble = div()
                 .id(SharedString::from(format!("ext-cluster-item-{entry_idx}")))
-                .absolute()
                 .w(px(BUBBLE_SIZE))
                 .h(px(BUBBLE_SIZE))
                 .rounded_full()
@@ -289,7 +285,6 @@ impl Render for ExtensionClusterWindow {
                 .bg(hex_rgba(0x1c1c20, 0.96))
                 .border_1()
                 .border_color(subtle_white(0.14))
-                .cursor_pointer()
                 .hover(|s| {
                     s.bg(hex_rgba(0x2a2a30, 0.98))
                         .border_color(subtle_white(0.28))
@@ -300,6 +295,7 @@ impl Render for ExtensionClusterWindow {
                     theme.text_primary,
                 ))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .tactile()
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     let target_id = runtime_id.clone();
@@ -334,7 +330,10 @@ impl Render for ExtensionClusterWindow {
                             .text_color(hex_rgba(0xffffff, 1.0))
                             .child(SharedString::from(badge_text)),
                     )
-                })
+                });
+            let bubble = div()
+                .absolute()
+                .child(bubble)
                 .with_animation(
                     SharedString::from(format!("ext-cluster-bubble-anim-{idx}")),
                     tween_ms(arona_motion::Tween::Enter, duration_ms),
@@ -366,6 +365,8 @@ impl Render for ExtensionClusterWindow {
                 cx.listener(|this, _, window, cx| this.close(true, window, cx)),
             )
             .children(bubbles)
+            // Closing: the fading window takes no more clicks.
+            .when(self.closing, |d| d.child(div().absolute().top_0().left_0().size_full().occlude()))
     }
 }
 

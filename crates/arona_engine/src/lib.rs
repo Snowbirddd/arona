@@ -314,6 +314,15 @@ pub enum WebEvent {
         url: String,
         activate: bool,
     },
+    /// A page wants to open a desktop app through its link (`discord://`, `mailto:`). The
+    /// navigation itself was cancelled.
+    ExternalAppRequested {
+        tab_id: TabId,
+        url: String,
+        /// Site that asked.
+        host: String,
+        user_gesture: bool,
+    },
     PageContextMenuRequested(PageContextMenuInfo),
     PeekRequested {
         tab_id: TabId,

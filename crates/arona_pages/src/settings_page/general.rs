@@ -27,6 +27,7 @@ pub(super) fn render_general_section(
 ) -> AnyElement {
     let retard_mode = win.controller.read(cx).data.retard_mode;
     let always_on_top = win.controller.read(cx).data.always_on_top;
+    let mini_global = win.controller.read(cx).data.mini_window_global;
 
     div()
         .flex()
@@ -41,8 +42,14 @@ pub(super) fn render_general_section(
             },
             theme,
         ))
-        .children(render_browser_pref_cards(win, theme, cx))
-        .child(
+        .children(
+            render_browser_pref_cards(win, theme, cx)
+                .into_iter()
+                .enumerate()
+                .map(|(i, card)| glide(("gen-card", i), card)),
+        )
+        .child(glide(
+            "gen-window",
             section_card(theme)
                 .when(cfg!(target_os = "android"), |d| d.hidden())
                 .child(card_title("Window", theme))
@@ -67,9 +74,25 @@ pub(super) fn render_general_section(
                         arona_ui_kit::win_util::set_window_always_on_top(window, next);
                     },
                     cx,
+                ))
+                .child(toggle_row(
+                    "set-mini-window-global",
+                    "Mini Window from any app",
+                    "Its shortcut (Ctrl+Alt+N unless you changed it) also works while you use another app. Other apps then no longer get that shortcut.",
+                    mini_global,
+                    theme,
+                    |this, _, _, cx| {
+                        this.controller.update(cx, |c, cx| {
+                            let next = !c.data.mini_window_global;
+                            c.set_mini_window_global(next, cx);
+                        });
+                    },
+                    cx,
                 )),
-        )
-        .child(
+        ))
+        .children(render_external_apps_card(win, theme, cx).map(|card| glide("gen-apps", card)))
+        .child(glide(
+            "gen-fun",
             section_card(theme)
                 .child(card_title("Just for fun", theme))
                 .child(toggle_row(
@@ -87,8 +110,60 @@ pub(super) fn render_general_section(
                     },
                     cx,
                 )),
-        )
+        ))
         .into_any_element()
+}
+
+/// Sites allowed to open desktop apps without asking; hidden while there are none.
+fn render_external_apps_card(
+    win: &PagesView,
+    theme: &SpaceTheme,
+    cx: &mut Context<PagesView>,
+) -> Option<Div> {
+    let allowed = win.controller.read(cx).data.external_apps_allowed.clone();
+    if allowed.is_empty() {
+        return None;
+    }
+    let rows: Vec<_> = allowed
+        .into_iter()
+        .enumerate()
+        .map(|(i, rule)| {
+            let label = format!("{} opens {}: links", rule.0, rule.1);
+            let id = format!("{}-{}", rule.0, rule.1);
+            let row = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .px(px(10.))
+                .py(px(5.))
+                .rounded_md()
+                .bg(hex_rgba(linear_ctrl(), 0.6))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(hex_rgba(ink(0xE8ECF4, false), 0.92))
+                        .child(label),
+                )
+                .child(
+                    pill_btn(SharedString::from(format!("set-ext-app-rm-{i}")), "Remove", false, theme).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.controller.update(cx, |c, cx| c.forget_external_app(&rule, cx));
+                        }),
+                    ),
+                );
+            glide(id, row)
+        })
+        .collect();
+    Some(
+        section_card(theme)
+            .child(card_title("Links that open apps", theme))
+            .child(card_note("These sites open their desktop app without asking.", theme))
+            .child(glide_scope("ext-apps", div().flex().flex_col().gap(px(6.)).children(rows))),
+    )
 }
 
 /// Compact updater + release changelog widget pinned to the bottom of the Settings left rail.
@@ -126,12 +201,12 @@ pub(super) fn render_update_sidebar(
         ),
     };
     let control = if install {
-        pill_btn("update-install", "Install and restart", true, theme)
+        let btn = pill_btn("update-install", "Install and restart", true, theme)
             .w_full()
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.controller.update(cx, |c, cx| c.install_update(cx));
-            }))
-            .into_any_element()
+            }));
+        arrive(btn, "update-install-in", Tween::Enter, 0.)
     } else {
         pill_btn("update-check", "Check for updates", false, theme)
             .w_full()
@@ -171,7 +246,7 @@ pub(super) fn render_update_sidebar(
                 .child(note),
         )
         .when_some(changelog, |d, text| {
-            d.child(
+            d.child(arrive(
                 div()
                     .id("update-changelog")
                     .max_h(px(96.))
@@ -183,7 +258,10 @@ pub(super) fn render_update_sidebar(
                     .text_xs()
                     .text_color(hex_rgba(ink(0xC8CDD8, true), 0.92))
                     .child(text),
-            )
+                "update-changelog-in",
+                Tween::Enter,
+                6.,
+            ))
         })
         .child(control)
 }
@@ -241,7 +319,10 @@ pub(super) fn choice_group(
                     .child(card_title(label, theme).font_weight(FontWeight::SEMIBOLD))
                     .child(card_note(desc, theme)),
             )
-            .child(div().flex().flex_wrap().gap(px(8.)).children(choices)),
+            .child(glide_scope(
+                SharedString::from(format!("choices-{label}")),
+                div().flex().flex_wrap().gap(px(8.)).children(choices),
+            )),
     )
 }
 
@@ -264,7 +345,7 @@ fn render_browser_pref_cards(
     win: &mut PagesView,
     theme: &SpaceTheme,
     cx: &mut Context<PagesView>,
-) -> Vec<AnyElement> {
+) -> Vec<Div> {
     let active_profile = win.controller.read(cx).data.active_profile().clone();
     let engine_btns: Vec<_> = SearchEngine::presets()
         .into_iter()
@@ -347,21 +428,20 @@ fn render_browser_pref_cards(
                 format!(
                     "Shows ideas as you type in the Command Bar. When on, what you type (except web addresses) is sent to {engine_label}."
                 ),
-                pill_btn("set-suggest", if suggest_on { "On" } else { "Off" }, suggest_on, theme)
+                crate::theme_util::switch("set-suggest", suggest_on, theme)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.controller
                             .update(cx, |c, cx| c.set_search_suggestions(!suggest_on, cx));
                     })),
                 theme,
-            ))
-            .into_any_element(),
+            )),
         section_card(theme)
             .when(cfg!(target_os = "android"), |d| d.hidden())
             .child(card_title("Writing", theme))
             .child(setting_row(
                 "Spell check",
                 "Underlines misspelled words as you type. Right-click a word for fixes.",
-                pill_btn("set-spell", if spell_on { "On" } else { "Off" }, spell_on, theme)
+                crate::theme_util::switch("set-spell", spell_on, theme)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.controller
                             .update(cx, |c, cx| c.set_spellcheck_enabled(!spell_on, cx));
@@ -369,33 +449,31 @@ fn render_browser_pref_cards(
                 theme,
             ))
             .when(spell_on, |d| {
-                d.child(choice_group(
-                    "Languages",
-                    "Pick every language you write in.",
-                    lang_btns,
-                    theme,
+                d.child(arrive(
+                    choice_group("Languages", "Pick every language you write in.", lang_btns, theme),
+                    "spell-langs",
+                    Tween::Enter,
+                    6.,
                 ))
-            })
-            .into_any_element(),
+            }),
         section_card(theme)
             .child(card_title("Videos", theme))
             .child(setting_row(
                 "Picture-in-Picture when you switch tabs",
                 "A playing video keeps going in a small floating window, and moves back when you return to its tab.",
-                pill_btn("set-auto-pip", if auto_pip_on { "On" } else { "Off" }, auto_pip_on, theme)
+                crate::theme_util::switch("set-auto-pip", auto_pip_on, theme)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.controller
                             .update(cx, |c, cx| c.set_auto_pip(!auto_pip_on, cx));
                     })),
                 theme,
-            ))
-            .into_any_element(),
+            )),
         section_card(theme)
             .child(card_title("Pictures", theme))
             .child(setting_row(
                 "Enlarge pictures on hover",
                 "Rest the pointer on a picture or picture link to see it larger. Applies to pages you open or reload.",
-                pill_btn("set-hover-zoom", if hover_zoom_on { "On" } else { "Off" }, hover_zoom_on, theme)
+                crate::theme_util::switch("set-hover-zoom", hover_zoom_on, theme)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.controller.update(cx, |c, cx| {
                             c.data.hover_zoom_enabled = !hover_zoom_on;
@@ -404,34 +482,33 @@ fn render_browser_pref_cards(
                         });
                     })),
                 theme,
-            ))
-            .into_any_element(),
+            )),
         section_card(theme)
             .child(card_title("Links", theme))
             .child(setting_row(
                 "Auto Peek for external links",
                 "Clicking an external link opens it in Peek view automatically; same-site links stay on the page or open in a tab.",
-                pill_btn("set-auto-peek", if auto_peek_on { "On" } else { "Off" }, auto_peek_on, theme)
+                crate::theme_util::switch("set-auto-peek", auto_peek_on, theme)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.controller
                             .update(cx, |c, cx| c.set_auto_peek_enabled(!auto_peek_on, cx));
                     })),
                 theme,
-            ))
-            .into_any_element(),
+            )),
         render_playback_controls_card(win, theme, cx),
         section_card(theme)
             .when(cfg!(target_os = "android"), |d| d.hidden())
             .child(card_title("Default browser", theme))
             .child(if is_default {
-                setting_row(
+                let row = setting_row(
                     "Arona is your default browser",
                     "Links you open from other apps open here.",
                     div(),
                     theme,
-                )
+                );
+                arrive(row, "is-default", Tween::Enter, 0.)
             } else {
-                setting_row(
+                let row = setting_row(
                     "Arona is not your default browser",
                     "Make it the default so links from other apps open here. Windows will ask you to confirm.",
                     pill_btn("set-default-browser", "Make default", true, theme).on_click(
@@ -443,9 +520,9 @@ fn render_browser_pref_cards(
                         }),
                     ),
                     theme,
-                )
-            })
-            .into_any_element(),
+                );
+                arrive(row, "not-default", Tween::Enter, 0.)
+            }),
         section_card(theme)
             .when(!cfg!(target_os = "android"), |d| d.hidden())
             .child(card_title("Android WebView", theme))
@@ -473,8 +550,7 @@ fn render_browser_pref_cards(
                     });
                 },
                 cx,
-            ))
-            .into_any_element(),
+            )),
     ]
 }
 
@@ -592,7 +668,7 @@ pub(super) fn render_performance_section(
                 .child(setting_row(
                     "Keep open tabs after restart",
                     "Saves your open tabs, pinned or not, and brings them back the next time Arona starts.",
-                    pill_btn("set-restore-tabs", if restore_on { "On" } else { "Off" }, restore_on, theme)
+                    crate::theme_util::switch("set-restore-tabs", restore_on, theme)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.controller
                                 .update(cx, |c, cx| c.set_restore_tabs(!restore_on, cx));
@@ -602,7 +678,7 @@ pub(super) fn render_performance_section(
                 .child(setting_row(
                     "Unload inactive tabs",
                     "Saves memory: once more than 8 tabs are loaded, the ones you used least recently are closed in the background and reload when you open them. Unloaded tabs lose anything typed into forms and their scroll position. Visible, split, playing, picture-in-picture, popped-out and loading tabs are never unloaded.",
-                    pill_btn("set-unload-tabs", if unload_on { "On" } else { "Off" }, unload_on, theme)
+                    crate::theme_util::switch("set-unload-tabs", unload_on, theme)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.controller
                                 .update(cx, |c, cx| c.set_unload_inactive_tabs(!unload_on, cx));
@@ -617,7 +693,7 @@ pub(super) fn render_performance_section(
                 .child(setting_row(
                     "VPN module",
                     "Built-in Mullvad VPN (sidebar shield). Off by default; changing this needs a restart of Arona.",
-                    pill_btn("set-vpn-enabled", if vpn_on { "On" } else { "Off" }, vpn_on, theme)
+                    crate::theme_util::switch("set-vpn-enabled", vpn_on, theme)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.controller
                                 .update(cx, |c, cx| c.set_vpn_enabled(!vpn_on, cx));
@@ -627,7 +703,7 @@ pub(super) fn render_performance_section(
                 .child(setting_row(
                     "GPU boost",
                     "Rasterizes pages on the GPU with zero-copy for smoother heavy pages. Off by default; can glitch on some drivers. Needs a restart of Arona.",
-                    pill_btn("set-gpu-boost", if gpu_on { "On" } else { "Off" }, gpu_on, theme)
+                    crate::theme_util::switch("set-gpu-boost", gpu_on, theme)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.controller
                                 .update(cx, |c, cx| c.set_gpu_boost(!gpu_on, cx));
@@ -657,7 +733,7 @@ pub(super) fn render_performance_section(
                 .child(setting_row(
                     "Game mode",
                     "While a full-screen or borderless game is on screen, Arona gives it priority on the graphics card and processor and puts idle tabs to sleep. Visible pages and videos keep playing.",
-                    pill_btn("set-game-mode", if game_mode_on { "On" } else { "Off" }, game_mode_on, theme)
+                    crate::theme_util::switch("set-game-mode", game_mode_on, theme)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.controller
                                 .update(cx, |c, cx| c.set_game_mode(!game_mode_on, cx));
@@ -673,7 +749,7 @@ fn render_playback_controls_card(
     win: &PagesView,
     theme: &SpaceTheme,
     cx: &mut Context<PagesView>,
-) -> AnyElement {
+) -> Div {
     let excluded_hosts = win
         .controller
         .read(cx)
@@ -708,15 +784,16 @@ fn render_playback_controls_card(
             )
     });
 
-    let list_el: AnyElement = if excluded_hosts.is_empty() {
-        card_note("No excluded sites yet.", theme).into_any_element()
+    let rows: Vec<AnyElement> = if excluded_hosts.is_empty() {
+        vec![glide("none-excluded", card_note("No excluded sites yet.", theme)).into_any_element()]
     } else {
-        let rows: Vec<_> = excluded_hosts
+        excluded_hosts
             .into_iter()
             .enumerate()
             .map(|(i, host)| {
                 let host_for_rm = host.clone();
-                div()
+                let id = host.clone();
+                let row = div()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -749,15 +826,10 @@ fn render_playback_controls_card(
                                 }
                             });
                         })),
-                    )
+                    );
+                glide(id, row).into_any_element()
             })
-            .collect();
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .children(rows)
-            .into_any_element()
+            .collect()
     };
 
     section_card(theme)
@@ -767,8 +839,7 @@ fn render_playback_controls_card(
             theme,
         ))
         .children(input_row)
-        .child(list_el)
-        .into_any_element()
+        .child(glide_scope("excluded-hosts", div().flex().flex_col().gap(px(6.)).children(rows)))
 }
 
 pub(super) fn render_appearance_section(
@@ -782,7 +853,7 @@ pub(super) fn render_appearance_section(
         hidden_items,
         sidebar_width,
         sidebar_collapsed,
-        toolbar_layout,
+        top_bar_shown,
         hide_frame,
         hide_folder_counts,
         app_icon,
@@ -794,13 +865,12 @@ pub(super) fn render_appearance_section(
             ctrl.data.hidden_top_bar_items.clone(),
             ctrl.data.sidebar_width,
             ctrl.data.sidebar_collapsed,
-            ctrl.data.effective_toolbar_layout(),
+            !ctrl.data.top_bar_auto_hides(),
             ctrl.data.hide_frame,
             ctrl.data.hide_folder_counts,
             ctrl.data.effective_app_icon().to_owned(),
         )
     };
-    let top_bar_shown = toolbar_layout != arona_core::ToolbarLayout::SingleToolbar;
     let browser_icon_btns: Vec<_> = arona_core::model::APP_ICON_PRESETS
         .iter()
         .enumerate()
@@ -899,24 +969,30 @@ pub(super) fn render_appearance_section(
                 )),
             )
             .when(current_renamed, |d| {
-                d.child(
+                d.child(arrive(
                     pill_btn("set-theme-reset", "Original name", false, theme).on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.controller
                                 .update(cx, |c, cx| c.rename_theme(&reset_name, "", cx));
                         }),
                     ),
-                )
+                    "set-theme-reset-in",
+                    Tween::Enter,
+                    0.,
+                ))
             })
             .when(current_is_saved, |d| {
-                d.child(
+                d.child(arrive(
                     pill_btn("set-theme-delete", "Delete", false, theme).on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.controller
                                 .update(cx, |c, cx| c.delete_saved_theme(&delete_name, cx));
                         }),
                     ),
-                )
+                    "set-theme-delete-in",
+                    Tween::Enter,
+                    0.,
+                ))
             })
     });
 
@@ -926,7 +1002,7 @@ pub(super) fn render_appearance_section(
         .map(|(i, preset)| {
             let is_cur = preset.name == theme.name;
             let p_clone = preset.clone();
-            div()
+            let swatch = div()
                 .id(SharedString::from(format!("set-app-swatch-{i}")))
                 .flex()
                 .items_center()
@@ -936,7 +1012,6 @@ pub(super) fn render_appearance_section(
                 .px(px(12.))
                 .py(px(10.))
                 .rounded_lg()
-                .cursor_pointer()
                 .bg(hex_rgba(preset.sidebar_bg, 0.98))
                 .border_1()
                 .border_color(if is_cur {
@@ -968,6 +1043,7 @@ pub(super) fn render_appearance_section(
                         ),
                 )
                 .child(div().text_xs().truncate().child(SharedString::from(labels[i].clone())))
+                .tactile()
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     let rgb = theme_color_for_target(&p_clone, this.color_picker_target);
                     this.color_picker_hsv = rgb_to_hsv(rgb);
@@ -977,7 +1053,8 @@ pub(super) fn render_appearance_section(
                     this.controller.update(cx, |c, cx| {
                         c.set_active_space_theme(p_clone.clone(), cx);
                     });
-                }))
+                }));
+            glide(preset.name, swatch)
         })
         .collect();
 
@@ -1073,7 +1150,6 @@ pub(super) fn render_appearance_section(
                 .px(px(10.))
                 .py(px(6.))
                 .rounded_lg()
-                .cursor_pointer()
                 .when(visible, |d| {
                     d.bg(hex_rgba(theme.accent, 0.22))
                         .border_1()
@@ -1094,6 +1170,7 @@ pub(super) fn render_appearance_section(
                     hex_rgba(if visible { theme.text_primary } else { theme.text_muted }, 0.9),
                 ))
                 .child(item.label())
+                .tactile()
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.controller.update(cx, |c, cx| {
                         c.set_top_bar_item_visible(item, !visible, cx);
@@ -1114,8 +1191,9 @@ pub(super) fn render_appearance_section(
             theme,
         ))
         .child(super::appearance_ui::render_ui_style_card(win, theme, cx))
-        .child(super::appearance_ui::render_toolbar_layout_card(win, theme, cx))
-        .child(
+        .child(glide("ap-toolbar", super::appearance_ui::render_toolbar_layout_card(win, theme, cx)))
+        .child(glide(
+            "ap-address",
             section_card(theme)
                 .when(!cfg!(target_os = "android"), |d| d.hidden())
                 .child(card_title("Address bar", theme))
@@ -1131,8 +1209,9 @@ pub(super) fn render_appearance_section(
                     },
                     cx,
                 )),
-        )
-        .child(
+        ))
+        .child(glide(
+            "ap-theme",
             section_card(theme)
                 .child(card_title("Theme colors", theme))
                 .child(choice_group(
@@ -1160,8 +1239,9 @@ pub(super) fn render_appearance_section(
                         )
                         .child(color_picker_el),
                 ),
-        )
-        .child(
+        ))
+        .child(glide(
+            "ap-space",
             section_card(theme)
                 .child(card_title("Space name and icon", theme))
                 .child(card_note("Rename the Space you're in, then pick a small icon for it.", theme))
@@ -1199,7 +1279,7 @@ pub(super) fn render_appearance_section(
                 })
                 .child(div().flex().flex_wrap().gap(px(6.)).children(icon_btns))
                 .when_some(space_id.filter(|_| spaces_count > 1), |d, sid| {
-                    d.child(
+                    d.child(arrive(
                         setting_row(
                             "Remove this Space",
                             "Deletes this Space and its tabs. At least one Space must remain.",
@@ -1217,9 +1297,9 @@ pub(super) fn render_appearance_section(
                                 .border_color(hex_rgba(0xef4444, 0.45))
                                 .text_xs()
                                 .text_color(hex_rgba(0xfca5a5, 1.0))
-                                .cursor_pointer()
                                 .hover(|s| s.bg(hex_rgba(0xef4444, 0.28)))
                                 .child("Remove Space")
+                                .tactile()
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.controller.update(cx, |c, cx| c.delete_space(sid, cx));
                                 })),
@@ -1228,10 +1308,14 @@ pub(super) fn render_appearance_section(
                         .pt(px(10.))
                         .border_t_1()
                         .border_color(subtle_white(0.08)),
-                    )
+                        "set-sp-remove-in",
+                        Tween::Enter,
+                        6.,
+                    ))
                 }),
-        )
-        .child(
+        ))
+        .child(glide(
+            "ap-sidebar",
             section_card(theme)
                 .child(card_title("Sidebar", theme))
                 .child(setting_row(
@@ -1289,8 +1373,9 @@ pub(super) fn render_appearance_section(
                         ),
                     theme,
                 )),
-        )
-        .child(
+        ))
+        .child(glide(
+            "ap-topbar",
             section_card(theme)
                 .child(card_title("Top bar", theme))
                 .child(setting_row(
@@ -1314,7 +1399,7 @@ pub(super) fn render_appearance_section(
                     theme,
                 ))
                 .when(top_bar_shown, |d| {
-                    d.child(setting_row(
+                    let row = setting_row(
                         "Top bar buttons",
                         "Click a button to show or hide it. Highlighted buttons are shown.",
                         pill_btn("set-app-tb-reset", "Reset", false, theme).on_click(
@@ -1323,17 +1408,21 @@ pub(super) fn render_appearance_section(
                             }),
                         ),
                         theme,
-                    ))
-                    .child(div().flex().flex_wrap().gap(px(6.)).children(topbar_btns))
+                    );
+                    let btns = div().flex().flex_wrap().gap(px(6.)).children(topbar_btns);
+                    d.child(arrive(row, "tb-row", Tween::Enter, 6.))
+                        .child(arrive(btns, "tb-btns", Tween::Enter, 6.))
                 })
                 .when(!top_bar_shown, |d| {
-                    d.child(card_note(
-                        "Top bar buttons are shown when using Multiple toolbars or Collapsed sidebar.",
+                    let note = card_note(
+                        "Top bar buttons can be changed while the top bar is always visible: turn on \"Always show the title bar\" or pick another layout.",
                         theme,
-                    ))
+                    );
+                    d.child(arrive(note, "tb-note", Tween::Enter, 6.))
                 }),
-        )
-        .child(
+        ))
+        .child(glide(
+            "ap-icon",
             section_card(theme)
                 .when(cfg!(target_os = "android"), |d| d.hidden())
                 .child(card_title("App icon", theme))
@@ -1342,7 +1431,12 @@ pub(super) fn render_appearance_section(
                     theme,
                 ))
                 .child(div().flex().flex_wrap().gap(px(8.)).children(browser_icon_btns)),
+        ))
+        .children(
+            super::appearance_ui::render_appearance_extra_cards(win, theme, cx)
+                .into_iter()
+                .enumerate()
+                .map(|(i, card)| glide(("ap-extra", i), card)),
         )
-        .children(super::appearance_ui::render_appearance_extra_cards(win, theme, cx))
         .into_any_element()
 }

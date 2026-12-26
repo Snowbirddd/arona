@@ -1,13 +1,14 @@
 //! Floating right-click context menu popup (`WindowKind::PopUp`) rendered above WebView2.
 
+use arona_ui_kit::motion::{Tactile as _, arrive, leave};
 use crate::theme_util::ts;
-use crate::theme_util::{spx, tween};
+use crate::theme_util::spx;
 use std::time::Instant;
 
 use arona_core::{FolderId, SpaceId, TabId, TopBarItem};
 use uuid::Uuid;
 use gpui::{
-    AnimationExt, App, ClickEvent, Context, Entity, FocusHandle, Focusable,
+    App, ClickEvent, Context, Entity, FocusHandle, Focusable,
     InteractiveElement, KeyDownEvent, MouseButton, ParentElement, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::*, px,
@@ -612,6 +613,9 @@ impl ContextMenuWindow {
     }
 
     fn run_item(&mut self, action: ContextMenuAction, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
         let opens_popup = matches!(action, ContextMenuAction::OpenInPeek(_));
         self.controller
             .update(cx, |ctrl, cx| ctrl.execute_context_menu_action(action, cx));
@@ -635,7 +639,7 @@ impl ContextMenuWindow {
             }
             ctrl.main_window_handle
         });
-        window.remove_window();
+        leave(window, cx, refocus_main && main_h.is_some(), |_, _| {});
         if refocus_main && let Some(h) = main_h {
             cx.spawn(async move |_, cx| {
                 let _ = cx.update(|cx| {
@@ -680,7 +684,6 @@ impl Render for ContextMenuWindow {
                 .h(spx(MENU_ROW_H))
                 .px(px(10.))
                 .rounded_lg()
-                .cursor_pointer()
                 .when(is_selected, |d| d.bg(hover_bg))
                 .hover(move |s| s.bg(hover_bg))
                 .text_xs()
@@ -694,6 +697,7 @@ impl Render for ContextMenuWindow {
                         .child(ctrl_svg(item.icon, 14., icon_col)),
                 )
                 .child(div().flex_1().truncate().child(SharedString::from(item.label.clone())))
+                .tactile()
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.run_item(action.clone(), window, cx);
                 }));
@@ -714,6 +718,9 @@ impl Render for ContextMenuWindow {
             .id("context-menu-root")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.closing {
+                    return;
+                }
                 let len = this.items.len();
                 let child_index = |items: &[ContextMenuItem], target: usize| {
                     target
@@ -765,7 +772,7 @@ impl Render for ContextMenuWindow {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.close(true, window, cx)),
             )
-            .child(
+            .child(arrive(
                 orbit_menu_surface(
                     div()
                         .flex()
@@ -786,15 +793,10 @@ impl Render for ContextMenuWindow {
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll_handle)
                         .children(list),
-                )
-                .with_animation(
-                    "ctx-menu-enter",
-                    tween(arona_motion::Tween::Pop),
-                    |el, delta| {
-                        el.mt(px((1.0 - delta) * -6.0))
-                            .opacity(delta.clamp(0.0, 1.0))
-                    },
                 ),
-            )
+                "ctx-menu-enter",
+                arona_motion::Tween::Pop,
+                6.0,
+            ))
     }
 }

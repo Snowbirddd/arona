@@ -1,6 +1,8 @@
 //! Full-viewport Settings Page (`Ctrl+,` or Settings buttons). Left rail groups the
 //! `SettingsSection`s into Browser, Privacy & Security, Account & Data, Add-ons and Advanced.
 
+use arona_motion::Tween;
+use arona_ui_kit::motion::{Tactile as _, arrive, glide, glide_scope};
 use crate::theme_util::spx;
 use crate::theme_util::ink;
 use crate::theme_util::tok;
@@ -14,6 +16,7 @@ use arona_core::url_util::display_host;
 use arona_core::{FolderId, SearchEngine, SidebarNode, Space, SpaceId, SpaceTheme, TopBarItem};
 use chrono::{DateTime, Local, Utc};
 use gpui::{
+    AnimationExt,
     AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Image, InteractiveElement,
     ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     div, img, prelude::*, px,
@@ -728,7 +731,7 @@ pub fn render_settings_page(
             .filter(|s| shows(s))
             .map(|&sec| {
                 let active = sec == section;
-                div()
+                let row = div()
                     .id(SharedString::from(format!("settings-nav-{sec:?}")))
                     .relative()
                     .flex()
@@ -740,101 +743,88 @@ pub fn render_settings_page(
                     .text_size(spx(13.))
                     .whitespace_nowrap()
                     .overflow_hidden()
-                    .cursor_pointer()
-                    .when(active, |d| {
-                        d.bg(subtle_white(0.08))
-                            .text_color(hex_rgba(ink(0xF5F6FA, false), 1.0))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(0.))
-                                    .top(px(8.))
-                                    .w(px(2.))
-                                    .h(spx(16.))
-                                    .rounded_full()
-                                    .bg(hex_rgba(theme.accent, 0.95)),
-                            )
-                    })
+                    .when(active, |d| d.text_color(hex_rgba(ink(0xF5F6FA, false), 1.0)))
                     .when(!active, |d| {
                         d.text_color(hex_rgba(ink(0xA4A9B6, true), 0.96))
                             .hover(move |s| s.bg(hover_bg).text_color(hex_rgba(ink(0xE2E5EE, false), 1.0)))
                     })
                     .child(
                         div()
+                            .id("icon")
                             .w(px(16.))
                             .flex_none()
                             .flex()
                             .items_center()
                             .justify_center()
                             .opacity(if active { 0.95 } else { 0.65 })
-                            .child(ctrl_svg(
-                                sec.icon(),
-                                14.,
-                                hex_rgba(if active { ink(0xF5F6FA, false) } else { ink(0xA4A9B6, true) }, 1.0),
-                            )),
+                            .eased()
+                            .child(
+                                ctrl_svg(
+                                    sec.icon(),
+                                    14.,
+                                    hex_rgba(if active { ink(0xF5F6FA, false) } else { ink(0xA4A9B6, true) }, 1.0),
+                                )
+                                .id("glyph")
+                                .eased(),
+                            ),
                     )
                     .child(sec.label())
+                    .tactile()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.controller
                             .update(cx, |c, cx| c.open_settings_page(Some(sec), cx));
-                    }))
+                    }));
+                glide(("settings-nav-row", sec as usize), row)
             })
             .collect();
 
-        let empty = rows.is_empty();
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .when(empty, |d| d.hidden())
-            .child(
-                div()
-                    .px(px(10.))
-                    .pb(px(4.))
-                    .text_size(spx(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(hex_rgba(ink(0x7C8190, true), 0.95))
-                    .child(group_label),
-            )
-            .children(rows)
+        (!rows.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(NAV_ROW_GAP))
+                .child(glide(
+                    group_label,
+                    div()
+                        .px(px(10.))
+                        .h(spx(NAV_HEADER_H))
+                        .flex_none()
+                        .line_height(spx(16.))
+                        .text_size(spx(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(hex_rgba(ink(0x7C8190, true), 0.95))
+                        .child(group_label),
+                ))
+                .children(rows)
+        })
     };
 
-    let nav_browser = make_nav_group(
-        "BROWSER",
-        &[
-            SettingsSection::General,
-            SettingsSection::Appearance,
-            SettingsSection::Performance,
-            SettingsSection::Profiles,
-            SettingsSection::Shortcuts,
-        ],
-        cx,
-    );
-    let nav_privacy = make_nav_group(
-        "PRIVACY & SECURITY",
-        &[
-            SettingsSection::Passwords,
-            SettingsSection::HistoryPrivacy,
-            SettingsSection::Adblock,
-        ],
-        cx,
-    );
-    let nav_data = make_nav_group(
-        "ACCOUNT & DATA",
-        &[SettingsSection::Sync, SettingsSection::Import],
-        cx,
-    );
-    let nav_addons = make_nav_group(
-        "ADD-ONS",
-        &[
-            SettingsSection::Extensions,
-            SettingsSection::ControlPanelYouTube,
-            SettingsSection::ControlPanelX,
-            SettingsSection::ControlPanelReddit,
-            SettingsSection::ControlPanelPixiv,
-        ],
-        cx,
-    );
+    let nav_groups: Vec<_> = NAV.iter().filter_map(|(label, items)| make_nav_group(label, items, cx)).collect();
+    let scale = crate::theme_util::ts();
+    let nav_highlight = nav_highlight_y(section, &shows, c.nav_h * scale, NAV_HEADER_H * scale).map(|y| {
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .h(spx(c.nav_h))
+            .rounded(px(c.nav_r))
+            .bg(subtle_white(0.08))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(0.))
+                    .top(px(8.))
+                    .w(px(2.))
+                    .h(spx(16.))
+                    .rounded_full()
+                    .bg(hex_rgba(theme.accent, 0.95)),
+            )
+            .with_spring(
+                "settings-nav-highlight",
+                crate::theme_util::spring_to(arona_motion::SpringToken::Dot, px(y)).with_epsilon(0.25),
+                |el, y| el.top(y),
+            )
+    });
 
     let compact = settings_compact(window, &win.controller, cx);
     let touch = crate::touch_ui(window);
@@ -846,7 +836,7 @@ pub fn render_settings_page(
             .copied()
             .filter(|s| shows(s))
             .map(|sec| {
-                pill_btn(
+                let pill = pill_btn(
                     SharedString::from(format!("settings-pill-{sec:?}")),
                     sec.label(),
                     sec == section,
@@ -858,7 +848,8 @@ pub fn render_settings_page(
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.controller
                         .update(cx, |c, cx| c.open_settings_page(Some(sec), cx));
-                }))
+                }));
+                glide(("settings-pill", sec as usize), pill)
             })
             .collect()
     } else {
@@ -886,14 +877,18 @@ pub fn render_settings_page(
         )
         .child(search_box(search_tf.clone(), c))
         .when(!any_match, |d| {
-            d.child(
+            d.child(arrive(
                 div()
                     .text_xs()
                     .text_color(hex_rgba(ink(0x8A8F9E, true), 0.95))
                     .child("No settings match your search."),
-            )
+                "settings-no-match",
+                Tween::Enter,
+                6.,
+            ))
         })
-        .child(
+        .child(glide_scope(
+            "settings-pills",
             div()
                 .id("settings-pill-scroll")
                 .flex()
@@ -903,7 +898,7 @@ pub fn render_settings_page(
                 .min_w_0()
                 .overflow_x_scroll()
                 .children(section_pills),
-        );
+        ));
 
     let left_rail = div()
         .flex()
@@ -948,18 +943,28 @@ pub fn render_settings_page(
                 )
                 .child(search_box(search_tf, c))
                 .when(!any_match, |d| {
-                    d.child(
+                    d.child(arrive(
                         div()
                             .px(px(10.))
                             .text_xs()
                             .text_color(hex_rgba(ink(0x8A8F9E, true), 0.95))
                             .child("No settings match your search."),
-                    )
+                        "settings-no-match",
+                        Tween::Enter,
+                        6.,
+                    ))
                 })
-                .child(nav_browser)
-                .child(nav_privacy)
-                .child(nav_data)
-                .child(nav_addons),
+                .child(glide_scope(
+                    "settings-nav",
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .gap(px(NAV_GROUP_GAP))
+                        .children(nav_highlight)
+                        .children(nav_groups),
+                )),
         )
         .child(
             div()
@@ -978,6 +983,8 @@ pub fn render_settings_page(
                 ),
         );
 
+    // What the content area shows; a new one fades in.
+    let body_id = if search_query.is_empty() { format!("{section:?}") } else { "search".to_owned() };
     let body = if !search_query.is_empty() {
         render_search_results(&hits, &theme, cx)
     } else {
@@ -1042,7 +1049,11 @@ pub fn render_settings_page(
                         .px(px(if compact { 14. } else { 40. }))
                         .py(px(if compact { 16. } else { 32. }))
                         .gap(px(22.))
-                        .child(body),
+                        // Glides rather than `arrive`s: the page already fades in when it opens.
+                        .child(glide_scope(
+                            "settings-body",
+                            glide(body_id, div().child(glide_scope("settings-cards", body))),
+                        )),
                 ),
         )
         .into_any_element()
@@ -1088,15 +1099,73 @@ pub(super) fn toggle_row(
             .border_color(chrome().line(0.05))
             .child(row_text(label.into(), desc.into()))
             .child(
-                pill_btn(id, if enabled { "On" } else { "Off" }, enabled, theme)
-                    .flex_none()
-                    .min_w(px(48.))
+                crate::theme_util::switch(id, enabled, theme)
                     .on_click(cx.listener(on_toggle)),
             ),
     )
 }
 
 use SettingsSection as S;
+
+/// The left rail, group by group.
+const NAV: [(&str, &[SettingsSection]); 4] = [
+    ("BROWSER", &[S::General, S::Appearance, S::Performance, S::Profiles, S::Shortcuts]),
+    ("PRIVACY & SECURITY", &[S::Passwords, S::HistoryPrivacy, S::Adblock]),
+    ("ACCOUNT & DATA", &[S::Sync, S::Import]),
+    (
+        "ADD-ONS",
+        &[
+            S::Extensions,
+            S::ControlPanelYouTube,
+            S::ControlPanelX,
+            S::ControlPanelReddit,
+            S::ControlPanelPixiv,
+        ],
+    ),
+];
+const NAV_ROW_GAP: f32 = 2.;
+const NAV_GROUP_GAP: f32 = 16.;
+const NAV_HEADER_H: f32 = 20.;
+
+/// Top of `section`'s row inside the rail, from the same sizes the rail is laid out with.
+/// `None` while the search hides it.
+fn nav_highlight_y(
+    section: SettingsSection,
+    shows: impl Fn(&SettingsSection) -> bool,
+    row_h: f32,
+    header_h: f32,
+) -> Option<f32> {
+    let mut y = 0.;
+    for (_, items) in NAV {
+        let rows: Vec<_> = items.iter().filter(|s| shows(s)).collect();
+        if rows.is_empty() {
+            continue;
+        }
+        if let Some(i) = rows.iter().position(|s| **s == section) {
+            return Some(y + header_h + NAV_ROW_GAP + i as f32 * (row_h + NAV_ROW_GAP));
+        }
+        y += header_h + rows.len() as f32 * (row_h + NAV_ROW_GAP) + NAV_GROUP_GAP;
+    }
+    None
+}
+
+#[cfg(test)]
+mod nav_tests {
+    use super::*;
+
+    #[test]
+    fn highlight_follows_the_visible_rows() {
+        let y = |s, hide: &[SettingsSection]| nav_highlight_y(s, |x| !hide.contains(x), 32., 20.);
+        assert_eq!(y(S::General, &[]), Some(22.));
+        assert_eq!(y(S::Appearance, &[]), Some(56.));
+        // Second group: 20 + 5 rows of 34 + 16, then its own header.
+        assert_eq!(y(S::Passwords, &[]), Some(228.));
+        assert_eq!(y(S::Passwords, NAV[0].1), Some(22.));
+        assert_eq!(y(S::General, &[S::General]), None);
+        // Every section can be reached from the rail.
+        assert!(S::ALL.iter().all(|s| y(*s, &[]).is_some()));
+    }
+}
 
 thread_local! {
     static SETTINGS_SCROLL: std::cell::RefCell<gpui::ScrollHandle> =
@@ -1124,47 +1193,56 @@ pub(super) fn focus_match(label: &str, theme: &SpaceTheme, el: Div) -> Div {
         let b = target.to_lowercase();
         !a.is_empty() && !b.is_empty() && (a == b || a.contains(&b) || b.contains(&a))
     });
+    // Always there and outside the row's layout, so it can fade and never moves the row.
+    let el = el.relative().child(
+        div()
+            .id(SharedString::from(format!("focus-{label}")))
+            .absolute()
+            .left(px(-8.))
+            .right(px(-8.))
+            .top(px(-6.))
+            .bottom(px(-6.))
+            .rounded_md()
+            .bg(hex_rgba(theme.accent, 0.14))
+            .border_1()
+            .border_color(hex_rgba(theme.accent, 0.72))
+            .opacity(if matched { 1.0 } else { 0.0 })
+            .eased(),
+    );
     if !matched {
         return el;
     }
-    el.relative()
-        .rounded_md()
-        .px(px(8.))
-        .py(px(6.))
-        .bg(hex_rgba(theme.accent, 0.14))
-        .border_1()
-        .border_color(hex_rgba(theme.accent, 0.72))
-        .child(
-            gpui::canvas(
-                |bounds, _, _| {
-                    let should_scroll = FOCUS_SETTING.with(|slot| {
-                        let mut guard = slot.borrow_mut();
-                        if let Some((_, _, pending)) = guard.as_mut()
-                            && *pending
-                        {
-                            *pending = false;
-                            return true;
-                        }
-                        false
-                    });
-                    if should_scroll {
-                        SETTINGS_SCROLL.with(|h| {
-                            let h = h.borrow();
-                            let view = h.bounds();
-                            if view.size.height > px(0.) {
-                                let target_top = view.origin.y + px(48.);
-                                let delta = bounds.origin.y - target_top;
-                                let next_y = (h.offset().y - delta).min(px(0.));
-                                h.set_offset(gpui::point(px(0.), next_y));
-                            }
-                        });
+    el.child(
+        gpui::canvas(
+            |bounds, _, _| {
+                let should_scroll = FOCUS_SETTING.with(|slot| {
+                    let mut guard = slot.borrow_mut();
+                    if let Some((_, _, pending)) = guard.as_mut()
+                        && *pending
+                    {
+                        *pending = false;
+                        return true;
                     }
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .inset_0(),
+                    false
+                });
+                if should_scroll {
+                    SETTINGS_SCROLL.with(|h| {
+                        let h = h.borrow();
+                        let view = h.bounds();
+                        if view.size.height > px(0.) {
+                            let target_top = view.origin.y + px(48.);
+                            let delta = bounds.origin.y - target_top;
+                            let next_y = (h.offset().y - delta).min(px(0.));
+                            h.set_offset(gpui::point(px(0.), next_y));
+                        }
+                    });
+                }
+            },
+            |_, _, _, _| {},
         )
+        .absolute()
+        .inset_0(),
+    )
 }
 
 /// Searchable settings that live inside a section: `(section, label, keywords)`.
@@ -1180,6 +1258,8 @@ const SETTING_INDEX: &[(SettingsSection, &str, &str)] = &[
     (S::General, "Auto Peek for external links", "peek view links"),
     (S::General, "Playback controls", "media player excluded sites background"),
     (S::General, "Default browser", "make arona default links other apps"),
+    (S::General, "Mini Window from any app", "global hotkey system wide shortcut quick window"),
+    (S::General, "Links that open apps", "external protocol desktop app discord mailto always allow"),
     (S::General, "Always on top", "pin window topmost float above other windows"),
     (S::General, "Desktop site by default", "android desktop mode"),
     (S::General, "WebView remote debugging", "android chrome inspect usb"),
@@ -1190,6 +1270,7 @@ const SETTING_INDEX: &[(SettingsSection, &str, &str)] = &[
     (S::Appearance, "Tint opacity", "transparency alpha glass opacity chrome tint"),
     (S::Appearance, "Surface opacity", "surface transparency cards tiles address bar settings glass"),
     (S::Appearance, "Toolbar layout", "single multiple toolbars collapsed sidebar"),
+    (S::Appearance, "Always show the title bar", "single toolbar top bar window buttons pin titlebar"),
     (S::Appearance, "Expand collapsed sidebar on hover", "compact icon rail"),
     (S::Appearance, "Bottom address bar", "android address bar position"),
     (S::Appearance, "Themes", "theme colors presets space look"),
@@ -1290,13 +1371,13 @@ fn render_search_results(
     let hover_bg = subtle_white(0.055);
     let rows = hits.iter().enumerate().map(|(i, &(sec, label, desc))| {
         let sub = if desc.is_empty() { sec.label().to_owned() } else { format!("{} · {desc}", sec.label()) };
-        div()
+        let row = div()
             .id(("settings-hit", i))
             .px(px(12.))
             .py(px(8.))
             .rounded(px(c.nav_r))
-            .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
+            .tactile()
             .child(row_text(label.into(), sub.into()))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 request_setting_focus(label);
@@ -1304,11 +1385,12 @@ fn render_search_results(
                     i.settings_search.update(cx, |tf, cx| tf.set_text("", window, cx));
                 }
                 this.controller.update(cx, |c, cx| c.open_settings_page(Some(sec), cx));
-            }))
+            }));
+        glide(format!("{sec:?}-{label}-{desc}"), row)
     });
     section_card(theme)
         .child(card_title("Search results", theme))
-        .when(hits.is_empty(), |d| d.child(card_note("No settings match your search.", theme)))
+        .when(hits.is_empty(), |d| d.child(glide("no-hits", card_note("No settings match your search.", theme))))
         .children(rows)
         .into_any_element()
 }

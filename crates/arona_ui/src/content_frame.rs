@@ -1,19 +1,21 @@
 //! Content viewport: frameless top window bar, Find-in-Page bar, Split View headers/dividers,
 //! empty state, and physical-pixel WebView2 bounds synchronization.
 
+use arona_ui_kit::motion::{Tactile as _, arrive, glide, glide_scope};
 use std::sync::Arc;
 
 use arona_core::url_util::{
     display_host, is_easels_url, is_history_url, is_internal_page_url, is_new_tab_url,
 };
 use arona_core::{BrowserAction, SpaceTheme, ToolbarLayout, TopBarItem};
-use arona_motion::ColorRgba;
+use arona_motion::{ColorRgba, Tween};
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, Image, InteractiveElement, MouseButton,
     MouseDownEvent, ObjectFit, ParentElement, Rgba, SharedString, StatefulInteractiveElement,
-    Styled, Window, WindowControlArea, div, img, prelude::*, px, rgba, svg,
+    Styled, Window, WindowControlArea, div, img, prelude::*, px, svg,
 };
 
+use crate::peek_window::{INLINE_PEEK_HEADER_HEIGHT, INLINE_PEEK_INSET};
 use crate::browser_window::BrowserWindow;
 use crate::command_bar::CommandBarMode;
 use crate::context_menu::{build_extensions_menu, build_top_bar_item_menu};
@@ -21,16 +23,17 @@ use crate::ActivePage;
 use crate::sidebar::DraggedTab;
 use crate::state::{SettingsSection, hwnd_from_window};
 use crate::theme_util::{
-    Icon, glass_active, glass_stroke, ctrl_svg, hex_rgba, icon_btn, ink, orbit_edge_highlight, spx, subtle_white,
+    Icon, glass_stroke, ctrl_svg, hex_rgba, icon_btn, ink, orbit_edge_highlight, spx, subtle_white,
     svg_icon_btn, text_tooltip, to_gpui_rgba, tok, ts,
 };
 
-fn attach_top_bar_ctx<E: InteractiveElement>(
+/// Right-click menu of a top bar item; items with an id also slide and fade as their neighbours change.
+fn attach_top_bar_ctx<E: InteractiveElement + IntoElement + 'static>(
     el: E,
     item: Option<TopBarItem>,
     cx: &mut Context<BrowserWindow>,
-) -> E {
-    el.on_mouse_down(
+) -> AnyElement {
+    let mut el = el.on_mouse_down(
         MouseButton::Right,
         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
@@ -39,7 +42,11 @@ fn attach_top_bar_ctx<E: InteractiveElement>(
             this.controller
                 .update(cx, |c, cx| c.open_context_menu(pos, items, cx));
         }),
-    )
+    );
+    match el.interactivity().element_id.clone() {
+        Some(id) => glide(id, div().flex().flex_none().child(el)).into_any_element(),
+        None => el.into_any_element(),
+    }
 }
 
 pub const TOP_CHROME_HEIGHT: f32 = 38.0;
@@ -95,44 +102,28 @@ pub fn chrome_top_h(win: &BrowserWindow, window: &Window, cx: &App) -> f32 {
 }
 
 /// The in-window Peek card `(x, y, w, h)` inside the safe area (or expanding out to full tab).
-pub fn inline_peek_card(win: &BrowserWindow, window: &Window) -> (f32, f32, f32, f32) {
+pub fn inline_peek_card(win: &BrowserWindow, window: &Window, cx: &App) -> (f32, f32, f32, f32) {
     let vp = window.viewport_size();
     let [t, l, r, b] = safe_insets(window);
     let safe_w = (f32::from(vp.width) - l - r).max(1.0);
     let safe_h = (f32::from(vp.height) - t - b).max(1.0);
     let p = win.inline_peek_spring.value();
-    if win.closing_inline_peek_expanding || p > 1.0 {
-        let e = (p - 1.0).clamp(0.0, 1.0);
-        let (sx, sy, sw, sh) = crate::peek_window::compute_inline_peek_rect(safe_w, safe_h);
-        let (sx, sy) = (sx + l, sy + t);
-        let sb_w = if is_compact(window) {
-            0.0
-        } else {
-            win.sidebar_width_spring.value()
-        };
-        let dr_w = if is_compact(window) {
-            0.0
-        } else {
-            win.drawer_width_spring.value()
-        };
-        let tb_h = if is_compact(window) {
-            0.0
-        } else {
-            win.top_bar_height_spring.value()
-        };
-        let tx = sb_w;
-        let ty = tb_h;
-        let tw = (f32::from(vp.width) - sb_w - dr_w).max(1.0);
-        let th = (f32::from(vp.height) - tb_h).max(1.0);
-        return (
-            sx + (tx - sx) * e,
-            sy + (ty - sy) * e,
-            sw + (tw - sw) * e,
-            sh + (th - sh) * e,
-        );
-    }
-    let (x, y, w, h) = crate::peek_window::compute_animated_inline_peek_rect(safe_w, safe_h, p);
-    (x + l, y + t, w, h)
+    let at = |p| {
+        let (x, y, w, h) = crate::peek_window::compute_animated_inline_peek_rect(safe_w, safe_h, p);
+        (x + l, y + t, w, h)
+    };
+    let Some((tab_id, from_p)) = win.expanding_peek() else { return at(p) };
+    // The page inside the card grows to exactly where the tab shows it, while the card's own
+    // header and frame shrink away around it.
+    let e = (p - 1.0).clamp(0.0, 1.0);
+    let (hdr, inset) = (INLINE_PEEK_HEADER_HEIGHT, INLINE_PEEK_INSET);
+    let (x, y, w, h) = at(from_p);
+    let from = [x + inset, y + hdr, w - 2.0 * inset, h - hdr - inset];
+    let (page, panes, ids) = page_layout(win, window, cx);
+    let to = ids.iter().position(|&id| id == tab_id).map_or(page, |i| panes[i]);
+    let [x, y, w, h] = std::array::from_fn(|i| from[i] + (to[i] - from[i]) * e);
+    let (hdr, inset) = (hdr * (1.0 - e), inset * (1.0 - e));
+    (x - inset, y - hdr, w + 2.0 * inset, h + hdr + inset)
 }
 
 /// Bars that hold text, grown with the text scale.
@@ -264,9 +255,12 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
     let drawer_w = win.drawer_width_spring.value();
     let find_h = win.find_bar_height_spring.value();
     let top_bar_h = chrome_top_h(win, window, cx);
-    let (_, bottom_bar_h) = mobile_bars(win, window, cx);
     let compact = is_compact(window);
-    let [safe_t, safe_l, safe_r, safe_b] = safe_insets(window);
+    // Pages that move with an animated panel or card must follow it on every frame.
+    arona_engine::LIVE_RESIZE.store(
+        !win.sidebar_width_spring.is_settled() || !win.inline_peek_spring.is_settled(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     #[cfg(windows)]
     if win.controller.read(cx).inline_peek.is_none() && win.closing_inline_peek.is_none() {
         record_page_area(win, sidebar_w, drawer_w, find_h, top_bar_h, window, cx);
@@ -322,7 +316,7 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
             }
         }
         let scale = window.scale_factor();
-        let card = inline_peek_card(win, window);
+        let card = inline_peek_card(win, window, cx);
         let rect = crate::peek_window::inline_peek_webview_rect(card, scale);
         if !ctrl.engine.has_view(peek.tab_id)
             && !ctrl.startup_adblock_pending()
@@ -359,19 +353,11 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
             }
         }
         if grow {
-            let (x, y, w, h) = inline_peek_card(win, window);
+            let (x, y, w, h) = inline_peek_card(win, window, cx);
             let e = (1.0 - (win.inline_peek_spring.value() - 1.0).clamp(0.0, 1.0)).max(0.0);
-            let (hdr, inset) = (
-                arona_state::peek_window::INLINE_PEEK_HEADER_HEIGHT * e,
-                arona_state::peek_window::INLINE_PEEK_INSET * e,
-            );
-            let s = window.scale_factor().max(0.1);
-            let rect = arona_engine::WebRect {
-                x: ((x + inset) * s).round() as i32,
-                y: ((y + hdr) * s).round() as i32,
-                width: ((w - inset * 2.0).max(1.0) * s).round() as i32,
-                height: ((h - hdr - inset).max(1.0) * s).round() as i32,
-            };
+            let (hdr, inset) = (INLINE_PEEK_HEADER_HEIGHT * e, INLINE_PEEK_INSET * e);
+            let page = [x + inset, y + hdr, w - inset * 2.0, h - hdr - inset];
+            let rect = webview_rect(page, window.scale_factor());
             set_bounds(closing.tab_id, rect, true);
         }
         return;
@@ -404,39 +390,8 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
         return;
     }
 
-    let vp = window.viewport_size();
     let scale = window.scale_factor();
-    let save_h = if ctrl.active_pending_password_save().is_some() {
-        save_bar_h()
-    } else {
-        0.0
-    };
-    let ratios = data
-        .active_space()
-        .and_then(|s| s.split.as_ref())
-        .map_or(&[][..], |sp| sp.ratios.as_slice());
-    // Phones slide the sidebar and drawer over the page instead of beside it.
-    let (sidebar_w, drawer_w) = if compact { (0.0, 0.0) } else { (sidebar_w, drawer_w) };
-    // Lay out inside the safe area (minus a bottom phone bar), then shift by the top-left inset.
-    let input = LayoutInput {
-        viewport: (
-            f32::from(vp.width) - safe_l - safe_r,
-            f32::from(vp.height) - safe_t - safe_b - bottom_bar_h,
-        ),
-        sidebar_w,
-        drawer_w,
-        find_h,
-        top_bar_h,
-        save_bar_h: save_h,
-        frame_pad: bezel_pad(),
-        right_reserve: win.drag_split_spring.target().clamp(0.0, 140.0),
-        split_h: SPLIT_PANE_HEADER_HEIGHT * ts(),
-        panes: visible_ids.len(),
-        ratios,
-    };
-    let (page, panes) = compute_layout(&input);
-    arona_engine::LIVE_RESIZE.store(!win.sidebar_width_spring.is_settled(), std::sync::atomic::Ordering::Relaxed);
-
+    let (page, panes, _) = page_layout(win, window, cx);
     if page[2] < MIN_PAGE || page[3] < MIN_PAGE {
         for tab_id in visible_ids {
             set_bounds(tab_id, arona_engine::WebRect::default(), false);
@@ -446,12 +401,52 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
 
     for (&tid, r) in visible_ids.iter().zip(panes) {
         if !is_internal(tid) {
-            let r = [r[0] + safe_l, r[1] + safe_t, r[2], r[3]];
             set_bounds(tid, webview_rect(r, scale), true);
         } else if ctrl.engine.has_view(tid) {
             set_bounds(tid, arona_engine::WebRect::default(), false);
         }
     }
+}
+
+/// The page area, one rect per visible tab, and those tabs: logical pixels in the window, as the
+/// panels stand right now.
+fn page_layout(win: &BrowserWindow, window: &Window, cx: &App) -> (Rect, Vec<Rect>, Vec<arona_core::TabId>) {
+    let ctrl = win.controller.read(cx);
+    let data = &ctrl.data;
+    let ids = data.visible_tab_ids();
+    let vp = window.viewport_size();
+    let [safe_t, safe_l, safe_r, safe_b] = safe_insets(window);
+    let (_, bottom_bar_h) = mobile_bars(win, window, cx);
+    let save_h = if ctrl.active_pending_password_save().is_some() { save_bar_h() } else { 0.0 };
+    let ratios = data
+        .active_space()
+        .and_then(|s| s.split.as_ref())
+        .map_or(&[][..], |sp| sp.ratios.as_slice());
+    // Phones slide the sidebar and drawer over the page instead of beside it.
+    let (sidebar_w, drawer_w) = if is_compact(window) {
+        (0.0, 0.0)
+    } else {
+        (win.sidebar_width_spring.value(), win.drawer_width_spring.value())
+    };
+    // Lay out inside the safe area (minus a bottom phone bar), then shift by the top-left inset.
+    let (page, panes) = compute_layout(&LayoutInput {
+        viewport: (
+            f32::from(vp.width) - safe_l - safe_r,
+            f32::from(vp.height) - safe_t - safe_b - bottom_bar_h,
+        ),
+        sidebar_w,
+        drawer_w,
+        find_h: win.find_bar_height_spring.value(),
+        top_bar_h: chrome_top_h(win, window, cx),
+        save_bar_h: save_h,
+        frame_pad: bezel_pad(),
+        right_reserve: win.drag_split_spring.target().clamp(0.0, 140.0),
+        split_h: SPLIT_PANE_HEADER_HEIGHT * ts(),
+        panes: ids.len(),
+        ratios,
+    });
+    let shift = |r: Rect| [r[0] + safe_l, r[1] + safe_t, r[2], r[3]];
+    (shift(page), panes.into_iter().map(shift).collect(), ids)
 }
 
 /// Smallest page area (logical px, each axis) that is shown; smaller hides the web views.
@@ -739,7 +734,6 @@ pub fn render_top_bar(
             .h(spx(24.))
             .px_1p5()
             .rounded_md()
-            .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
             .text_size(spx(11.))
             .text_color(color)
@@ -757,12 +751,15 @@ pub fn render_top_bar(
                         .update(cx, |c, cx| c.open_site_info_popover(pos, cx));
                 }),
             )
+            .tactile()
             .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
             .child(
                 svg()
                     .data(if paused { Icon::ShieldOff } else { Icon::Shield }.svg())
                     .size(px(13.))
-                    .text_color(color),
+                    .text_color(color)
+                    .id("icon")
+                    .eased(),
             )
             .when(!paused && blocked > 0, |d| {
                 let text = if blocked > 999 { "999+".to_owned() } else { blocked.to_string() };
@@ -783,17 +780,14 @@ pub fn render_top_bar(
         .flatten();
     let zoom_badge = |id: &'static str, pct: i32, cx: &mut Context<BrowserWindow>| {
         let non_default = pct != 100;
-        div()
+        let badge = div()
             .id(id)
             .flex()
             .items_center()
             .h(spx(20.))
             .px(px(6.))
-            .ml(px((zoom_alpha - 1.0) * 4.0))
             .rounded_md()
             .text_size(spx(11.))
-            .opacity(zoom_alpha)
-            .cursor_pointer()
             .when(non_default, |d| {
                 d.bg(hex_rgba(theme.accent, 0.16))
                     .border_1()
@@ -813,10 +807,12 @@ pub fn render_top_bar(
                 this.controller
                     .update(cx, |c, cx| c.set_zoom_badge_hovered(*hovered, cx));
             }))
+            .tactile()
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.controller
                     .update(cx, |c, cx| c.adjust_zoom(None, cx));
-            }))
+            }));
+        div().flex().ml(px((zoom_alpha - 1.0) * 4.0)).opacity(zoom_alpha).child(badge)
     };
 
     // Arc style: slimmer, borderless bar with a pill-shaped address field.
@@ -869,7 +865,6 @@ pub fn render_top_bar(
                 .h(spx(20.))
                 .px(px(4.))
                 .rounded(px(5.))
-                .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
                 .text_color(site_color)
                 .tooltip(tip(site_tip))
@@ -882,13 +877,15 @@ pub fn render_top_bar(
                             .update(cx, |c, cx| c.open_site_info_popover(pos, cx));
                     }),
                 )
+                .tactile()
                 .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
                 .child(ctrl_svg(site_icon, 13.0, site_color));
             let shield_el = shield.map(|(paused, blocked)| {
-                shield_btn("addr-shield", paused, blocked, cx)
+                let btn = shield_btn("addr-shield", paused, blocked, cx)
                     .h(spx(20.))
                     .px(px(4.))
-                    .rounded(px(5.))
+                    .rounded(px(5.));
+                glide("addr-shield", div().flex().child(btn))
             });
             div()
                 .flex()
@@ -900,14 +897,14 @@ pub fn render_top_bar(
                 .child(lock_btn)
                 .when_some(shield_el, |d, el| d.child(el))
         });
-        div()
+        let field = div()
             .id("top-url-pill")
             .flex()
-            .flex_none()
+            .flex_shrink(1.0)
+            .min_w_0()
             .items_center()
             .gap(px(6.))
             .w(px(url_pill_w * collapse_t))
-            .opacity(collapse_t)
             .overflow_hidden()
             .h(spx(if arc_bar { 26. } else { 26. }))
             .pl(px(if multiple_t > 0.5 { 6. } else { 10. }))
@@ -918,10 +915,10 @@ pub fn render_top_bar(
             .border_color(if arc_bar { hex_rgba(theme.text_primary, 0.0) } else { pill_border })
             .text_size(spx(12.5))
             .text_color(pill_text_color)
-            .cursor_pointer()
             .hover(move |s| s.bg(pill_hover_bg).border_color(pill_hover_border))
             .tooltip(tip("Search or Edit URL (Ctrl+L)"))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .tactile()
             .on_click(cx.listener(open_address_bar_on_click))
             .when_some(in_pill_icons, |d, icons| d.child(icons))
             .when(multiple_t < 0.98 && !arc_bar, |d| {
@@ -952,7 +949,8 @@ pub fn render_top_bar(
                     .child(SharedString::from(url_text)),
             )
             .when_some(url_badge, |d, b| {
-                d.child(
+                d.child(glide(
+                    "addr-badge",
                     div()
                         .flex_none()
                         .px(px(6.))
@@ -961,8 +959,9 @@ pub fn render_top_bar(
                         .text_size(spx(10.))
                         .text_color(hex_rgba(theme.text_muted, 0.95))
                         .child(b),
-                )
-            })
+                ))
+            });
+        div().flex().flex_none().opacity(collapse_t).child(field)
     });
     // Top Frameless Drag & Window Controls Strip (38px Windows-native height, full window width).
     // Only the empty drag spacers carry WindowControlArea::Drag so button and title clicks always fire.
@@ -1092,7 +1091,6 @@ pub fn render_top_bar(
                                         .h(spx(24.))
                                         .px_1p5()
                                         .rounded_md()
-                                        .cursor_pointer()
                                         .hover(move |s| s.bg(hover_bg))
                                         .text_xs()
                                         .text_color(site_color)
@@ -1106,11 +1104,12 @@ pub fn render_top_bar(
                                                     .update(cx, |c, cx| c.open_site_info_popover(pos, cx));
                                             }),
                                         )
+                                        .tactile()
                                         .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
                                         .child(ctrl_svg(site_icon, 14.0, site_color))
                                 })
                                 .when_some(shield, |d, (paused, blocked)| {
-                                    d.child(shield_btn("top-shield-col", paused, blocked, cx))
+                                    d.child(glide("top-shield-col", div().flex().child(shield_btn("top-shield-col", paused, blocked, cx))))
                                 }),
                         )
                     })
@@ -1120,7 +1119,7 @@ pub fn render_top_bar(
                     .when(settings_page_open || downloads_page_open, |d| {
                         let is_dl = downloads_page_open;
                         let back_color = hex_rgba(theme.text_primary, 0.92);
-                        d.child(
+                        d.child(glide("top-settings-back-col", div().flex().child(
                             div()
                                 .id("top-settings-back-col")
                                 .flex()
@@ -1132,12 +1131,11 @@ pub fn render_top_bar(
                                 .rounded_md()
                                 .text_xs()
                                 .text_color(back_color)
-                                .cursor_pointer()
                                 .hover(move |s| s.bg(hover_bg))
-                                .active(|s| s.bg(rgba(glass_active())))
                                 .tooltip(tip("Return to Page (Esc)"))
                                 .child(ctrl_svg(Icon::Back, 14.0, back_color))
                                 .child("Back")
+                                .tactile()
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.controller.update(cx, |c, cx| {
                                         if is_dl {
@@ -1147,7 +1145,7 @@ pub fn render_top_bar(
                                         }
                                     });
                                 })),
-                        )
+                        )))
                     })
                 })
                 .when(!top_bar_collapsed_mode, |d| {
@@ -1164,7 +1162,7 @@ pub fn render_top_bar(
                     d.when(settings_page_open || downloads_page_open, |d| {
                         let is_dl = downloads_page_open;
                         let back_color = hex_rgba(theme.text_primary, 0.92);
-                        d.child(
+                        d.child(glide("top-settings-back", div().flex().child(
                             div()
                                 .id("top-settings-back")
                                 .flex()
@@ -1176,12 +1174,11 @@ pub fn render_top_bar(
                                 .rounded_md()
                                 .text_xs()
                                 .text_color(back_color)
-                                .cursor_pointer()
                                 .hover(move |s| s.bg(hover_bg))
-                                .active(|s| s.bg(rgba(glass_active())))
                                 .tooltip(tip("Return to Page (Esc)"))
                                 .child(ctrl_svg(Icon::Back, 14.0, back_color))
                                 .child("Back")
+                                .tactile()
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.controller.update(cx, |c, cx| {
                                         if is_dl {
@@ -1191,7 +1188,7 @@ pub fn render_top_bar(
                                         }
                                     });
                                 })),
-                        )
+                        )))
                     })
                     .when(multiple_t < 0.98, |d| {
                         let out_alpha = 1.0 - multiple_t;
@@ -1202,7 +1199,7 @@ pub fn render_top_bar(
                                 .gap_1()
                                 .ml(px(multiple_t * 10.0))
                                 .opacity(out_alpha)
-                                .child({
+                                .child(glide("top-site-info", div().flex().child(
                                     div()
                                         .id("top-site-info")
                                         .flex()
@@ -1211,7 +1208,6 @@ pub fn render_top_bar(
                                         .h(spx(24.))
                                         .px_1p5()
                                         .rounded_md()
-                                        .cursor_pointer()
                                         .hover(move |s| s.bg(hover_bg))
                                         .text_xs()
                                         .when(!window.is_maximized(), |d| d.mt(px(4.)))
@@ -1226,19 +1222,23 @@ pub fn render_top_bar(
                                                     .update(cx, |c, cx| c.open_site_info_popover(pos, cx));
                                             }),
                                         )
+                                        .tactile()
                                         .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
-                                        .child(ctrl_svg(site_icon, 14.0, site_color))
-                                })
+                                        .child(ctrl_svg(site_icon, 14.0, site_color)),
+                                )))
                                 .when_some(shield, |d, (paused, blocked)| {
-                                    d.child(
-                                        shield_btn("top-shield", paused, blocked, cx)
-                                            .when(!window.is_maximized(), |d| d.mt(px(4.))),
-                                    )
+                                    d.child(glide(
+                                        "top-shield",
+                                        div().flex().child(
+                                            shield_btn("top-shield", paused, blocked, cx)
+                                                .when(!window.is_maximized(), |d| d.mt(px(4.))),
+                                        ),
+                                    ))
                                 }),
                         )
                     })
                     .when(!top_bar_collapsed_mode, |d| {
-                        d.child(
+                        d.child(glide("top-page-title", div().flex().child(
                             div()
                                 .id("top-page-title")
                                 .flex()
@@ -1251,12 +1251,12 @@ pub fn render_top_bar(
                                 .when(!window.is_maximized(), |d| d.mt(px(4.)))
                                 .text_xs()
                                 .text_color(hex_rgba(theme.text_muted, 0.9))
-                                .cursor_pointer()
                                 .hover(move |s| {
                                     s.bg(hover_bg)
                                         .text_color(hex_rgba(theme.text_primary, 0.96))
                                 })
                                 .tooltip(tip("Search or Edit URL (Ctrl+L)"))
+                                .tactile()
                                 .on_click(cx.listener(open_address_bar_on_click))
                                 .child(
                                     div()
@@ -1264,7 +1264,7 @@ pub fn render_top_bar(
                                         .truncate()
                                         .child(SharedString::from(title)),
                                 ),
-                        )
+                        )))
                     })
                     .when_some(active_zoom_pct, |d, pct| {
                         d.child(
@@ -1280,7 +1280,7 @@ pub fn render_top_bar(
                 .items_center()
                 .gap_1()
                 .when(zap_active, |d| {
-                    d.child(
+                    d.child(glide("top-zap-badge", div().flex().child(
                         div()
                             .id("top-zap-badge")
                             .px_2()
@@ -1291,12 +1291,12 @@ pub fn render_top_bar(
                             .border_color(hex_rgba(0xec4899, 0.8))
                             .text_xs()
                             .text_color(hex_rgba(ink(0xfdf2f8, false), 1.0))
-                            .cursor_pointer()
                             .child("Zap Mode On (Click to Exit)")
+                            .tactile()
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.controller.update(cx, |c, cx| c.toggle_zap_mode(cx));
                             })),
-                    )
+                    )))
                 })
                 .when(fav_vis, |d| {
                     d.when_some(active_tab.as_ref(), |d, tab| {
@@ -1445,7 +1445,7 @@ pub fn render_top_bar(
                     |d| {
                         let tid = active_tab.as_ref().map(|t| t.id);
                         d.when_some(tid, |d, tid| {
-                            d.child(
+                            d.child(glide("top-pip-btn", div().flex().child(
                                 svg_icon_btn(
                                     "top-pip-btn",
                                     Icon::Pip,
@@ -1459,7 +1459,7 @@ pub fn render_top_bar(
                                         c.toggle_picture_in_picture(tid, cx);
                                     });
                                 })),
-                            )
+                            )))
                         })
                     },
                 )
@@ -1495,14 +1495,13 @@ pub fn render_top_bar(
                             .rounded_md()
                             .text_xs()
                             .text_color(hex_rgba(theme.text_primary, 0.94))
-                            .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
                             .tooltip(text_tooltip(
                                 name,
                                 theme.sidebar_bg,
                                 theme.text_primary,
                             ))
-                            .child(match icon {
+                            .child(glide_scope("face", div().size_full().flex().items_center().justify_center().child(match icon {
                                 Some(img_arc) => img(img_arc)
                                     .w(px(16.))
                                     .h(px(16.))
@@ -1517,7 +1516,8 @@ pub fn render_top_bar(
                                 .into_any_element(),
                             })
                             .when_some(badge, |d, (b_text, b_color)| {
-                                d.child(
+                                d.child(glide(
+                                    "badge",
                                     div()
                                         .absolute()
                                         .bottom(px(-2.))
@@ -1534,8 +1534,9 @@ pub fn render_top_bar(
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(hex_rgba(0xffffff, 1.0))
                                         .child(SharedString::from(b_text)),
-                                )
-                            })
+                                ))
+                            })))
+                            .tactile()
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 let target_id = ext_id.clone();
                                 this.controller.update(cx, |c, cx| {
@@ -1563,7 +1564,7 @@ pub fn render_top_bar(
                         .map(|t| t.url.clone());
                     if let Some(store_url) = store_install_url {
                         let install_hover = hex_rgba(theme.accent, 0.34);
-                        d = d.child(
+                        d = d.child(glide("top-ext-store-install-btn", div().flex().child(
                             div()
                                 .id("top-ext-store-install-btn")
                                 .flex()
@@ -1577,7 +1578,6 @@ pub fn render_top_bar(
                                 .border_color(hex_rgba(theme.accent, 0.55))
                                 .text_xs()
                                 .text_color(hex_rgba(theme.text_primary, 0.98))
-                                .cursor_pointer()
                                 .hover(move |s| s.bg(install_hover))
                                 .tooltip(tip("Install this extension into Arona"))
                                 .child(ctrl_svg(
@@ -1586,13 +1586,14 @@ pub fn render_top_bar(
                                     hex_rgba(theme.text_primary, 0.98),
                                 ))
                                 .child("Install")
+                                .tactile()
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     let url = store_url.clone();
                                     this.controller.update(cx, |c, cx| {
                                         c.install_extension_from_store_input(url, cx);
                                     });
                                 })),
-                        );
+                        )));
                     }
 
                     let menu_entries = ext_menu_entries;
@@ -1605,8 +1606,8 @@ pub fn render_top_bar(
                             .px_2()
                             .h(px(26.))
                             .rounded_md()
-                            .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
+                            .tactile()
                             .tooltip(tip("Extensions"))
                             .child(ctrl_svg(
                                 Icon::Extensions,
@@ -1715,14 +1716,14 @@ pub fn render_top_bar(
         .opacity(top_bar_opacity);
 
     let bar = if let Some(pill) = url_pill {
-        // Equal-weight flex_1 wings keep the address pill pixel-centered to the full window width.
+        // Equal-weight flex_1 wings keep the address pill pixel-centered to the full window width; when
+        // their buttons need more room than that, the pill gives way instead of being covered.
         bar_base
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .h_full()
-                    .min_w_0()
                     .items_center()
                     .child(left_group)
                     .child(drag_spacer(cx)),
@@ -1733,7 +1734,6 @@ pub fn render_top_bar(
                     .flex()
                     .flex_1()
                     .h_full()
-                    .min_w_0()
                     .items_center()
                     .justify_end()
                     .child(drag_spacer(cx))
@@ -1752,7 +1752,7 @@ pub fn render_top_bar(
         .h(px(top_bar_h))
         .flex_none()
         .overflow_hidden()
-        .child(bar)
+        .child(glide_scope("top-bar-items", bar))
         .into_any_element()
 }
 
@@ -1929,8 +1929,8 @@ pub fn render_content_body(
                 .cloned()
                 .unwrap_or_else(|| "Tab".to_owned());
 
-            children.push(
-                div()
+            children.push(arrive(
+                div().flex_none().child(div()
                     .id(SharedString::from(format!("split-hdr-{idx}")))
                     .flex()
                     .items_center()
@@ -1951,7 +1951,7 @@ pub fn render_content_body(
                     } else {
                         hex_rgba(theme.border, 0.45)
                     })
-                    .cursor_pointer()
+                    .tactile()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.controller.update(cx, |c, cx| {
                             c.data.focus_split_pane(idx);
@@ -1975,7 +1975,9 @@ pub fn render_content_body(
                                         accent_gpui
                                     } else {
                                         hex_rgba(theme.text_muted, 0.4)
-                                    }),
+                                    })
+                                    .id("dot")
+                                    .eased(),
                             )
                             .child(
                                 div()
@@ -2036,9 +2038,11 @@ pub fn render_content_body(
                                     });
                                 })),
                             ),
-                    )
-                    .into_any_element(),
-            );
+                    )),
+                SharedString::from(format!("split-pane-{tid:?}")),
+                Tween::Enter,
+                0.0,
+            ));
 
             if idx + 1 < sp.panes.len() {
                 children.push(
@@ -2050,6 +2054,7 @@ pub fn render_content_body(
                         .cursor_ew_resize()
                         .hover(|s| s.bg(accent_gpui))
                         .on_mouse_down(MouseButton::Left, cx.listener(split_divider_down(idx)))
+                        .eased()
                         .into_any_element(),
                 );
             }
@@ -2120,7 +2125,7 @@ pub fn render_content_body(
             .child(win.pages_view.clone())
             .into_any_element()
     } else if let Some(err) = env_error {
-        div()
+        let panel = div()
             .flex_1()
             .h_full()
             .bg(hex_rgba(theme.frame_bg, 1.0))
@@ -2156,8 +2161,8 @@ pub fn render_content_body(
                     .border_color(hex_rgba(theme.accent, 0.55))
                     .text_xs()
                     .text_color(hex_rgba(theme.text_primary, 0.98))
-                    .cursor_pointer()
                     .hover(move |s| s.bg(retry_hover))
+                    .tactile()
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.controller.update(cx, |c, cx| {
                             c.environment_error = None;
@@ -2166,8 +2171,8 @@ pub fn render_content_body(
                         });
                     }))
                     .child("Retry Engine")
-            })
-            .into_any_element()
+            });
+        arrive(panel, "env-error", Tween::Enter, 0.0)
     } else if show_new_tab_page {
         win.pages_view
             .update(cx, |p, _| p.set_active(ActivePage::NewTab, frame_bg, accent));
@@ -2200,21 +2205,27 @@ pub fn render_content_body(
                             .justify_center()
                             .text_xs()
                             .text_color(hex_rgba(theme.text_muted, 0.9))
-                            .child("Loading pane...")
+                            .child(arrive(div().child("Loading pane..."), ("loading-pane", idx), Tween::Enter, 0.0))
                     })
                     .into_any_element(),
             );
             if idx + 1 < sp.panes.len() {
                 pane_els.push(
                     div()
-                        .id(SharedString::from(format!("split-body-div-{idx}")))
                         .w(px(SPLIT_DIVIDER_WIDTH))
                         .h_full()
                         .flex_none()
                         .bg(frame_gpui)
-                        .cursor_ew_resize()
-                        .hover(|s| s.bg(accent_gpui))
-                        .on_mouse_down(MouseButton::Left, cx.listener(split_divider_down(idx)))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("split-body-div-{idx}")))
+                                .size_full()
+                                .bg(to_gpui_rgba(accent.with_alpha(0.0)))
+                                .cursor_ew_resize()
+                                .hover(|s| s.bg(accent_gpui))
+                                .on_mouse_down(MouseButton::Left, cx.listener(split_divider_down(idx)))
+                                .eased(),
+                        )
                         .into_any_element(),
                 );
             }
@@ -2237,7 +2248,7 @@ pub fn render_content_body(
                     .justify_center()
                     .text_xs()
                     .text_color(hex_rgba(theme.text_muted, 0.9))
-                    .child("Loading page...")
+                    .child(arrive(div().child("Loading page..."), "loading-page", Tween::Enter, 0.0))
             })
             .into_any_element()
     } else {
@@ -2312,7 +2323,7 @@ pub fn render_content_body(
             } else {
                 format!("Save password for {} ({})?", save.host, save.username)
             };
-            div()
+            let bar = div()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -2349,8 +2360,8 @@ pub fn render_content_body(
                                 .border_color(hex_rgba(theme.accent, 0.78))
                                 .text_xs()
                                 .text_color(hex_rgba(theme.text_primary, 1.0))
-                                .cursor_pointer()
                                 .hover(move |s| s.bg(save_hover))
+                                .tactile()
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.controller
                                         .update(cx, |c, cx| c.save_pending_password(cx));
@@ -2368,15 +2379,16 @@ pub fn render_content_body(
                                 .border_color(hex_rgba(theme.border, 0.6))
                                 .text_xs()
                                 .text_color(hex_rgba(theme.text_muted, 0.95))
-                                .cursor_pointer()
                                 .hover(move |s| s.bg(hover_bg))
+                                .tactile()
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.controller
                                         .update(cx, |c, cx| c.dismiss_pending_password(cx));
                                 }))
                                 .child("Not Now"),
                         ),
-                )
+                );
+            arrive(bar, "save-password-bar", Tween::Enter, 0.0)
         })
     } else {
         None
@@ -2404,7 +2416,6 @@ pub fn render_content_body(
                 let text_primary = theme.text_primary;
                 d.child(
                     div()
-                        .id("content-split-drop-zone")
                         .absolute()
                         .right_0()
                         .top_0()
@@ -2412,6 +2423,9 @@ pub fn render_content_body(
                         .w(px(drag_split_w))
                         .overflow_hidden()
                         .opacity(drag_split_alpha)
+                        .child(div()
+                        .id("content-split-drop-zone")
+                        .size_full()
                         .flex()
                         .flex_col()
                         .items_center()
@@ -2432,6 +2446,7 @@ pub fn render_content_body(
                             });
                             this.clear_tab_drag(cx);
                         }))
+                        .eased()
                         .child(
                             div()
                                 .w(px(34.))
@@ -2454,7 +2469,7 @@ pub fn render_content_body(
                                 .text_xs()
                                 .text_color(hex_rgba(text_primary, 0.92))
                                 .child("Drop to Split"),
-                        ),
+                        )),
                 )
             },
         )
