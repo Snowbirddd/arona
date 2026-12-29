@@ -343,6 +343,10 @@ pub fn parse_store_extension_target(input: &str) -> Option<(StoreKind, String)> 
     Some((store, ext_id))
 }
 
+/// Chromium version told to the Chrome Web Store, which picks extension releases by it.
+// ponytail: hand-kept copy of `chromium_version` in cef.lock.json; bump both when CEF changes.
+const CHROMIUM_VERSION: &str = "158.0.8127.108";
+
 /// Downloads a CRX package synchronously from the Chrome Web Store or Microsoft Edge Add-ons.
 pub fn download_store_crx(store: StoreKind, ext_id: &str) -> Result<Vec<u8>, String> {
     let id = ext_id.trim().to_ascii_lowercase();
@@ -352,7 +356,7 @@ pub fn download_store_crx(store: StoreKind, ext_id: &str) -> Result<Vec<u8>, Str
 
     let initial_url = match store {
         StoreKind::ChromeWebStore => format!(
-            "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=150.0.7871.287&acceptformat=crx2,crx3&x=id%3D{id}%26installsource%3Dondemand%26uc"
+            "https://clients2.google.com/service/update2/crx?response=redirect&prodversion={CHROMIUM_VERSION}&acceptformat=crx2,crx3&x=id%3D{id}%26installsource%3Dondemand%26uc"
         ),
         StoreKind::EdgeAddons => format!(
             "https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=redirect&prod=chromiumcrx&prodchannel=&x=id%3D{id}%26installsource%3Dondemand%26uc"
@@ -367,7 +371,7 @@ fn store_update_check_url(store: StoreKind, id: &str, current_version: &str) -> 
     let v: String = current_version.chars().filter(|c| c.is_ascii_digit() || *c == '.').collect();
     match store {
         StoreKind::ChromeWebStore => format!(
-            "https://clients2.google.com/service/update2/crx?prodversion=150.0.7871.287&acceptformat=crx3&x=id%3D{id}%26v%3D{v}%26uc"
+            "https://clients2.google.com/service/update2/crx?prodversion={CHROMIUM_VERSION}&acceptformat=crx3&x=id%3D{id}%26v%3D{v}%26uc"
         ),
         StoreKind::EdgeAddons => format!(
             "https://edge.microsoft.com/extensionwebstorebase/v1/crx?prod=chromiumcrx&prodchannel=&x=id%3D{id}%26v%3D{v}%26uc"

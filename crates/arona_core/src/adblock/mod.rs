@@ -350,11 +350,15 @@ impl AdblockEngine {
             RequestKind::Xhr => "xmlhttprequest",
             RequestKind::Media => "media",
             RequestKind::Subdocument => "subdocument",
-            RequestKind::Popup => "popup",
-            RequestKind::Other => "other",
+            // Not "popup": adblock 0.14 matches that only against `$popup` rules, but plain rules
+            // must block popups too, and ours have `$popup` stripped (see `popup_engine`).
+            RequestKind::Popup | RequestKind::Other => "other",
         };
 
-        let Ok(req) = BraveRequest::new(trimmed, &source_url, req_type, "get") else {
+        // A page host adblock can't parse counts as no source, instead of letting the request pass.
+        let Ok(req) = BraveRequest::new(trimmed, &source_url, req_type, "get")
+            .or_else(|_| BraveRequest::new(trimmed, "", req_type, "get"))
+        else {
             return allow(None);
         };
 
@@ -915,6 +919,9 @@ mod tests {
         assert!(e.should_block("https://track.net/pixel123.gif", "news.org"));
         assert!(!e.should_block("https://track.net/other.png", "news.org"));
         assert!(e.should_block("https://bad-host.test/x", "news.org"));
+        // Plain rules also block popups, and an unparsable page host does not switch blocking off.
+        assert!(e.should_block_kind("https://ads.example.com/a", "news.org", RequestKind::Popup));
+        assert!(e.should_block("https://ads.example.com/a.js", "bad host"));
     }
 
     #[test]
