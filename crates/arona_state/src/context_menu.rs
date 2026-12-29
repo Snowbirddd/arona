@@ -3,13 +3,13 @@
 use arona_ui_kit::motion::{Tactile as _, arrive, leave};
 use crate::theme_util::ts;
 use crate::theme_util::spx;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use arona_core::{FolderId, SpaceId, TabId, TopBarItem};
 use uuid::Uuid;
 use gpui::{
-    App, ClickEvent, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement, KeyDownEvent, MouseButton, ParentElement, Render, ScrollHandle,
+    AnyWindowHandle, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::*, px,
 };
@@ -56,6 +56,7 @@ pub enum ContextMenuAction {
     SetTabsPinned(Vec<TabId>, bool),
     MoveTabsToSpace(Vec<TabId>, SpaceId),
     RenameSpace(SpaceId),
+    NewFolder(SpaceId),
     OpenSpaceTheme(SpaceId),
     DeleteSpace(SpaceId),
     NewSpace,
@@ -182,6 +183,7 @@ pub fn build_space_context_menu(
             ContextMenuAction::OpenSpaceTheme(space_id),
         ),
         ContextMenuItem::new(Icon::Pencil, "Rename Space", ContextMenuAction::RenameSpace(space_id)),
+        ContextMenuItem::new(Icon::Folder, "New Folder", ContextMenuAction::NewFolder(space_id)),
         ContextMenuItem::new(Icon::Plus, "New Space", ContextMenuAction::NewSpace).with_separator(),
     ];
     if can_delete {
@@ -552,6 +554,38 @@ pub fn menu_dimensions(items: &[ContextMenuItem]) -> (f32, f32) {
     (MENU_WIDTH * ts(), h * ts())
 }
 
+/// Top of a menu window that belongs to an input: just under it, or just above it when the screen
+/// has no room below.
+pub fn menu_y_at_field(
+    top: Pixels,
+    field_h: Pixels,
+    menu_h: Pixels,
+    display: Option<Bounds<Pixels>>,
+) -> Pixels {
+    // The window is `MENU_OUTER_PAD` bigger than the visible menu on every side.
+    let reach = px(MENU_OUTER_PAD - 4.0);
+    let below = top + field_h - reach;
+    let above = top - menu_h + reach;
+    match display {
+        Some(d) if below + menu_h > d.bottom() && above >= d.top() => above,
+        _ => below,
+    }
+}
+
+/// How long a login menu must be left alone before a login can be picked. The page decides when and
+/// where the menu opens, so it can put it under a pointer that is already clicking.
+const LOGIN_PICK_GRACE: Duration = Duration::from_millis(500);
+
+/// Whether a pick at `now` counts. One that comes too early starts the wait again, so a series of
+/// quick clicks never gets through.
+fn login_pick_allowed(armed_at: &mut Instant, now: Instant) -> bool {
+    let ok = now.duration_since(*armed_at) >= LOGIN_PICK_GRACE;
+    if !ok {
+        *armed_at = now;
+    }
+    ok
+}
+
 /// Floating popup menu window layered cleanly above native WebView2 child HWNDs.
 pub struct ContextMenuWindow {
     controller: Entity<BrowserController>,
@@ -560,6 +594,10 @@ pub struct ContextMenuWindow {
     scroll_handle: ScrollHandle,
     focus_handle: FocusHandle,
     opened_at: Instant,
+    /// Start of the current [`LOGIN_PICK_GRACE`] wait.
+    armed_at: Instant,
+    /// The Peek or pop-out window this menu belongs to; None is the main window.
+    owner: Option<AnyWindowHandle>,
     was_active: bool,
     closing: bool,
     /// Rendered inside the main window (Android) instead of its own `WindowKind::PopUp`.
@@ -577,6 +615,7 @@ impl ContextMenuWindow {
     pub fn new(
         controller: Entity<BrowserController>,
         items: Vec<ContextMenuItem>,
+        owner: Option<AnyWindowHandle>,
         inline_mode: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -605,6 +644,8 @@ impl ContextMenuWindow {
             scroll_handle: ScrollHandle::new(),
             focus_handle,
             opened_at: Instant::now(),
+            armed_at: Instant::now(),
+            owner,
             was_active: window.is_window_active(),
             closing: false,
             inline_mode,
@@ -613,8 +654,13 @@ impl ContextMenuWindow {
     }
 
     fn run_item(&mut self, action: ContextMenuAction, window: &mut Window, cx: &mut Context<Self>) {
-        if self.closing {
+        let is_login = matches!(action, ContextMenuAction::AutofillEntry(..));
+        if self.closing || (is_login && !login_pick_allowed(&mut self.armed_at, Instant::now())) {
             return;
+        }
+        if !is_login {
+            // Other actions can open something in the main window, so that one comes forward.
+            self.owner = None;
         }
         let opens_popup = matches!(action, ContextMenuAction::OpenInPeek(_));
         self.controller
@@ -622,7 +668,7 @@ impl ContextMenuWindow {
         self.close(!opens_popup, window, cx);
     }
 
-    fn close(&mut self, refocus_main: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn close(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing {
             return;
         }
@@ -632,15 +678,16 @@ impl ContextMenuWindow {
             return;
         }
         let my_handle = window.window_handle();
-        let main_h = self.controller.update(cx, |ctrl, _| {
+        let owner = self.owner;
+        let back_to = self.controller.update(cx, |ctrl, _| {
             if ctrl.context_menu_window == Some(my_handle) {
                 ctrl.context_menu_window = None;
                 ctrl.dismiss_pending_page_context_menu();
             }
-            ctrl.main_window_handle
+            owner.or(ctrl.main_window_handle)
         });
-        leave(window, cx, refocus_main && main_h.is_some(), |_, _| {});
-        if refocus_main && let Some(h) = main_h {
+        leave(window, cx, refocus && back_to.is_some(), |_, _| {});
+        if refocus && let Some(h) = back_to {
             cx.spawn(async move |_, cx| {
                 let _ = cx.update(|cx| {
                     let _ = h.update(cx, |_, win, _| win.activate());
@@ -798,5 +845,30 @@ impl Render for ContextMenuWindow {
                 arona_motion::Tween::Pop,
                 6.0,
             ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_clicks_never_pick_a_login() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut armed = t0;
+        for ms in [100, 500, 900, 1300] {
+            assert!(!login_pick_allowed(&mut armed, at(ms)));
+        }
+        assert!(login_pick_allowed(&mut armed, at(1800)));
+    }
+
+    #[test]
+    fn login_menu_sits_under_its_field_or_above_it() {
+        let screen = Some(Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(1920.), px(1080.))));
+        let y = |top: f32| f32::from(menu_y_at_field(px(top), px(40.), px(200.), screen));
+        // Visible menu = window without its padding.
+        assert_eq!(y(300.) + MENU_OUTER_PAD, 344.0);
+        assert_eq!(y(950.) + 200.0 - MENU_OUTER_PAD, 946.0);
     }
 }

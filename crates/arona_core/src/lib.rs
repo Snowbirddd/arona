@@ -18,6 +18,7 @@ pub mod default_browser {
     }
 }
 pub mod extensions;
+pub mod favorites;
 pub mod filter_lists;
 pub mod live_folders;
 pub mod model;

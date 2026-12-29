@@ -1651,6 +1651,45 @@ impl BrowserController {
         cx.notify();
     }
 
+    /// Lets two favorites trade places.
+    pub fn swap_favorites(&mut self, a: TabId, b: TabId, cx: &mut Context<Self>) {
+        let at = |id| self.data.favorites.iter().position(|f| f.tab_id == id);
+        if let (Some(a), Some(b)) = (at(a), at(b)) {
+            self.data.favorites.swap(a, b);
+            self.mark_dirty(cx);
+            cx.notify();
+        }
+    }
+
+    /// Puts a favorite at the end of row `to` of `rows`, the grid as the user saw it.
+    pub fn move_favorite_to_row(&mut self, id: TabId, rows: &[(usize, usize)], to: usize, cx: &mut Context<Self>) {
+        let mut ids = self.data.favorite_tab_ids();
+        let Some(from) = ids.iter().position(|&i| i == id) else {
+            return;
+        };
+        // The favorites changed during the drag.
+        if rows.iter().map(|r| r.1).sum::<usize>() != ids.len() {
+            return;
+        }
+        let Some((index, pattern)) = arona_core::favorites::move_to_row(rows, from, to) else {
+            return;
+        };
+        ids.remove(from);
+        self.data.promote_to_favorite_at(id, ids.get(index).copied());
+        // Reordering inside a row keeps an automatic layout automatic.
+        if pattern != arona_core::favorites::pattern(rows) {
+            self.data.favorite_rows = pattern;
+        }
+        self.mark_dirty(cx);
+        cx.notify();
+    }
+
+    pub fn set_favorite_rows(&mut self, rows: Vec<u8>, cx: &mut Context<Self>) {
+        self.data.favorite_rows = rows;
+        self.mark_dirty(cx);
+        cx.notify();
+    }
+
     pub fn set_app_icon(&mut self, icon_id: &str, cx: &mut Context<Self>) {
         let Some(&(valid_id, label)) = arona_core::model::APP_ICON_PRESETS
             .iter()

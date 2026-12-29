@@ -817,6 +817,8 @@ pub fn render_top_bar(
 
     // Arc style: slimmer, borderless bar with a pill-shaped address field.
     let arc_bar = tok(|t| t.ui_style) == arona_core::appearance::UiStyle::Arc;
+    // Zendia: a taller pill with an edge, on a bar without a line under it.
+    let zendia_bar = tok(|t| t.ui_style) == arona_core::appearance::UiStyle::Zendia;
     let toolbar_mode_t = win.toolbar_mode_spring.value().clamp(0.0, 1.0);
     let multiple_t = win.multiple_mode_spring.value().clamp(0.0, 1.0);
     let address_in_top_bar = toolbar_layout != ToolbarLayout::SingleToolbar || toolbar_mode_t > 0.02;
@@ -844,13 +846,14 @@ pub fn render_top_bar(
         let bg = tok(|t| t.tile_bg)
             .unwrap_or_else(|| arona_core::appearance::default_tile_bg(theme.sidebar_bg, theme.surface_bg));
         let tile_a = crate::theme_util::surface_alphas().0;
-        let pill_bg = hex_rgba(bg, tile_a);
-        let pill_hover_bg = hex_rgba(
+        let (rest, over) = if tok(|t| t.light) { (0.07, 0.11) } else { (0.11, 0.18) };
+        let pill_bg = if zendia_bar { hex_rgba(theme.text_primary, rest) } else { hex_rgba(bg, tile_a) };
+        let pill_hover_bg = if zendia_bar { hex_rgba(theme.text_primary, over) } else { hex_rgba(
             arona_core::appearance::mix(bg, theme.text_primary, 0.08),
             (tile_a + 0.10).min(1.0),
-        );
+        ) };
         let pill_border = hex_rgba(theme.text_primary, 0.085);
-        let pill_hover_border = if arc_bar { hex_rgba(theme.text_primary, 0.0) } else { hex_rgba(theme.accent, 0.42) };
+        let pill_hover_border = if zendia_bar { pill_border } else if arc_bar { hex_rgba(theme.text_primary, 0.0) } else { hex_rgba(theme.accent, 0.42) };
         let pill_text_color = if is_placeholder {
             hex_rgba(theme.text_muted, 0.85)
         } else {
@@ -906,10 +909,10 @@ pub fn render_top_bar(
             .gap(px(6.))
             .w(px(url_pill_w * collapse_t))
             .overflow_hidden()
-            .h(spx(if arc_bar { 26. } else { 26. }))
+            .h(spx(if zendia_bar { 30. } else { 26. }))
             .pl(px(if multiple_t > 0.5 { 6. } else { 10. }))
             .pr(px(10.))
-            .rounded(px(if arc_bar { 13. } else { 8. }))
+            .rounded(px(if zendia_bar { 15. * ts() } else if arc_bar { 13. } else { 8. }))
             .bg(pill_bg)
             .border_1()
             .border_color(if arc_bar { hex_rgba(theme.text_primary, 0.0) } else { pill_border })
@@ -1712,7 +1715,7 @@ pub fn render_top_bar(
         .h(px(top_chrome_h()))
         .px_2p5()
         .gap_2()
-        .when(!arc_bar, |d| d.border_b_1().border_color(hex_rgba(theme.border, 0.22)))
+        .when(!arc_bar && !zendia_bar, |d| d.border_b_1().border_color(hex_rgba(theme.border, 0.22)))
         .opacity(top_bar_opacity);
 
     let bar = if let Some(pill) = url_pill {

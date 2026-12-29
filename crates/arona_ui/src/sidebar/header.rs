@@ -82,6 +82,30 @@ fn live_dot(bottom: f32, color: Rgba) -> AnyElement {
     )
 }
 
+/// The favorites grid as `(slots, tiles)` per row, plus the gap and tile height. Tiles share their
+/// row's width by `slots`.
+fn fav_grid(pattern: &[u8], inner_w: f32, count: usize, icon: f32) -> (Vec<(usize, usize)>, f32, f32) {
+    use arona_core::appearance::UiStyle;
+    let style = tok(|t| t.ui_style);
+    let (gap, tile_h) = match style {
+        UiStyle::Default => (6.0, icon + 22.0),
+        // Arc's Favorites tiles are taller.
+        UiStyle::Arc => (6.0, icon + 30.0),
+        UiStyle::Zendia => (4.0, (icon + 22.0).max(46.0)),
+    };
+    (arona_core::favorites::rows(pattern, count, style, inner_w), gap, tile_h)
+}
+
+/// Rows shown before the favorites scroll. A long pattern gets at most two fifths of the window,
+/// so the tab list keeps its room. `row` is a tile plus its gap.
+fn fav_max_rows(pattern: &[u8], row: f32, window_h: f32) -> usize {
+    pattern.len().min((window_h * 0.4 / row) as usize).max(3)
+}
+
+fn window_h(s: &Sb) -> f32 {
+    s.ctrl.main_window_bounds.map_or(800.0, |b| f32::from(b.size.height))
+}
+
 fn render_rail_header(s: &Sb, cx: &Context<BrowserWindow>) -> [AnyElement; 3] {
     let pal = s.pal;
     let active_tab_id = s.ctrl.data.active_tab_id();
@@ -209,8 +233,8 @@ pub(super) fn render(
     let active_tab = data.active_tab();
     let fav_icon_px = f32::from(data.effective_favorite_icon_size());
     let fav_radius = tok(|t| t.fav_radius);
-    // Arc's Favorites tiles are taller.
-    let fav_tile_h = fav_icon_px + if tok(|t| t.ui_style) == arona_core::appearance::UiStyle::Arc { 30.0 } else { 22.0 };
+    let fav_count = s.favorite_ids().filter(|id| data.tabs.contains_key(id)).count();
+    let (fav_rows, fav_gap, fav_tile_h) = fav_grid(&data.favorite_rows, s.inner_w, fav_count, fav_icon_px);
 
     // 1. Top row: sidebar toggle, window drag strip, Back / Forward / Reload.
     let can_back = active_tab.is_some_and(|t| t.can_go_back);
@@ -278,20 +302,21 @@ pub(super) fn render(
     };
     let (addr_icon, addr_badge) = active_tab.map_or((Icon::Search, None), |t| address_kind(&t.url));
     let arc = tok(|t| t.ui_style) == arona_core::appearance::UiStyle::Arc;
-    let pill_h = if arc { 32. } else { fav_tile_h };
+    let pill_h = pill_height(fav_tile_h);
     let url_pill = div()
         .id("sb-url-pill")
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(10.))
+        .gap(px(if pal.zendia { 8. } else { 10. }))
         // Same height as a favorite tile, so both follow the favorite icon size; Arc keeps the
         // top-bar pill height (32px, between the 26px top-bar pill and a tile) from multiple-toolbar mode.
         .h(px(pill_h))
         .pl(px(12.))
         .pr(px(8.))
         .mb(px(6.))
-        .rounded(px(fav_radius))
+        .rounded(px(if pal.zendia { pill_h / 2. } else { fav_radius }))
+        .when(pal.zendia, |d| d.border_1().border_color(pal.surface))
         .bg(pal.surface)
         .hover(move |s| s.bg(pal.surface_hover))
         .tooltip(pal.tip("Search or Edit URL (Ctrl+L)"))
@@ -307,7 +332,7 @@ pub(super) fn render(
         // Arc: no leading icon, bare domain centred in the field.
         .when(!arc, |d| {
             d.child(arrive(
-                icon(addr_icon, 16.0, pal.accent),
+                icon(addr_icon, if pal.zendia { 14.0 } else { 16.0 }, if pal.zendia { pal.icon } else { pal.accent }),
                 ("sb-addr-icon", addr_icon as usize),
                 arona_motion::Tween::Fade,
                 0.,
@@ -318,7 +343,7 @@ pub(super) fn render(
                 .flex_1()
                 .min_w_0()
                 .when(arc, |d| d.text_center().font_weight(gpui::FontWeight::MEDIUM))
-                .text_size(spx(14.))
+                .text_size(spx(if pal.zendia { 12.5 } else { 14. }))
                 .text_color(pal.text)
                 .truncate()
                 .child(SharedString::from(url_display)),
@@ -357,22 +382,22 @@ pub(super) fn render(
                 .flex()
                 .items_center()
                 .justify_center()
-                .w_full()
+                .flex_1()
                 .min_w_0()
                 .h(px(fav_tile_h))
                 .rounded(px(fav_radius))
                 .border_1()
-                .bg(if is_active { pal.active } else { pal.surface })
+                .bg(if is_active { pal.tile_active } else { pal.tile })
                 .border_color(if is_active {
-                    pal.accent
+                    pal.tile_outline
                 } else {
                     gpui::hsla_to_rgba(transparent_black())
                 })
                 .hover(move |s| {
                     s.bg(if is_active {
-                        pal.active_hover
+                        pal.tile_active_hover
                     } else {
-                        pal.surface_hover
+                        pal.tile_hover
                     })
                 })
                 .tactile()
@@ -447,8 +472,8 @@ pub(super) fn render(
     let favorites = div()
         .id("sb-fav-scroll")
         .flex_none()
-        // Three rows of tiles; more scroll.
-        .max_h(px(3.0 * fav_tile_h + 2.0 * 6.0))
+        // More rows than this scroll.
+        .max_h(px(fav_max_rows(&data.favorite_rows, fav_tile_h + fav_gap, window_h(s)) as f32 * (fav_tile_h + fav_gap) - fav_gap))
         .overflow_y_scroll()
         .mb(px(BLOCK_GAP))
         .on_drop(on_tab_drop(cx, |c, id, cx| {
@@ -472,16 +497,25 @@ pub(super) fn render(
                 .child("Drop tab here for Favorites");
             arrive(div().child(empty), "sb-fav-empty-in", arona_motion::Tween::Enter, 0.)
         } else {
+            let mut tiles = fav_tiles.into_iter();
+            let rows = fav_rows.iter().map(|&(slots, n)| {
+                div()
+                    .flex()
+                    .w_full()
+                    .gap(px(fav_gap))
+                    .children(tiles.by_ref().take(n))
+                    .children((n..slots).map(|_| div().flex_1().min_w_0()))
+            });
             let grid = div()
                 .id("sb-fav-grid")
                 .w_full()
-                .grid()
-                .grid_cols(3)
-                .gap(px(6.))
+                .flex()
+                .flex_col()
+                .gap(px(fav_gap))
                 .rounded(px(fav_radius))
                 .eased()
                 .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface))
-                .children(fav_tiles);
+                .children(rows);
             glide_scope("sb-favs", grid).into_any_element()
         });
 
@@ -522,8 +556,18 @@ pub(super) fn render(
     ]
 }
 
+/// Same height as a favorite tile, except where a style fixes it.
+fn pill_height(fav_tile_h: f32) -> f32 {
+    use arona_core::appearance::UiStyle;
+    match tok(|t| t.ui_style) {
+        UiStyle::Default => fav_tile_h,
+        UiStyle::Arc => 32.0,
+        UiStyle::Zendia => 38.0,
+    }
+}
+
 /// Rail <-> full sidebar morph: every favorite tile glides between its rail slot (one 34px column)
-/// and its grid slot (3 columns), `t` = 0 at the rail and 1 at the full sidebar. Drawn on top of the
+/// and its grid slot, `t` = 0 at the rail and 1 at the full sidebar. Drawn on top of the
 /// (invisible) real favorites, which only reserve the layout space; it is non-interactive.
 pub(super) fn render_fav_morph(s: &Sb, t: f32, full_w: f32, chrome_t: f32, from_rail: bool) -> AnyElement {
     let t = t.clamp(0.0, 1.0);
@@ -531,28 +575,36 @@ pub(super) fn render_fav_morph(s: &Sb, t: f32, full_w: f32, chrome_t: f32, from_
     let pal = s.pal;
     let data = &s.ctrl.data;
     let fav_icon_px = f32::from(data.effective_favorite_icon_size());
-    let arc = tok(|t| t.ui_style) == arona_core::appearance::UiStyle::Arc;
-    let fav_tile_h = fav_icon_px + if arc { 30.0 } else { 22.0 };
+    let inner_w = full_w - 2.0 * side_pad();
+    let count = s.favorite_ids().filter(|id| data.tabs.contains_key(id)).count();
+    let (rows, gap, fav_tile_h) = fav_grid(&data.favorite_rows, inner_w, count, fav_icon_px);
+    // (row, column, slots in that row) of each tile that is on screen.
+    let places: Vec<(usize, usize, usize)> = rows
+        .iter()
+        .take(fav_max_rows(&data.favorite_rows, fav_tile_h + gap, window_h(s)))
+        .enumerate()
+        .flat_map(|(row, &(slots, n))| (0..n).map(move |col| (row, col, slots)))
+        .collect();
     let fav_radius = tok(|t| t.fav_radius);
-    let gw = ((full_w - 2.0 * BLOCK_GAP - 12.0) / 3.0).max(20.0);
     let rail_x = (COLLAPSED_SIDEBAR_WIDTH - 34.0) * 0.5;
     // Where the real grid starts: below the same animated chrome the header draws (see `render`).
-    let pill_h = if arc { 32.0 } else { fav_tile_h };
+    let pill_h = pill_height(fav_tile_h);
     let from_h = if from_rail { 40.0 } else { 4.0 };
     let full_h = crate::content_frame::top_chrome_h() + pill_h + 6.0;
     let grid_y = from_h + (full_h - from_h) * chrome_t.clamp(0.0, 1.0);
     let tiles: Vec<AnyElement> = s
         .favorite_ids()
         .filter_map(|tid| s.entry(tid))
-        .take(9)
+        .zip(places)
         .enumerate()
-        .map(|(i, (tab, fav_icon, _))| {
-            let (col, row) = ((i % 3) as f32, (i / 3) as f32);
+        .map(|(i, ((tab, fav_icon, _), (row, col, slots)))| {
+            let (col, row) = (col as f32, row as f32);
+            let gw = ((inner_w + gap) / slots as f32 - gap).max(20.0);
             let visible = s.visible_ids.contains(&tab.id);
             div()
                 .absolute()
-                .left(px(lerp(rail_x, BLOCK_GAP + col * (gw + 6.0))))
-                .top(px(lerp(48.0 + i as f32 * 40.0, grid_y + row * (fav_tile_h + 6.0))))
+                .left(px(lerp(rail_x, side_pad() + col * (gw + gap))))
+                .top(px(lerp(48.0 + i as f32 * 40.0, grid_y + row * (fav_tile_h + gap))))
                 .w(px(lerp(34.0, gw)))
                 .h(px(lerp(34.0, fav_tile_h)))
                 .rounded(px(lerp(9.0, fav_radius)))
@@ -560,8 +612,8 @@ pub(super) fn render_fav_morph(s: &Sb, t: f32, full_w: f32, chrome_t: f32, from_
                 .items_center()
                 .justify_center()
                 .border_1()
-                .bg(if visible { pal.active } else { pal.surface })
-                .border_color(if visible { pal.accent } else { gpui::hsla_to_rgba(transparent_black()) })
+                .bg(if visible { pal.tile_active } else { pal.tile })
+                .border_color(if visible { pal.tile_outline } else { gpui::hsla_to_rgba(transparent_black()) })
                 // Rail shows only 4 favorites; the rest fade in with the grid.
                 .opacity(if i < 4 { 1.0 } else { t })
                 .child(render_site_icon(
@@ -577,4 +629,16 @@ pub(super) fn render_fav_morph(s: &Sb, t: f32, full_w: f32, chrome_t: f32, from_
         })
         .collect();
     div().absolute().top_0().left_0().size_full().children(tiles).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fav_max_rows;
+
+    #[test]
+    fn long_favorite_pattern_leaves_room_for_tabs() {
+        assert_eq!(fav_max_rows(&[], 60.0, 600.0), 3);
+        assert_eq!(fav_max_rows(&[1; 8], 60.0, 600.0), 4);
+        assert_eq!(fav_max_rows(&[1; 8], 60.0, 1440.0), 8);
+    }
 }

@@ -329,6 +329,7 @@ fn render_rail_pinned_nodes(
     nodes: &[SidebarNode],
     s: &Sb,
     cx: &Context<BrowserWindow>,
+    top: bool,
     out: &mut Vec<AnyElement>,
 ) {
     let (pal, data) = (s.pal, &s.ctrl.data);
@@ -356,6 +357,10 @@ fn render_rail_pinned_nodes(
                 let mut open_ids = Vec::new();
                 collect_open_tabs(children, &is_open, &mut open_ids);
                 let has_visible_child = open_ids.iter().any(|tid| s.visible_ids.contains(tid));
+                // Zendia style: a top-level folder and its tabs are grouped with their own spacing.
+                let card = pal.zendia && top;
+                let mut in_card = Vec::new();
+                let slot = if card { &mut in_card } else { &mut *out };
 
                 let folder_tile = div()
                     .id(("rail-folder", folder_key(folder_id)))
@@ -368,13 +373,13 @@ fn render_rail_pinned_nodes(
                     .rounded(px(9.))
                     .border_1()
                     .border_color(if has_visible_child && collapsed {
-                        pal.accent
+                        pal.outline
                     } else {
                         gpui::hsla_to_rgba(transparent_black())
                     })
-                    .when(!collapsed, |d| d.bg(pal.surface))
+                    .when(!collapsed && !pal.zendia, |d| d.bg(pal.surface))
                     .hover(move |d| {
-                        d.bg(if !collapsed {
+                        d.bg(if !collapsed && !pal.zendia {
                             pal.surface_hover
                         } else {
                             pal.row_hover
@@ -434,13 +439,13 @@ fn render_rail_pinned_nodes(
                             Icon::Folder
                         },
                         16.0,
-                        if !collapsed || has_visible_child {
+                        if (!collapsed || has_visible_child) && !pal.zendia {
                             pal.accent
                         } else {
                             pal.icon
                         },
                     ).id("rail-folder-icon").eased())
-                    .when(!collapsed, |d| {
+                    .when(!collapsed && !pal.zendia, |d| {
                         d.child(arrive(
                             div()
                                 .absolute()
@@ -455,7 +460,7 @@ fn render_rail_pinned_nodes(
                         ))
                     });
 
-                out.push(
+                slot.push(
                     glide(
                         ("rail-folder-glide", folder_key(folder_id)),
                         folder_tile,
@@ -466,11 +471,30 @@ fn render_rail_pinned_nodes(
                 if collapsed {
                     for tid in open_ids {
                         if let Some(el) = render_rail_tab_tile(s, tid, true, cx) {
-                            out.push(el);
+                            slot.push(el);
                         }
                     }
                 } else {
-                    render_rail_pinned_nodes(children, s, cx, out);
+                    render_rail_pinned_nodes(children, s, cx, false, slot);
+                }
+                if card {
+                    let body = div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(4.))
+                        .p(px(3.))
+                        .rounded(px(12.))
+                        .border_1()
+                        .bg(pal.card)
+                        .border_color(pal.card_edge)
+                        .children(in_card);
+                    let body = glide_scope(("rail-card-rows", folder_key(folder_id)), body);
+                    out.push(
+                        glide(("rail-card", folder_key(folder_id)), div().flex_none().child(body))
+                            .into_any_element(),
+                    );
                 }
             }
         }
@@ -482,7 +506,7 @@ fn render_rail_tabs(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow>
     let active_tab_id = data.active_tab_id();
     let pinned: &[SidebarNode] = s.space.map_or(&[], |sp| &sp.pinned);
     let mut pinned_tiles = Vec::new();
-    render_rail_pinned_nodes(pinned, s, cx, &mut pinned_tiles);
+    render_rail_pinned_nodes(pinned, s, cx, true, &mut pinned_tiles);
 
     let today: Vec<TabId> = s
         .space
@@ -629,12 +653,20 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
         })
         .collect();
 
+    let can_delete_space = data.spaces.len() > 1;
+    let space_rename = SidebarRename::Space(active_space_id);
+    // Zendia: no header, except while the space is being renamed (from the footer menu).
+    let show_space_header = (!pal.zendia && can_delete_space) || s.ctrl.sidebar_rename == Some(space_rename);
+    // Without a header or pinned rows there is nothing to drop a tab on to pin it.
+    let show_pin_drop = !show_space_header && pinned.is_empty() && win.dragging_tab_id.is_some();
+
     // Bring the active row into view when the active tab changes (never on plain re-renders,
-    // so manual scrolling is left alone). Child order of `sb-scroll-tabs`: pinned header,
+    // so manual scrolling is left alone). Child order of `sb-scroll-tabs`: pinned header (or drop row),
     // top-level pinned rows, divider, New Tab row, Today rows.
     if win.last_scrolled_tab != active_tab_id {
         win.last_scrolled_tab = active_tab_id;
         if let Some(active) = active_tab_id {
+            let header = usize::from(show_space_header || show_pin_drop);
             let mut rendered_pinned = 0;
             let mut target = None;
             for node in pinned {
@@ -645,7 +677,7 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
                     SidebarNode::Folder { .. } => true,
                 };
                 if rendered && ids.contains(&active) {
-                    target = Some(1 + rendered_pinned);
+                    target = Some(header + rendered_pinned);
                 }
                 rendered_pinned += usize::from(rendered);
             }
@@ -653,7 +685,7 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
                 today
                     .iter()
                     .position(|&t| t == active)
-                    .map(|i| 1 + rendered_pinned + 2 + i)
+                    .map(|i| header + rendered_pinned + 2 + i)
             });
             if let Some(ix) = target {
                 win.tabs_scroll.scroll_to_item(ix);
@@ -662,22 +694,20 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
     }
 
     // Space header (name or rename field, Remove Space, New Folder).
-    let can_delete_space = data.spaces.len() > 1;
     let space_name = s
         .space
         .map_or_else(|| "Space".to_owned(), |sp| sp.name.clone());
-    let space_rename = SidebarRename::Space(active_space_id);
     let show_remove = win.hovered_pinned_hdr || s.touch; // no hover on touch screens
-    let show_space_header = can_delete_space || s.ctrl.sidebar_rename == Some(space_rename);
     let pinned_header = div()
         .id("sb-pinned-hdr")
         .flex()
         .flex_none()
         .items_center()
         .justify_between()
-        .h(spx(28.))
+        .h(spx(if pal.zendia { 32. } else { 28. }))
         .pl(px(8.))
         .rounded(px(8.))
+        .when(pal.zendia, |d| d.gap(px(8.)).hover(move |s| s.bg(pal.row_hover)))
         .eased()
         .on_hover(hover_flag(cx, |w| &mut w.hovered_pinned_hdr))
         .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface_hover))
@@ -703,10 +733,16 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(spx(11.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(pal.label)
-                .child(SharedString::from(space_name.to_uppercase())),
+                .map(|d| {
+                    if pal.zendia {
+                        d.text_color(pal.text).child(SharedString::from(space_name))
+                    } else {
+                        d.text_size(spx(11.))
+                            .text_color(pal.label)
+                            .child(SharedString::from(space_name.to_uppercase()))
+                    }
+                }),
         ))
         .child(
             div()
@@ -763,7 +799,8 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
         .items_center()
         .gap(px(8.))
         .px(px(4.))
-        .py(px(4.))
+        // A fixed height in Zendia style: the list must not move when `Clear` appears.
+        .map(|d| if pal.zendia { d.h(spx(22.)) } else { d.py(px(4.)) })
         .rounded(px(6.))
         .eased()
         .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface_hover))
@@ -771,7 +808,8 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
             c.move_tab_to_today(id, None, cx)
         }))
         .child(div().flex_1().h(px(1.)).bg(pal.chip))
-        .when(!today.is_empty(), |d| {
+        // Zendia: only while the pointer is in the sidebar.
+        .when(!today.is_empty() && (!pal.zendia || win.sidebar_hovered || s.touch), |d| {
             let clear =
                 div()
                     .id("sb-clear-today")
@@ -802,7 +840,7 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(10.))
+        .gap(px(if pal.zendia { 8. } else { 10. }))
         .w_full()
         .h(px(s.row_h))
         .px(px(8.))
@@ -818,7 +856,7 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
         .on_click(on_ctrl(cx, move |c, cx| c.open_new_tab_page(cx)))
         .child(icon(Icon::Plus, 16.0, pal.icon))
         .child(div().flex_1().min_w_0().truncate().child("New Tab"))
-        .when(!s.compact && !new_tab_hint.is_empty(), |d| {
+        .when(!s.compact && !pal.zendia && !new_tab_hint.is_empty(), |d| {
             d.child(
                 div()
                     .flex_none()
@@ -895,7 +933,7 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
             .flex_1()
             .overflow_y_scroll()
             .track_scroll(&win.tabs_scroll)
-            .gap(px(ROW_GAP))
+            .gap(px(row_gap()))
             .children(matching_pinned)
             .children(matching_today)
             .when(no_matches, |d| {
@@ -919,7 +957,7 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
             .flex_1()
             .overflow_y_scroll()
             .track_scroll(&win.tabs_scroll)
-            .gap(px(ROW_GAP))
+            .gap(px(row_gap()))
             .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                 if ev.click_count() == 2 {
                     this.controller.update(cx, |c, cx| {
@@ -930,7 +968,28 @@ pub(super) fn render(s: &Sb, win: &mut BrowserWindow, cx: &Context<BrowserWindow
             .when(show_space_header, |d| {
                 d.child(glide("sb-hdr-glide", pinned_header))
             })
-            .children(pinned_nodes(pinned, s, win, cx))
+            .when(show_pin_drop, |d| {
+                d.child(
+                    div()
+                        .id("sb-pin-drop")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .h(px(s.row_h))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(pal.chip)
+                        .text_size(spx(12.))
+                        .text_color(pal.label)
+                        .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(pal.surface_hover))
+                        .on_drop(on_tab_drop(cx, |c, id, cx| {
+                            c.move_tab_to_pinned(id, None, None, cx)
+                        }))
+                        .child("Drop tab here to pin it"),
+                )
+            })
+            .children(pinned_nodes(pinned, true, s, win, cx))
             .child(glide("sb-divider-glide", divider_clear_row))
             .child(glide("sb-new-tab-glide", new_tab_row))
             .children(
@@ -1022,7 +1081,7 @@ fn collapsed_open_extra_height(
             } => {
                 let mut open = Vec::new();
                 collect_open_tabs(children, is_open, &mut open);
-                (open.len() as f32) * (row_h + ROW_GAP)
+                (open.len() as f32) * (row_h + row_gap())
             }
             SidebarNode::Folder { children, .. } => {
                 collapsed_open_extra_height(children, is_open, row_h)
@@ -1057,6 +1116,7 @@ fn collect_visible_pinned_ids(
 /// Collapsed folders keep any currently open descendant tabs visible while hiding closed ones.
 fn pinned_nodes(
     nodes: &[SidebarNode],
+    top: bool,
     s: &Sb,
     win: &mut BrowserWindow,
     cx: &Context<BrowserWindow>,
@@ -1089,7 +1149,7 @@ fn pinned_nodes(
             let is_open = |tid| is_pinned_tab_open(s.ctrl, &s.visible_ids, tid);
             let mut open_ids = Vec::new();
             collect_open_tabs(children, &is_open, &mut open_ids);
-            let collapsed_h = (open_ids.len() as f32) * (s.row_h + ROW_GAP);
+            let collapsed_h = (open_ids.len() as f32) * (s.row_h + row_gap());
             let (open_h, child_elements, collapsing_extra_elements): (f32, Vec<AnyElement>, Vec<AnyElement>) =
                 if is_settled_collapsed {
                     let els = open_ids
@@ -1113,10 +1173,10 @@ fn pinned_nodes(
                             .filter(|n| !matches!(n, SidebarNode::Tab { tab_id: tid } if open_set.contains(tid)))
                             .cloned()
                             .collect();
-                        let rest_els = pinned_nodes(&rest_nodes, s, win, cx);
+                        let rest_els = pinned_nodes(&rest_nodes, false, s, win, cx);
                         (full_h, open_els, rest_els)
                     } else {
-                        (full_h, pinned_nodes(children, s, win, cx), Vec::new())
+                        (full_h, pinned_nodes(children, false, s, win, cx), Vec::new())
                     }
                 };
 
@@ -1132,6 +1192,16 @@ fn pinned_nodes(
                     .active_tab_id()
                     .map(|id| c.pin_tab(id, Some(folder_id), cx))
             }));
+            let chevron = |glyph, size, color, turn: f32| {
+                icon(glyph, size, color).with_spring(
+                    ("folder-chev", folder_key(folder_id)),
+                    crate::theme_util::spring_to(arona_motion::SpringToken::Reveal, !collapsed),
+                    move |el, phase| {
+                        let t = phase.0.clamp(0.0, 1.0);
+                        el.with_transformation(Transformation::rotate(radians(t * turn)))
+                    },
+                )
+            };
             let folder_header = div()
                 .id(("pin-folder", folder_key(folder_id)))
                 .relative()
@@ -1139,12 +1209,12 @@ fn pinned_nodes(
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(10.))
+                .gap(px(if pal.zendia { 8. } else { 10. }))
                 .px(px(8.))
                 .h(px(s.row_h))
                 .rounded(px(8.))
-                .text_color(if collapsed { pal.icon } else { pal.text })
-                .when(!collapsed, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .text_color(if collapsed && !pal.zendia { pal.icon } else { pal.text })
+                .when(!collapsed || pal.zendia, |d| d.font_weight(FontWeight::SEMIBOLD))
                 .hover(move |s| s.bg(pal.row_hover))
                 .on_hover(hover_id(cx, folder_id, |w| &mut w.hovered_folder))
                 .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(folder_drop_bg))
@@ -1249,16 +1319,7 @@ fn pinned_nodes(
                         cx.notify();
                     });
                 }))
-                .child(icon(Icon::ChevronRight, 14.0, pal.icon).with_spring(
-                    ("folder-chev", folder_key(folder_id)),
-                    crate::theme_util::spring_to(arona_motion::SpringToken::Reveal, !collapsed),
-                    |el, phase| {
-                        let t = phase.0.clamp(0.0, 1.0);
-                        el.with_transformation(Transformation::rotate(radians(
-                            t * std::f32::consts::FRAC_PI_2,
-                        )))
-                    },
-                ))
+                .when(!pal.zendia, |d| d.child(chevron(Icon::ChevronRight, 14.0, pal.icon, std::f32::consts::FRAC_PI_2)))
                 // A custom folder emoji replaces the folder glyph.
                 .map(|d| {
                     if !folder_icon.is_empty() && folder_icon != arona_core::DEFAULT_FOLDER_ICON {
@@ -1274,7 +1335,13 @@ fn pinned_nodes(
                         d.child(icon(
                             Icon::Folder,
                             16.0,
-                            if collapsed { pal.icon } else { pal.accent },
+                            if pal.zendia {
+                                pal.text
+                            } else if collapsed {
+                                pal.icon
+                            } else {
+                                pal.accent
+                            },
                         ).id("folder-icon").eased())
                     }
                 })
@@ -1283,11 +1350,21 @@ fn pinned_nodes(
                     win,
                     SidebarRename::Folder(sid, folder_id),
                     div()
-                        .flex_1()
+                        .when(!pal.zendia, |d| d.flex_1())
                         .min_w_0()
                         .truncate()
                         .child(SharedString::from(name.clone())),
                 ))
+                // Zendia: the arrow follows the name.
+                .when(pal.zendia && s.ctrl.sidebar_rename != Some(SidebarRename::Folder(sid, folder_id)), |d| {
+                    d.child(div().flex_none().ml(px(-3.)).child(chevron(
+                        Icon::ChevronDown,
+                        12.0,
+                        pal.label,
+                        std::f32::consts::PI,
+                    )))
+                    .child(div().flex_1())
+                })
                 .when(is_live_folder, |d| {
                     d.child(arrive(
                         div()
@@ -1334,7 +1411,8 @@ fn pinned_nodes(
                     vec![pin_btn.into_any_element()],
                 ));
 
-            // Children sit behind a 1px guide line (margin-left 15, padding-left 8).
+            // Children sit behind a 1px guide line (margin-left 15, padding-left 8), or are only
+            // indented in Zendia style.
             let settled_folders = win.settled_folders.clone();
             // The folder glides as a whole; its rows glide in their own scope, so only when they
             // move inside it. A closed folder draws no scope: opening it shows no "new" rows.
@@ -1345,14 +1423,14 @@ fn pinned_nodes(
                         .flex()
                         .flex_col()
                         .flex_none()
-                        .gap(px(ROW_GAP))
+                        .gap(px(row_gap()))
                         .children(child_elements)
                         .when(!collapsing_extra_elements.is_empty(), |d| {
                             d.child(
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(ROW_GAP))
+                                    .gap(px(row_gap()))
                                     .opacity(t)
                                     .children(collapsing_extra_elements),
                             )
@@ -1363,10 +1441,13 @@ fn pinned_nodes(
                 .flex()
                 .flex_col()
                 .flex_none()
-                .ml(px(15.))
-                .pl(px(8.))
-                .border_l_1()
-                .border_color(pal.guide)
+                .map(|d| {
+                    if pal.zendia {
+                        d.ml(px(12.))
+                    } else {
+                        d.ml(px(15.)).pl(px(8.)).border_l_1().border_color(pal.guide)
+                    }
+                })
                 .with_spring(
                     ("folder-children", folder_key(folder_id)),
                     crate::theme_util::spring_to(arona_motion::SpringToken::Reveal, !collapsed),
@@ -1377,7 +1458,7 @@ fn pinned_nodes(
                                 settled_folders.borrow_mut().insert(folder_id);
                             }
                             if collapsed && collapsed_h > 0.0 {
-                                el.pt(px(ROW_GAP))
+                                el.pt(px(row_gap()))
                                     .h(px(collapsed_h))
                                     .opacity(1.0)
                                     .overflow_hidden()
@@ -1389,14 +1470,14 @@ fn pinned_nodes(
                             settled_folders.borrow_mut().remove(&folder_id);
                             if collapsed_h > 0.0 {
                                 let h = collapsed_h + (open_h - collapsed_h).max(0.0) * t;
-                                // ROW_GAP is already shown while collapsed, so it stays constant here.
-                                el.pt(px(ROW_GAP))
+                                // row_gap() is already shown while collapsed, so it stays constant here.
+                                el.pt(px(row_gap()))
                                     .h(px(h))
                                     .opacity(1.0)
                                     .overflow_hidden()
                                     .child(rows(t))
                             } else {
-                                el.pt(px(ROW_GAP * t))
+                                el.pt(px(row_gap() * t))
                                     .h(px(open_h * t))
                                     .opacity(t)
                                     .overflow_hidden()
@@ -1415,6 +1496,9 @@ fn pinned_nodes(
                         .flex()
                         .flex_col()
                         .flex_none()
+                        .when(pal.zendia && top, |d| {
+                            d.p(px(3.)).rounded(px(12.)).border_1().bg(pal.card).border_color(pal.card_edge)
+                        })
                         .child(folder_header)
                         .child(children_box),
                 )
@@ -1464,7 +1548,11 @@ fn tab_row(
         }
     };
 
-    let text_alpha = if is_visible { 1.0 } else { 0.9 };
+    let text_alpha = match (is_visible, pal.zendia) {
+        (true, _) => 1.0,
+        (false, true) => 0.72,
+        (false, false) => 0.9,
+    };
 
     // Active row: raised surface + 1px accent border. Split partners on screen get the surface
     // only; a multi-selection is an accent tint (bordered only when it is also the active row).
@@ -1484,7 +1572,7 @@ fn tab_row(
         match ui_style {
             // Arc: bright raised card with a hairline (shadow added on the row below).
             UiStyle::Arc => (Some(hex_rgba(s.theme.text_primary, 0.16)), pal.chip, pal.active_hover),
-            UiStyle::Default => (Some(pal.active), pal.accent, pal.active_hover),
+            UiStyle::Default | UiStyle::Zendia => (Some(pal.active), pal.outline, pal.active_hover),
         }
     } else if is_visible {
         (
@@ -1503,7 +1591,7 @@ fn tab_row(
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(10.))
+        .gap(px(if pal.zendia { 8. } else { 10. }))
         .px(px(8.))
         .h(px(s.row_h))
         .rounded(px(tok(|t| t.tab_radius)))
@@ -1514,6 +1602,13 @@ fn tab_row(
             d.shadow(vec![
                 gpui::BoxShadow::new(px(0.), px(2.), gpui::rgb_to_hsla(gpui::rgba(0x00000040)))
                     .blur_radius(px(6.)),
+            ])
+        })
+        .when(is_focused && !is_selected && pal.zendia, |d| {
+            let (color, blur) = if tok(|t| t.light) { (0x28143C16, 8.) } else { (0x00000028, 6.) };
+            d.shadow(vec![
+                gpui::BoxShadow::new(px(0.), px(1.), gpui::rgb_to_hsla(gpui::rgba(color)))
+                    .blur_radius(px(blur)),
             ])
         })
         .hover(move |s| s.bg(row_hover))
@@ -1680,7 +1775,9 @@ fn tab_row(
                 .min_w_0()
                 .truncate()
                 .text_color(hex_rgba(s.theme.text_primary, text_alpha))
-                .when(is_focused, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .when(is_focused, |d| {
+                    d.font_weight(if pal.zendia { FontWeight::MEDIUM } else { FontWeight::SEMIBOLD })
+                })
                 .child(SharedString::from(title.to_owned())),
         ))
         .child({
@@ -1786,7 +1883,7 @@ mod tests {
         // Extra height for an expanded parent containing a collapsed subfolder with 2 open tabs.
         assert_eq!(
             collapsed_open_extra_height(&tree, &is_open, 32.0),
-            2.0 * (32.0 + ROW_GAP)
+            2.0 * (32.0 + row_gap())
         );
 
         // When no tabs are open, nothing is collected and extra height is 0.

@@ -39,6 +39,7 @@ mod adblock;
 mod appearance_ui;
 mod control_panels;
 mod extensions;
+mod favorites_grid;
 mod general;
 mod passwords;
 mod privacy;
@@ -1282,6 +1283,7 @@ const SETTING_INDEX: &[(SettingsSection, &str, &str)] = &[
     (S::Appearance, "Show or hide the sidebar", "sidebar tabs list"),
     (S::Appearance, "Sidebar width", "sidebar size room"),
     (S::Appearance, "Favorite icon size", "favorites tiles"),
+    (S::Appearance, "Favorites layout", "favorites per row tiles grid arrange order columns"),
     (S::Appearance, "Folder item counts", "pinned folder badge"),
     (S::Appearance, "Page frame", "border around web page"),
     (S::Appearance, "Top bar buttons", "toolbar buttons show hide"),

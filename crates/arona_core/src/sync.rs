@@ -414,6 +414,8 @@ pub struct WorkspaceSyncPayload {
     #[serde(default)]
     pub favorite_icon_size: Option<u8>,
     #[serde(default)]
+    pub favorite_rows: Vec<u8>,
+    #[serde(default)]
     pub hidden_top_bar_items: Vec<TopBarItem>,
     #[serde(default)]
     pub shortcut_overrides: HashMap<String, String>,
@@ -468,6 +470,7 @@ impl WorkspaceSyncPayload {
             hide_frame: data.hide_frame,
             hide_folder_counts: data.hide_folder_counts,
             favorite_icon_size: data.favorite_icon_size,
+            favorite_rows: data.favorite_rows.clone(),
             hidden_top_bar_items: data.hidden_top_bar_items.clone(),
             shortcut_overrides: data.shortcut_overrides.clone(),
             filter_subscriptions: data.filter_subscriptions.clone(),
@@ -520,6 +523,7 @@ impl WorkspaceSyncPayload {
         data.hide_frame = self.hide_frame;
         data.hide_folder_counts = self.hide_folder_counts;
         data.favorite_icon_size = self.favorite_icon_size;
+        data.favorite_rows = self.favorite_rows.clone();
         data.hidden_top_bar_items = self.hidden_top_bar_items.clone();
         if !self.shortcut_overrides.is_empty() {
             data.shortcut_overrides = self.shortcut_overrides.clone();
@@ -688,6 +692,9 @@ pub fn merge_workspace_payloads(
     }
     base.toolbar_layout = base.toolbar_layout.or(other.toolbar_layout);
     base.favorite_icon_size = base.favorite_icon_size.or(other.favorite_icon_size);
+    if base.favorite_rows.is_empty() {
+        base.favorite_rows = other.favorite_rows.clone();
+    }
     base.cpu_core_limit = base.cpu_core_limit.or(other.cpu_core_limit);
     base.cpu_usage_cap_pct = base.cpu_usage_cap_pct.or(other.cpu_usage_cap_pct);
     base.game_mode = base.game_mode.or(other.game_mode);

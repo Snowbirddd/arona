@@ -78,7 +78,7 @@ fn render_layout_preview(
     // Frame gap / pane corner mirror the style's real metrics (Default = today's look).
     let (gap, pane_r) = match style {
         UiStyle::Default => (4., 4.),
-        UiStyle::Arc => (5., 6.),
+        UiStyle::Arc | UiStyle::Zendia => (5., 6.),
     };
     let content_pane = div()
         .flex_1()
@@ -208,7 +208,7 @@ fn render_layout_preview(
         .child(mini_window)
 }
 
-/// Visual 3-card browser style picker (Default / Arc-Like) above the toolbar layout.
+/// Visual 3-card browser style picker (Default / Arc-Like / Zendia-Like) above the toolbar layout.
 pub(super) fn render_ui_style_card(
     win: &PagesView,
     theme: &SpaceTheme,
@@ -225,9 +225,10 @@ pub(super) fn render_ui_style_card(
         )
     };
     // Preview layout, whether picking it also sets that toolbar layout (Default keeps the user's).
-    let options: [(UiStyle, ToolbarLayout, bool, &'static str, &'static str); 2] = [
+    let options: [(UiStyle, ToolbarLayout, bool, &'static str, &'static str); 3] = [
         (UiStyle::Default, ToolbarLayout::MultipleToolbars, false, "set-ui-style-default", "grp-ui-style-default"),
         (UiStyle::Arc, ToolbarLayout::MultipleToolbars, true, "set-ui-style-arc", "grp-ui-style-arc"),
+        (UiStyle::Zendia, ToolbarLayout::SingleToolbar, false, "set-ui-style-zendia", "grp-ui-style-zendia"),
     ];
     let cards = options.into_iter().map(|(style, layout, set_layout, id, group_name)| {
         let selected = active == style;

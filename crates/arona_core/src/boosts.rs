@@ -753,11 +753,18 @@ if (window === window.top) {
     if (panel) panel.style.display = 'none';
   };
 
+  // Where the field is, in physical pixels of this page, so Arona's own menu can open under it.
+  const fieldBox = (el) => {
+    if (!isElementVisible(el)) return null;
+    const r = getRectInTopViewport(el);
+    return [r.left, r.top, r.width, r.height].map((v) => Math.round(v * (window.devicePixelRatio || 1)));
+  };
+
   const requestFillCandidate = (cand, event) => {
     if (!event || event.isTrusted !== true) return;
     if (!cand || !cand.id) return;
     hideMenu();
-    post({ type: 'autofill_request', entry_id: cand.id });
+    post({ type: 'autofill_request', entry_id: cand.id, field: fieldBox(afActiveInput) });
   };
 
   const menuPool = () => {
@@ -1011,6 +1018,15 @@ if (window === window.top) {
         renderMenu();
       }
     }
+  });
+
+  // Ctrl+Shift+L with several logins: asks for the menu under the focused (or first) login field.
+  defineBridgeFn('__arcPickLogin', () => {
+    const focused = afActiveInput && afActiveInput.isConnected
+      && afActiveInput.ownerDocument.activeElement === afActiveInput ? afActiveInput : null;
+    const { userEl, passEl } = focused ? {} : findLoginFields(document.activeElement);
+    hideMenu();
+    post({ type: 'autofill_request', entry_id: 'picker', field: fieldBox(focused || userEl || passEl) });
   });
 
   defineBridgeFn('__arcFillGeneratedPassword', (pw) => {
@@ -1543,6 +1559,9 @@ pub fn compile_autofill_apply_script(username: &str, password: &str) -> String {
     let p = json!(password).to_string();
     format!("if (window.__arcApplyAutofill) {{ window.__arcApplyAutofill({u}, {p}); }}")
 }
+
+/// Makes the page ask for the login menu, with the position of its login field.
+pub const PICK_LOGIN_JS: &str = "if (window.__arcPickLogin) { window.__arcPickLogin(); }";
 
 /// Like [`compile_autofill_apply_script`], but the script itself refuses to run unless the
 /// document is still `page_url`'s origin when it executes (closes the navigation race between
@@ -2466,6 +2485,7 @@ mod tests {
         assert!(!init.contains("window.__arcSetAutofillCandidates ="));
         assert!(!init.contains("window.__arcApplyAutofill ="));
         assert!(!init.contains("window.__arcFillGeneratedPassword ="));
+        assert!(init.contains("defineBridgeFn('__arcPickLogin'") && PICK_LOGIN_JS.contains("__arcPickLogin()"));
         assert!(init.contains("event.isTrusted !== true"));
         assert!(init.contains("e.isTrusted !== true"));
     }

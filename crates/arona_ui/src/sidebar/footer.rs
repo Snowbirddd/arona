@@ -417,8 +417,8 @@ fn render_rail_footer(s: &Sb, cx: &Context<BrowserWindow>) -> [AnyElement; 2] {
     let mut space_btn = square_btn("sb-rail-space", 34.0, pal)
         .rounded(px(9.))
         .border_1()
-        .border_color(hex_rgba(theme.accent, 0.45))
-        .bg(hex_rgba(theme.accent, 0.14))
+        .border_color(if pal.zendia { pal.card_edge } else { hex_rgba(theme.accent, 0.45) })
+        .bg(if pal.zendia { pal.card } else { hex_rgba(theme.accent, 0.14) })
         .text_size(spx(14.))
         .text_color(pal.text)
         .tooltip(pal.tip(space_tip))
@@ -788,8 +788,14 @@ pub(super) fn render(s: &Sb, win: &BrowserWindow, cx: &Context<BrowserWindow>) -
                         hex_rgba(text_muted, 1.0),
                         hex_rgba(text_primary, 1.0),
                     );
-                    el.when(t > 0.005, |d| d.bg(hex_rgba(accent, 0.22 * t)))
-                        .border_color(hex_rgba(accent, t))
+                    let (bg, edge) = if pal.zendia {
+                        (pal.surface, gpui::hsla_to_rgba(transparent_black()))
+                    } else {
+                        (hex_rgba(accent, 0.22), hex_rgba(accent, 1.0))
+                    };
+                    let faded = |c: Rgba| Rgba { alpha: c.alpha * t, ..c };
+                    el.when(t > 0.005, |d| d.bg(faded(bg)))
+                        .border_color(faded(edge))
                         .text_color(text_col)
                 },
             );

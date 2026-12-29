@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Favorites layout:** New grid in Settings > Appearance that shows your favorites as in the sidebar. Drag icons to arrange them, and click a square to set how many favorites a row holds.
+- **Zendia-Like style:** New browser style in Settings > Appearance, modelled on the sidebar of [Zendia](https://github.com/Planckify-Labs/zendia-desktop): folders on cards, a round address field, up to four favorites per row, and soft plates instead of accent outlines.
+- **Saved logins menu:** Opens directly below the login field it was called from, or above it when there is no room, instead of in the top right corner. Also with Ctrl+Shift+L.
+- **Pop-out windows:** Ctrl+Shift+L and right-click menus in a popped-out tab now belong to that window, not the main one.
+- **New Folder** is now also in the space's right-click menu, and you can drag a tab to the top of an empty list to pin it.
+
 ## 0.4.8
 
 ### New Features

@@ -106,6 +106,8 @@ pub struct BrowserWindow {
     pub hovered_tab: Option<TabId>,
     pub hovered_folder: Option<FolderId>,
     pub hovered_pinned_hdr: bool,
+    /// Tracked in Zendia style only.
+    pub sidebar_hovered: bool,
     pub media_trigger_hovered: bool,
     pub media_panel_hovered: bool,
     pub downloads_trigger_hovered: bool,
@@ -621,6 +623,7 @@ impl BrowserWindow {
             hovered_tab: None,
             hovered_folder: None,
             hovered_pinned_hdr: false,
+            sidebar_hovered: false,
             media_trigger_hovered: false,
             media_panel_hovered: false,
             downloads_trigger_hovered: false,

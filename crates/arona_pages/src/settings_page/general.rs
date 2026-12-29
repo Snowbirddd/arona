@@ -1137,6 +1137,8 @@ pub(super) fn render_appearance_section(
         })
         .collect();
 
+    let favorites_grid = super::favorites_grid::render(win, theme, cx);
+
     let topbar_btns: Vec<_> = TopBarItem::ALL
         .iter()
         .enumerate()
@@ -1342,6 +1344,12 @@ pub(super) fn render_appearance_section(
                     "Favorite icon size",
                     "How big the favorite site icons and their tiles are.",
                     fav_size_btns,
+                    theme,
+                ))
+                .child(setting_row(
+                    "Favorites layout",
+                    "Drag icons to arrange them. Click a square to set how many favorites its row holds.",
+                    favorites_grid,
                     theme,
                 ))
                 .child(setting_row(

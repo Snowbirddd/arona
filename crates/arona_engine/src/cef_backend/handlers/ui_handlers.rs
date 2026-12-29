@@ -25,7 +25,7 @@ use super::super::{
 use super::app::{BRIDGE_MSG_NAME, build_document_start_bundle, strip_url_fragment};
 use super::lifecycle::{AronaLifeSpanHandler, send_navigation_entries_snapshot};
 use super::network::AronaRequestHandler;
-use crate::{PageContextMenuInfo, ShortcutKey, WebEvent};
+use crate::{PageContextMenuInfo, ShortcutKey, WebEvent, WebRect};
 
 // CEF event flags (from cef_event_flags_t).
 const EVENTFLAG_SHIFT_DOWN: u32 = 1 << 1;
@@ -88,7 +88,12 @@ pub(super) enum BridgeMessage {
     #[serde(rename = "autofill_probe")]
     AutofillProbe,
     #[serde(rename = "autofill_request")]
-    AutofillRequest { entry_id: String },
+    AutofillRequest {
+        entry_id: String,
+        /// left, top, width, height in physical pixels of the page.
+        #[serde(default)]
+        field: Option<[i32; 4]>,
+    },
     #[serde(rename = "autofill_result")]
     AutofillResult {
         filled_username: bool,
@@ -1260,6 +1265,14 @@ wrap_client! {
                             data: data.to_string(),
                         });
                     }
+                    BridgeMessage::AutofillRequest { entry_id, field } => {
+                        let page = self.shared.views.lock().get(&self.tab_id).and_then(|v| v.last_applied_bounds);
+                        let _ = self.shared.tx.send(WebEvent::AutofillRequested {
+                            tab_id: self.tab_id,
+                            entry_id,
+                            field: field.zip(page).and_then(|(f, (page, _))| field_in_window(page, f)),
+                        });
+                    }
                     other => dispatch_bridge_message(self.tab_id, other, &self.shared.tx),
                 }
             }
@@ -1268,10 +1281,24 @@ wrap_client! {
     }
 }
 
+/// Moves a page-reported field into window coordinates. The numbers come from the page, so they
+/// are cut to the page's own area; None when nothing of the field is inside it.
+fn field_in_window(page: WebRect, [x, y, w, h]: [i32; 4]) -> Option<WebRect> {
+    let (left, right) = (x.clamp(0, page.width), x.saturating_add(w).clamp(0, page.width));
+    let (top, bottom) = (y.clamp(0, page.height), y.saturating_add(h).clamp(0, page.height));
+    (right > left && bottom > top).then(|| WebRect {
+        x: page.x + left,
+        y: page.y + top,
+        width: right - left,
+        height: bottom - top,
+    })
+}
+
 fn dispatch_bridge_message(tab_id: TabId, msg: BridgeMessage, tx: &flume::Sender<WebEvent>) {
     let ev = match msg {
         BridgeMessage::CosmeticQuery { .. }
         | BridgeMessage::Download { .. }
+        | BridgeMessage::AutofillRequest { .. }
         | BridgeMessage::Userscript { .. } => return,
         BridgeMessage::Peek { url, auto } => WebEvent::PeekRequested { tab_id, url, auto },
         BridgeMessage::SetupDone(choices) => WebEvent::SetupFinished { tab_id, choices },
@@ -1295,9 +1322,6 @@ fn dispatch_bridge_message(tab_id: TabId, msg: BridgeMessage, tx: &flume::Sender
             playing,
         },
         BridgeMessage::AutofillProbe => WebEvent::AutofillProbe { tab_id },
-        BridgeMessage::AutofillRequest { entry_id } => {
-            WebEvent::AutofillRequested { tab_id, entry_id }
-        }
         BridgeMessage::AutofillResult {
             filled_username,
             filled_password,
@@ -1336,6 +1360,16 @@ fn map_shortcut(vk: u16, ctrl: bool, shift: bool, alt: bool) -> Option<(Shortcut
 #[cfg(test)]
 mod cookie_bloat_tests {
     use super::*;
+
+    #[test]
+    fn autofill_field_stays_inside_the_page() {
+        let page = WebRect { x: 300, y: 50, width: 1000, height: 800 };
+        let at = |f| field_in_window(page, f).map(|r| (r.x, r.y, r.width, r.height));
+        assert_eq!(at([10, 20, 200, 40]), Some((310, 70, 200, 40)));
+        assert_eq!(at([-50, 780, 200, 40]), Some((300, 830, 150, 20)));
+        assert_eq!(at([10, 900, 200, 40]), None);
+        assert_eq!(at([i32::MAX, i32::MIN, i32::MAX, i32::MIN]), None);
+    }
 
     fn mk(name: &str, domain: &str, path: &str, httponly: bool, last_access: i64, size: usize) -> CookieMeta {
         CookieMeta {

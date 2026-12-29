@@ -70,7 +70,7 @@ impl BrowserController {
         cx: &mut Context<Self>,
     ) {
         self.dismiss_pending_page_context_menu();
-        self.open_context_menu_inner(anchor_in_window, false, None, items, cx);
+        self.open_context_menu_inner(anchor_in_window, false, px(0.), None, items, cx);
     }
 
     /// Opens a floating GPUI context menu for a webpage right-click reported by CEF.
@@ -90,18 +90,18 @@ impl BrowserController {
             return;
         }
         self.pending_page_context_menu_id = Some(info.request_id);
-        let peek_win = self
-            .peek_sessions
-            .get(&info.tab_id)
-            .and_then(|p| p.window_handle);
+        let floating = self.floating_window_for(info.tab_id);
         let anchor_px = point(px(info.client_x_px as f32), px(info.client_y_px as f32));
-        self.open_context_menu_inner(anchor_px, true, peek_win, items, cx);
+        self.open_context_menu_inner(anchor_px, true, px(0.), floating, items, cx);
     }
 
+    /// `field_h` > 0: the anchor is the top left corner of an input that tall, and the menu opens
+    /// under it instead of at the anchor.
     pub(super) fn open_context_menu_inner(
         &mut self,
         anchor_in_window: Point<Pixels>,
         anchor_is_physical_px: bool,
+        field_h: Pixels,
         override_window: Option<AnyWindowHandle>,
         items: Vec<ContextMenuItem>,
         cx: &mut Context<Self>,
@@ -128,7 +128,7 @@ impl BrowserController {
                     px(f32::from(anchor_in_window.x) / scale),
                     px(f32::from(anchor_in_window.y) / scale),
                 );
-                let view = cx.new(|cx| ContextMenuWindow::new(ctrl, items, true, window, cx));
+                let view = cx.new(|cx| ContextMenuWindow::new(ctrl, items, None, true, window, cx));
                 InlineOverlay::ContextMenu {
                     view,
                     anchor,
@@ -156,6 +156,7 @@ impl BrowserController {
                 let mut resolved_anchor_bounds = anchor_bounds;
                 let mut resolved_display_bounds = display_bounds;
                 let mut resolved_anchor = anchor_in_window;
+                let mut field_h = field_h;
 
                 if anchor_is_physical_px {
                     let target_win = override_window
@@ -178,6 +179,7 @@ impl BrowserController {
                             px(f32::from(anchor_in_window.x) / scale),
                             px(f32::from(anchor_in_window.y) / scale),
                         );
+                        field_h = field_h / scale;
                         resolved_anchor_bounds = Some(win_bounds);
                         if let Some((did, dbounds)) = disp {
                             resolved_display_id = Some(did);
@@ -189,7 +191,12 @@ impl BrowserController {
                 let bounds = if let Some(parent_bounds) = resolved_anchor_bounds {
                     let offset = px(MENU_OUTER_PAD - 2.0);
                     let x = parent_bounds.origin.x + resolved_anchor.x - offset;
-                    let y = parent_bounds.origin.y + resolved_anchor.y - offset;
+                    let top = parent_bounds.origin.y + resolved_anchor.y;
+                    let y = if field_h > px(0.) {
+                        crate::context_menu::menu_y_at_field(top, field_h, px(menu_h), resolved_display_bounds)
+                    } else {
+                        top - offset
+                    };
                     clamp_bounds_to_display(
                         Bounds {
                             origin: point(x, y),
@@ -207,7 +214,7 @@ impl BrowserController {
                 let task = cx.open_window(options, move |window, cx| {
                     crate::popup_frame::strip_popup_window_frame(window);
                     cx.new(|cx| {
-                        ContextMenuWindow::new(ctrl_for_view.clone(), items, false, window, cx)
+                        ContextMenuWindow::new(ctrl_for_view.clone(), items, override_window, false, window, cx)
                     })
                 });
                 crate::popup_frame::when_open(task, cx, move |handle, cx| {
@@ -392,6 +399,12 @@ impl BrowserController {
                 cx.notify();
             }
             ContextMenuAction::DeleteSpace(sid) => self.delete_space(sid, cx),
+            ContextMenuAction::NewFolder(sid) => {
+                if self.data.active_space_id != sid {
+                    self.switch_space(sid, cx);
+                }
+                self.new_folder_with_tabs(&[], cx);
+            }
             ContextMenuAction::NewSpace => {
                 self.execute_action(BrowserAction::NewSpace, cx);
             }
@@ -671,7 +684,7 @@ impl BrowserController {
                 self.open_settings_page(Some(SettingsSection::Passwords), cx);
             }
             BrowserAction::AutofillPassword => {
-                self.trigger_autofill_for_active_tab(None, cx);
+                self.trigger_autofill_for_active_tab(cx);
             }
             BrowserAction::ImportBrowserData | BrowserAction::ImportFromZen => {
                 self.open_settings_page(Some(SettingsSection::Import), cx);
@@ -755,6 +768,14 @@ impl BrowserController {
             self.close_pip(cx);
             return;
         }
+        // A popped-out tab is not the active tab, so its logins are asked for by id.
+        if let Some(tid) = source_tab
+            && self.is_popout_tab(tid)
+            && key == ShortcutKey::AutofillPassword
+        {
+            self.trigger_autofill_for_tab(tid, cx);
+            return;
+        }
         // Route Peek/Mini Window shortcuts locally when applicable.
         if let Some(tid) = source_tab
             && self.peek_sessions.contains_key(&tid)
@@ -766,7 +787,7 @@ impl BrowserController {
                 ShortcutKey::GoBack => self.engine.go_back(tid),
                 ShortcutKey::GoForward => self.engine.go_forward(tid),
                 ShortcutKey::DevTools => self.engine.open_devtools(tid),
-                ShortcutKey::AutofillPassword => self.trigger_autofill_for_tab(tid, None, cx),
+                ShortcutKey::AutofillPassword => self.trigger_autofill_for_tab(tid, cx),
                 _ => {}
             }
             return;
@@ -858,7 +879,7 @@ impl BrowserController {
             ShortcutKey::ZoomIn => self.adjust_zoom(Some(0.1), cx),
             ShortcutKey::ZoomOut => self.adjust_zoom(Some(-0.1), cx),
             ShortcutKey::ZoomReset => self.adjust_zoom(None, cx),
-            ShortcutKey::AutofillPassword => self.trigger_autofill_for_active_tab(None, cx),
+            ShortcutKey::AutofillPassword => self.trigger_autofill_for_active_tab(cx),
             ShortcutKey::Print => self.execute_action(BrowserAction::PrintPage, cx),
             ShortcutKey::ToggleFullscreen => self.execute_action(BrowserAction::ToggleFullscreen, cx),
             ShortcutKey::OpenHistory => self.open_history_page(cx),
@@ -1133,8 +1154,8 @@ impl BrowserController {
             WebEvent::AutofillProbe { tab_id } => {
                 self.push_autofill_candidates(tab_id);
             }
-            WebEvent::AutofillRequested { tab_id, entry_id } => {
-                self.handle_autofill_request(tab_id, &entry_id, cx);
+            WebEvent::AutofillRequested { tab_id, entry_id, field } => {
+                self.handle_autofill_request(tab_id, &entry_id, field, cx);
             }
             WebEvent::AutofillResult {
                 filled_username,

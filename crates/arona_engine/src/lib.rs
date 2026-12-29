@@ -298,6 +298,8 @@ pub enum WebEvent {
     AutofillRequested {
         tab_id: TabId,
         entry_id: String,
+        /// The input it was asked from, clipped to the page. None when it isn't on screen.
+        field: Option<WebRect>,
     },
     AutofillResult {
         tab_id: TabId,

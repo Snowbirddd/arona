@@ -1082,7 +1082,7 @@ fn main() {
 
                     cx.update(|cx| {
                         ctrl_smoke.update(cx, |ctrl, cx| {
-                            ctrl.trigger_autofill_for_active_tab(None, cx);
+                            ctrl.trigger_autofill_for_active_tab(cx);
                         });
                     });
 

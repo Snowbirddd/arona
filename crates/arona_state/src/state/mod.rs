@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use arona_core::boosts::{
     AutofillCandidate, compile_autofill_apply_script_checked,
-    compile_autofill_candidates_script,
+    PICK_LOGIN_JS, compile_autofill_candidates_script,
     compile_fill_generated_password_script,
     compile_init_script, compile_live_boost_update, compile_reader_mode_toggle_script,
     compile_zap_mode_script,

@@ -36,8 +36,17 @@ use crate::theme_util::{
     to_gpui_rgba, tok, ts,
 };
 
+fn zendia() -> bool {
+    tok(|t| t.ui_style) == arona_core::appearance::UiStyle::Zendia
+}
 /// Vertical gap between rows (their height is the `row_h` token, see `Sb::row_h`).
-const ROW_GAP: f32 = 2.0;
+fn row_gap() -> f32 {
+    if zendia() { 4.0 } else { 2.0 }
+}
+/// Space between the sidebar's edge and its content.
+fn side_pad() -> f32 {
+    if zendia() { 8.0 } else { BLOCK_GAP }
+}
 /// Space between the sidebar's blocks (design: 12px padding and 12px gap).
 const BLOCK_GAP: f32 = 12.0;
 
@@ -60,6 +69,18 @@ struct Palette {
     guide: Rgba,
     accent: Rgba,
     on_accent: Rgba,
+    /// Edge of the active tab.
+    outline: Rgba,
+    /// Favorite tiles.
+    tile: Rgba,
+    tile_hover: Rgba,
+    tile_active: Rgba,
+    tile_active_hover: Rgba,
+    tile_outline: Rgba,
+    /// Card around a top-level folder and its edge (Zendia style only).
+    card: Rgba,
+    card_edge: Rgba,
+    zendia: bool,
     /// Tooltip colours (`sidebar_bg`, `border`, `text_primary`).
     tip_rgb: (u32, u32),
 }
@@ -83,7 +104,7 @@ impl Palette {
             arona_core::appearance::mix(bg, theme.text_primary, 0.18),
             (tile_a + 0.20).min(1.0),
         );
-        Self {
+        let plain = Self {
             text: t(1.0),
             icon: t(0.75),
             dim: t(0.42),
@@ -98,7 +119,59 @@ impl Palette {
             guide: t(0.136),
             accent,
             on_accent: hex_rgba(tok(|t| t.on_accent), 1.0),
+            outline: accent,
+            tile: surface,
+            tile_hover: surface_hover,
+            tile_active: active,
+            tile_active_hover: active_hover,
+            tile_outline: accent,
+            card: t(0.0),
+            card_edge: t(0.0),
+            zendia: zendia(),
             tip_rgb: (theme.sidebar_bg, theme.text_primary),
+        };
+        if !plain.zendia {
+            return plain;
+        }
+        // Zendia: see-through plates and no accent outlines. On a light sidebar raised things are
+        // white and sunken ones are ink; on a dark one everything is a layer of the text colour.
+        let white = |a: f32| hex_rgba(0xFF_FFFF, a);
+        if tok(|t| t.light) {
+            Self {
+                surface: t(0.07),
+                surface_hover: t(0.11),
+                row_hover: white(0.40),
+                active: white(0.80),
+                active_hover: white(0.80),
+                outline: white(0.95),
+                chip: t(0.10),
+                tile: t(0.055),
+                tile_hover: white(0.68),
+                tile_active: white(0.78),
+                tile_active_hover: white(0.78),
+                tile_outline: t(0.12),
+                card: white(0.28),
+                card_edge: white(0.42),
+                ..plain
+            }
+        } else {
+            Self {
+                surface: t(0.11),
+                surface_hover: t(0.18),
+                row_hover: t(0.08),
+                active: t(0.17),
+                active_hover: t(0.17),
+                outline: t(0.22),
+                chip: t(0.14),
+                tile: t(0.085),
+                tile_hover: t(0.18),
+                tile_active: t(0.16),
+                tile_active_hover: t(0.18),
+                tile_outline: t(0.24),
+                card: t(0.045),
+                card_edge: t(0.05),
+                ..plain
+            }
         }
     }
 
@@ -120,6 +193,8 @@ struct Sb<'a> {
     rail_mode: bool,
     /// Row height: the `row_h` token grown with the text scale.
     row_h: f32,
+    /// Width of the full sidebar without its side padding.
+    inner_w: f32,
     visible_ids: Vec<TabId>,
     /// Touch input: hover-only actions always show and icon buttons grow toward finger size.
     touch: bool,
@@ -193,24 +268,24 @@ fn rail_tab_tile(
         .rounded(px(9.))
         .border_1()
         .border_color(if is_focused {
-            pal.accent
+            if surface_idle { pal.tile_outline } else { pal.outline }
         } else {
             gpui::hsla_to_rgba(transparent_black())
         })
         .when(is_visible, |d| d.bg(pal.active))
-        .when(!is_visible && surface_idle, |d| d.bg(pal.surface))
+        .when(!is_visible && surface_idle, |d| d.bg(pal.tile))
         .hover(move |d| {
             d.bg(if is_visible {
                 pal.active_hover
             } else if surface_idle {
-                pal.surface_hover
+                pal.tile_hover
             } else {
                 pal.row_hover
             })
         })
         .tactile()
         .tooltip(pal.tip(tab_tooltip_for(s, tab)))
-        .when(is_focused, |d| {
+        .when(is_focused && !pal.zendia, |d| {
             d.child(arrive(
                 div()
                     .absolute()
@@ -446,7 +521,15 @@ fn hover_actions(
 ) -> impl IntoElement {
     let shown = shown || s.touch; // no hover on touch screens
     let side = ColorRgba::from_hex(s.theme.sidebar_bg);
-    let fade = ColorRgba::from_hex(s.theme.frame_bg).lerp(side, 0.55); // the window chrome colour
+    let mut fade = ColorRgba::from_hex(s.theme.frame_bg).lerp(side, 0.55); // the window chrome colour
+    if s.pal.zendia {
+        // Its rows are lighter than the chrome, so the fade is too.
+        fade = if tok(|t| t.light) {
+            fade.lerp(ColorRgba::from_hex(0xFF_FFFF), 0.6)
+        } else {
+            fade.lerp(ColorRgba::from_hex(s.theme.text_primary), 0.12)
+        };
+    }
     base.absolute()
         .top_0()
         .bottom_0()
@@ -648,19 +731,19 @@ fn contains_folder(nodes: &[SidebarNode], target: FolderId) -> bool {
 }
 
 /// Computes the total pixel height occupied by a slice of pinned `SidebarNode`s: every
-/// rendered row (tab or folder header) is `row_h` plus the `ROW_GAP` that precedes it, and an
+/// rendered row (tab or folder header) is `row_h` plus the `row_gap()` that precedes it, and an
 /// open folder adds its descendants. Pinned ids missing from `tabs` render no row.
 fn calculate_nodes_height(nodes: &[SidebarNode], tabs: &HashMap<TabId, Tab>, row_h: f32) -> f32 {
     nodes
         .iter()
         .map(|node| match node {
             SidebarNode::Tab { tab_id } if !tabs.contains_key(tab_id) => 0.0,
-            SidebarNode::Tab { .. } => row_h + ROW_GAP,
+            SidebarNode::Tab { .. } => row_h + row_gap(),
             SidebarNode::Folder {
                 collapsed: true, ..
-            } => row_h + ROW_GAP,
+            } => row_h + row_gap(),
             SidebarNode::Folder { children, .. } => {
-                row_h + ROW_GAP + calculate_nodes_height(children, tabs, row_h)
+                row_h + row_gap() + calculate_nodes_height(children, tabs, row_h)
             }
         })
         .sum()
@@ -761,6 +844,7 @@ pub fn render_sidebar(
         win.hovered_tab = None;
         win.hovered_folder = None;
         win.hovered_pinned_hdr = false;
+        win.sidebar_hovered = false;
         win.media_trigger_hovered = false;
         win.media_panel_hovered = false;
         win.downloads_trigger_hovered = false;
@@ -819,6 +903,7 @@ pub fn render_sidebar(
         },
         rail_mode,
         row_h: tok(|t| t.row_h) * ts(),
+        inner_w: full_w - 2.0 * side_pad(),
         visible_ids: data.visible_tab_ids(),
         touch: win.touch_ui,
     };
@@ -930,11 +1015,13 @@ pub fn render_sidebar(
 
     // Combine Sidebar + Resize Handle
     div()
+        .id("sidebar")
         .relative()
         .flex()
         .w(px(sidebar_width))
         .h_full()
         .overflow_hidden()
+        .when(s.pal.zendia, |d| d.on_hover(hover_flag(cx, |w| &mut w.sidebar_hovered)))
         .child(glide_scope(
             ("sb-column", usize::from(rail_mode)),
             div()
@@ -945,8 +1032,8 @@ pub fn render_sidebar(
                 .flex_col()
                 .overflow_hidden()
                 .when(rail_mode, |d| d.items_center().py(px(8.)))
-                .when(!rail_mode, |d| d.px(px(BLOCK_GAP)).pb(px(BLOCK_GAP)))
-                .text_size(spx(13.))
+                .when(!rail_mode, |d| d.px(px(side_pad())).pb(px(side_pad())))
+                .text_size(spx(if s.pal.zendia { 12.5 } else { 13. }))
                 .text_color(s.pal.text)
                 .opacity(content_alpha)
                 .when(content_alpha < 0.02, |d| d.invisible())
@@ -1157,7 +1244,7 @@ mod tests {
             collapsed,
             children: vec![leaf.clone(), leaf.clone()],
         };
-        let row = 32.0 + ROW_GAP;
+        let row = 32.0 + row_gap();
         assert_eq!(calculate_nodes_height(&[folder(true)], &map, 32.0), row);
         assert_eq!(calculate_nodes_height(&[folder(false)], &map, 32.0), 3.0 * row);
         // Tabs missing from the map are not rendered.

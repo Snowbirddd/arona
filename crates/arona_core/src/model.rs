@@ -1487,6 +1487,9 @@ pub struct BrowserData {
     /// Favourite icon size in pixels; `None` is the standard 18.
     #[serde(default)]
     pub favorite_icon_size: Option<u8>,
+    /// Favorites in each sidebar row, top to bottom, repeating; empty is the style's own layout.
+    #[serde(default)]
+    pub favorite_rows: Vec<u8>,
     #[serde(default)]
     pub hidden_top_bar_items: Vec<TopBarItem>,
     #[serde(default)]
@@ -1739,6 +1742,7 @@ impl BrowserData {
             hide_frame: false,
             hide_folder_counts: false,
             favorite_icon_size: None,
+            favorite_rows: Vec::new(),
             hidden_top_bar_items: Vec::new(),
             extensions: Vec::new(),
             easels: Vec::new(),
@@ -2135,6 +2139,16 @@ impl BrowserData {
             return split.panes.contains(&id);
         }
         space.active_tab == Some(id)
+    }
+
+    /// The active profile's favorites in order.
+    pub fn favorite_tab_ids(&self) -> Vec<TabId> {
+        let profile = self.active_profile().id;
+        self.favorites
+            .iter()
+            .filter(|f| f.profile_id == profile && self.tabs.contains_key(&f.tab_id))
+            .map(|f| f.tab_id)
+            .collect()
     }
 
     pub fn is_favorite(&self, tab_id: TabId) -> bool {

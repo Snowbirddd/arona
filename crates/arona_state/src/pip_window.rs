@@ -230,6 +230,14 @@ impl BrowserController {
             .is_some_and(|p| p.mode == PipMode::Tab && p.tab_id == tab_id)
     }
 
+    /// The Peek or pop-out window showing `tab_id`; None when it is in the main window.
+    pub(crate) fn floating_window_for(&self, tab_id: TabId) -> Option<AnyWindowHandle> {
+        self.peek_sessions
+            .get(&tab_id)
+            .and_then(|p| p.window_handle)
+            .or_else(|| self.pip.as_ref().filter(|_| self.is_popout_tab(tab_id)).map(|p| p.window))
+    }
+
     /// Focuses the active float window without docking it back into the main viewport (D1).
     pub fn focus_pip_window(&mut self, cx: &mut Context<Self>) {
         let Some(handle) = self.pip.as_ref().map(|p| p.window) else {

@@ -344,12 +344,19 @@ impl BrowserController {
     /// Rejects `addr:` and `card:` requests from page `postMessage` so untrusted scripts
     /// cannot exfiltrate saved addresses or payment cards; login entries require HTTPS/localhost
     /// and strict origin matching in `autofill_entry_into_tab`.
-    pub(super) fn handle_autofill_request(&mut self, tab_id: TabId, entry_id: &str, cx: &mut Context<Self>) {
+    pub(super) fn handle_autofill_request(
+        &mut self,
+        tab_id: TabId,
+        entry_id: &str,
+        field: Option<arona_engine::WebRect>,
+        cx: &mut Context<Self>,
+    ) {
         // Page-posted, so never trusted to pick a credential: it can only ask for the native
         // picker (the user clicks the login) or a generated password, and only from the tab
         // the user is looking at.
         let on_screen = self.data.active_tab_id() == Some(tab_id)
-            || self.peek_sessions.contains_key(&tab_id);
+            || self.peek_sessions.contains_key(&tab_id)
+            || self.is_popout_tab(tab_id);
         if !on_screen {
             return;
         }
@@ -362,27 +369,22 @@ impl BrowserController {
                 }
                 Err(err) => self.show_toast(err, cx),
             },
-            "picker" => self.open_autofill_picker(tab_id, None, false, cx),
+            "picker" => self.open_autofill_picker(tab_id, field, false, cx),
             _ => tracing::warn!(?tab_id, "blocked page autofill request for a specific entry"),
         }
     }
 
     /// User-triggered (shortcut / toolbar): fills directly when there is exactly one login for
-    /// this exact host, otherwise shows the native picker.
-    pub(super) fn trigger_autofill_for_tab(
-        &mut self,
-        tab_id: TabId,
-        anchor: Option<Point<Pixels>>,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_autofill_picker(tab_id, anchor, true, cx);
+    /// this exact host, otherwise the page asks for the native picker at its login field.
+    pub(super) fn trigger_autofill_for_tab(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        self.open_autofill_picker(tab_id, None, true, cx);
     }
 
     fn open_autofill_picker(
         &mut self,
         tab_id: TabId,
-        anchor: Option<Point<Pixels>>,
-        allow_direct_fill: bool,
+        field: Option<arona_engine::WebRect>,
+        by_user: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(url) = self.tab_url_for(tab_id) else {
@@ -415,23 +417,47 @@ impl BrowserController {
                 .find_by_id(matches[0].0)
                 .and_then(|e| PasswordVault::entry_matches_url(e, &url))
                 .is_some_and(|score| score >= 90);
-        if allow_direct_fill && single_exact {
-            self.autofill_entry_into_tab(tab_id, matches[0].0, cx);
+        if by_user {
+            if single_exact {
+                self.autofill_entry_into_tab(tab_id, matches[0].0, cx);
+            } else {
+                // Comes back through `handle_autofill_request`, with the field's position.
+                self.engine.execute_script(tab_id, PICK_LOGIN_JS);
+                // A page that is busy or has no init script never answers: open the menu anyway.
+                // ponytail: an answer later than this opens the menu again, at the field.
+                let seq = self.context_menu_seq;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(400)).await;
+                    let _ = this.update(cx, |ctrl, cx| {
+                        if ctrl.context_menu_seq == seq {
+                            ctrl.handle_autofill_request(tab_id, "picker", None, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
             return;
         }
-        let pos = anchor.unwrap_or_else(|| self.autofill_fallback_anchor());
-        self.open_context_menu(pos, build_autofill_menu(tab_id, &matches), cx);
+        let items = build_autofill_menu(tab_id, &matches);
+        let window = self.floating_window_for(tab_id);
+        let (corner, field_h) = match field {
+            Some(f) => (point(px(f.x as f32), px(f.y as f32)), px(f.height as f32)),
+            // No field to open at: the top left of the floating window the page is in.
+            None if window.is_some() => (point(px(24.), px(64.)), px(0.)),
+            None => {
+                self.open_context_menu(self.autofill_fallback_anchor(), items, cx);
+                return;
+            }
+        };
+        self.dismiss_pending_page_context_menu();
+        self.open_context_menu_inner(corner, true, field_h, window, items, cx);
     }
 
-    pub fn trigger_autofill_for_active_tab(
-        &mut self,
-        anchor: Option<Point<Pixels>>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn trigger_autofill_for_active_tab(&mut self, cx: &mut Context<Self>) {
         let Some(tab_id) = self.data.active_tab_id() else {
             return;
         };
-        self.trigger_autofill_for_tab(tab_id, anchor, cx);
+        self.trigger_autofill_for_tab(tab_id, cx);
     }
 
     pub fn save_pending_password(&mut self, cx: &mut Context<Self>) {

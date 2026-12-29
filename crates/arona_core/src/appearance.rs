@@ -18,15 +18,18 @@ pub enum UiStyle {
     #[default]
     Default,
     Arc,
+    /// Sidebar measurements and fills from Zendia (github.com/Planckify-Labs/zendia-desktop, BSD-2-Clause).
+    Zendia,
 }
 
 impl UiStyle {
-    pub const ALL: [Self; 2] = [Self::Default, Self::Arc];
+    pub const ALL: [Self; 3] = [Self::Default, Self::Arc, Self::Zendia];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Default => "Default",
             Self::Arc => "Arc-Like",
+            Self::Zendia => "Zendia-Like",
         }
     }
 
@@ -547,6 +550,7 @@ pub fn resolve_with_os_motion(data: &BrowserData, space_id: SpaceId, os_reduced:
     let (pad, content_radius, tab_radius, fav_radius, row_h) = match a.ui_style {
         UiStyle::Default => (FRAME_PAD, 0.0, 8.0, 10.0, ROW_H.1),
         UiStyle::Arc => (8.0, 10.0, 10.0, 12.0, 34.0),
+        UiStyle::Zendia => (8.0, 8.0, 8.0, 14.0, 36.0),
     };
     Tokens {
         frame: pick(|c| c.frame, base(theme.frame_bg, shade(0.45, 0.06))),
@@ -936,6 +940,7 @@ mod tests {
         for (style, want) in [
             (UiStyle::Default, (6.0, 0.0, 8.0, 10.0, 32.0)),
             (UiStyle::Arc, (8.0, 10.0, 10.0, 12.0, 34.0)),
+            (UiStyle::Zendia, (8.0, 8.0, 8.0, 14.0, 36.0)),
         ] {
             data.appearance.ui_style = style;
             let t = resolve(&data, sid);
