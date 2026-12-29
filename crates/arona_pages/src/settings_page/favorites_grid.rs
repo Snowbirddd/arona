@@ -65,6 +65,7 @@ pub(super) fn render(win: &PagesView, theme: &SpaceTheme, cx: &mut Context<Pages
                 .border_color(subtle_white(if col < slots { 0.16 } else { 0.07 }))
                 .when(col < slots, |d| d.bg(subtle_white(0.07)))
                 .hover(|s| s.bg(subtle_white(0.13)))
+                .eased()
                 .drag_over::<DraggedFavorite>(move |s, _, _, _| s.border_color(accent))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     let resized = resized.clone();
@@ -103,6 +104,7 @@ pub(super) fn render(win: &PagesView, theme: &SpaceTheme, cx: &mut Context<Pages
                     .size(px(20.))
                     .rounded(px(5.))
                     .hover(|s| s.bg(subtle_white(0.13)))
+                    .eased()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         let without = without.clone();
                         this.controller.update(cx, |c, cx| c.set_favorite_rows(without, cx));

@@ -28,6 +28,7 @@ pub(super) fn render(
             favicon: s.ctrl.favicon_for_url(&t.url),
             muted: t.is_muted,
             playing: t.is_playing_audio,
+            volume_pct: t.volume_pct(),
         });
     } else {
         win.media_trigger_hovered = false;
@@ -37,7 +38,7 @@ pub(super) fn render(
         }
     }
     let settled = win.media_settled.clone();
-    // Card: 10 + 32 (title row, grows with the text) + 6 + 32 (controls) + 6 = 86px, plus 8px above it.
+    // Card: 10 + 32 (title row, grows with the text) + 6 + 32 (controls) + 6 + 22 (volume) + 6 = 114px, plus 8px above it.
     reveal_host(
         div()
             .id("sb-mini-media-host")
@@ -46,7 +47,7 @@ pub(super) fn render(
         "sb-mini-media-wrap",
         arona_motion::SpringToken::Reveal,
         media_tab.is_some(),
-        86.0 + 8.0 + 32.0 * (ts() - 1.0),
+        114.0 + 8.0 + 32.0 * (ts() - 1.0),
         win.last_media_snapshot.clone().map(|m| card(s, m, cx)),
         move || settled.set(true),
     )
@@ -222,6 +223,76 @@ fn card(s: &Sb, m: MediaSnapshot, cx: &Context<BrowserWindow>) -> AnyElement {
                         .tooltip(pal.tip("Next / Forward 10s"))
                         .child(icon(Icon::SkipForward, 16.0, pal.icon))
                         .on_click(on_ctrl(cx, move |c, cx| c.media_next_track(mid, cx))),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .w_full()
+                .h(px(22.))
+                .child(icon(
+                    if m.muted || m.volume_pct == 0 {
+                        Icon::VolumeOff
+                    } else {
+                        Icon::VolumeOn
+                    },
+                    12.0,
+                    pal.dim,
+                ))
+                .child(div().flex().flex_1().items_center().children((0..=20usize).map(
+                    |i| {
+                        let pct = (i * 5) as u8;
+                        let filled = !m.muted && pct <= m.volume_pct && m.volume_pct > 0;
+                        div()
+                            .id(("mini-media-vol", i))
+                            .flex_1()
+                            .h(px(16.))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .eased()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    if m.volume_pct != pct || m.muted {
+                                        this.controller
+                                            .update(cx, |c, cx| c.set_tab_volume(mid, pct, cx));
+                                    }
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                                if ev.pressed_button == Some(MouseButton::Left)
+                                    && (m.volume_pct != pct || m.muted)
+                                {
+                                    this.controller
+                                        .update(cx, |c, cx| c.set_tab_volume(mid, pct, cx));
+                                }
+                            }))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(4.))
+                                    .bg(if filled { pal.accent } else { pal.guide })
+                                    .when(i == 0, |d| d.rounded_l(px(2.)))
+                                    .when(i == 20, |d| d.rounded_r(px(2.))),
+                            )
+                    },
+                )))
+                .child(
+                    div()
+                        .w(px(30.))
+                        .flex_none()
+                        .flex()
+                        .justify_end()
+                        .text_size(spx(10.5))
+                        .text_color(pal.dim)
+                        .child(SharedString::from(format!(
+                            "{}%",
+                            if m.muted { 0 } else { m.volume_pct }
+                        ))),
                 ),
         )
         .into_any_element()

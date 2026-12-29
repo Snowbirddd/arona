@@ -256,11 +256,6 @@ pub fn sync_webview_bounds(win: &BrowserWindow, window: &Window, cx: &App) {
     let find_h = win.find_bar_height_spring.value();
     let top_bar_h = chrome_top_h(win, window, cx);
     let compact = is_compact(window);
-    // Pages that move with an animated panel or card must follow it on every frame.
-    arona_engine::LIVE_RESIZE.store(
-        !win.sidebar_width_spring.is_settled() || !win.inline_peek_spring.is_settled(),
-        std::sync::atomic::Ordering::Relaxed,
-    );
     #[cfg(windows)]
     if win.controller.read(cx).inline_peek.is_none() && win.closing_inline_peek.is_none() {
         record_page_area(win, sidebar_w, drawer_w, find_h, top_bar_h, window, cx);

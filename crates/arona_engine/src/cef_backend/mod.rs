@@ -11,10 +11,12 @@
 //!   process forwarding over `CefProcessMessage("arona_bridge")`, keeping 100% compatibility
 //!   with `arona_core::boosts` (Autofill, Media, Peek, Element Zapper) with zero JS changes.
 
+mod accessibility;
 mod black_tab;
 mod downloads;
 mod extensions;
 mod handlers;
+mod priority;
 mod response_filter;
 
 use std::collections::{HashMap, HashSet};
@@ -33,7 +35,7 @@ use cef::*;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use parking_lot::{Mutex, RwLock};
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetDC, HDC, HGDIOBJ, ReleaseDC, SRCCOPY,
@@ -41,15 +43,14 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
-    ProcessPowerThrottling, SetProcessInformation,
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, IsIconic, IsWindowVisible, IsZoomed, SWP_NOMOVE, PW_RENDERFULLCONTENT, SW_HIDE, SW_MAXIMIZE, SW_RESTORE,
-    SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER, SetParent,
+    GW_CHILD, GetClientRect, GetParent, GetWindow, IsChild, IsIconic, IsWindowVisible, IsZoomed, SWP_NOMOVE, SWP_NOSIZE, PW_RENDERFULLCONTENT, SW_HIDE, SW_MAXIMIZE, SW_RESTORE,
+    SW_SHOWNA, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER, SetParent,
     SetWindowPos, ShowWindow, ShowWindowAsync, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-    WS_TABSTOP,
+    WS_TABSTOP, WS_VISIBLE,
 };
 
 use self::extensions::{
@@ -60,47 +61,157 @@ use self::extensions::{
 };
 use self::handlers::{AronaCefApp, AronaCefClient, AronaRequestContextHandler, run_init_script};
 use crate::{
-    ParentWindowHandle, RuntimeBrowserExtension, WebEngine, WebEvent, WebRect, WebViewConfig,
+    PageImageAction, ParentWindowHandle, RuntimeBrowserExtension, WebEngine, WebEvent, WebRect,
+    WebViewConfig,
 };
 
-/// One long-lived worker that applies trailing resize bounds, so drag-resizing
-/// never spawns an OS thread per flush.
-fn resize_flush_tx() -> &'static std::sync::mpsc::Sender<(Arc<CefSharedState>, TabId)> {
-    static TX: OnceLock<std::sync::mpsc::Sender<(Arc<CefSharedState>, TabId)>> = OnceLock::new();
-    TX.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<(Arc<CefSharedState>, TabId)>();
-        std::thread::spawn(move || {
-            while let Ok(first) = rx.recv() {
-                std::thread::sleep(std::time::Duration::from_millis(18));
-                let mut jobs = vec![first];
-                jobs.extend(rx.try_iter());
-                for (shared, tab_id) in jobs {
-                    let flush = {
-                        let mut views = shared.views.lock();
-                        views.get_mut(&tab_id).and_then(|live| {
-                            live.resize_flush_scheduled = false;
-                            let target = live.last_bounds?;
-                            if live.last_applied_bounds == Some(target) {
-                                return None;
-                            }
-                            let prev_visible = live
-                                .last_applied_bounds
-                                .map(|(r, vis)| vis && r.width > 0 && r.height > 0);
-                            live.last_applied_bounds = Some(target);
-                            live.last_resize_at = Some(std::time::Instant::now());
-                            Some((live.browser.0.clone(), target, prev_visible))
-                        })
-                    };
-                    if let Some((browser, (r, vis), prev_visible)) = flush
-                        && let Some(host) = browser.host()
-                    {
-                        apply_browser_bounds(&host, r, vis, prev_visible);
+/// How long a page that went out of sight keeps running. One that only moves to another window
+/// (picture-in-picture, pop-outs) is back by then, and its site never stops the video because it was
+/// hidden. A resize is over by then, too: a layout that is still pending in Chromium switches a paused
+/// page back on, which [`page_is_running`] has to catch.
+const PAUSE_AFTER: Duration = Duration::from_millis(500);
+
+wrap_task! {
+    struct PlaceViewTask {
+        shared: Arc<CefSharedState>,
+        tab_id: TabId,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            place_view(&self.shared, self.tab_id);
+        }
+    }
+}
+
+/// Queues [`place_view`] unless it already is: it always reads the newest bounds, so a drag never
+/// piles up more resizes than Chromium can handle.
+fn queue_placement(shared: &Arc<CefSharedState>, tab_id: TabId, live: &mut LiveView) {
+    if !std::mem::replace(&mut live.placement_queued, true) {
+        let mut task = PlaceViewTask::new(Arc::clone(shared), tab_id);
+        let _ = post_task(ThreadId::UI, Some(&mut task));
+    }
+}
+
+/// Moves, shows or hides a page window the way Arona last asked for.
+///
+/// Runs only on Chromium's UI thread, which owns these windows, so the steps happen in order. From
+/// Arona's own thread a queued "hide" could land after a later "show" and leave the page black, and
+/// every switch waited for Chromium.
+///
+/// Chromium pauses a page (no drawing, slower timers, idle priority) when the window *inside* the
+/// page window is hidden. Hiding only the outer one leaves the page running at full speed, and
+/// `was_hidden` does nothing for tabs that have a window.
+fn place_view(shared: &Arc<CefSharedState>, tab_id: TabId) {
+    let again_in = |wait: Duration| {
+        let mut task = PlaceViewTask::new(Arc::clone(shared), tab_id);
+        let _ = post_delayed_task(ThreadId::UI, Some(&mut task), wait.as_millis() as i64 + 1);
+    };
+    let (browser, (rect, shown), was, park) = {
+        let mut views = shared.views.lock();
+        let Some(live) = views.get_mut(&tab_id) else { return };
+        live.placement_queued = false;
+        let Some(wanted) = live.wanted_placement() else { return };
+        let was = live.applied;
+        if was == wanted || !(was.1 || wanted.1) {
+            return;
+        }
+        if !wanted.1 && was != PARKED {
+            live.parked_at = Instant::now();
+        }
+        let wait = PAUSE_AFTER.saturating_sub(live.parked_at.elapsed());
+        let park = !wanted.1 && !wait.is_zero();
+        if park {
+            again_in(wait);
+        }
+        live.applied = if park { PARKED } else { wanted };
+        (live.browser.0.clone(), wanted, was, park)
+    };
+    let Some(host) = browser.host() else { return };
+    let hwnd = HWND(host.window_handle().0.cast());
+    if hwnd.0.is_null() {
+        return;
+    }
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS;
+    unsafe {
+        let inner = GetWindow(hwnd, GW_CHILD).unwrap_or_default();
+        if shown {
+            let _ = SetWindowPos(hwnd, None, rect.x, rect.y, rect.width, rect.height, flags);
+            if !black_tab::is_shown(hwnd) || !black_tab::is_shown(inner) {
+                // Windows tells a child nothing while its parent is hidden: outer window first.
+                let _ = ShowWindow(hwnd, SW_SHOWNA);
+                if !IsWindowVisible(hwnd).as_bool() {
+                    // The Arona window around it is still opening. Try again until it is there.
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                    if let Some(live) = shared.views.lock().get_mut(&tab_id) {
+                        live.applied = (was.0, false);
                     }
+                    again_in(Duration::from_millis(50));
+                    return;
                 }
+                let _ = ShowWindow(inner, SW_SHOWNA);
             }
-        });
-        tx
-    })
+            if !was.1 || was == PARKED {
+                black_tab::watch(shared, tab_id, black_tab::Trigger::Shown);
+            }
+            return;
+        }
+        // Keys must not go to a hidden page. Chromium would also report the page as focused.
+        let focus = GetFocus();
+        if IsChild(hwnd, focus).as_bool() {
+            let _ = GetParent(hwnd).and_then(|arona| SetFocus(Some(arona)));
+        }
+        let _ = SetWindowPos(hwnd, None, -32000, 0, 0, 0, flags | SWP_NOSIZE);
+        if park {
+            return;
+        }
+        // Chromium only hears about a change, so a page that woke up while hidden is shown first
+        // (out of sight). A child hears nothing while its parent is hidden: inner window first.
+        for (h, cmd) in [(hwnd, SW_SHOWNA), (inner, SW_SHOWNA), (inner, SW_HIDE), (hwnd, SW_HIDE)] {
+            let _ = ShowWindow(h, cmd);
+        }
+    }
+}
+
+/// The page reports that it is running. If it should be paused, a late layout woke it: pauses it
+/// again, after the usual wait. Pausing wakes a page that was paused already for a moment, and one
+/// that reports every time would otherwise keep Chromium busy.
+fn page_is_running(shared: &Arc<CefSharedState>, tab_id: TabId) {
+    let woke = shared.views.lock().get_mut(&tab_id).is_some_and(|live| {
+        !live.applied.1 && {
+            live.applied = PARKED;
+            live.parked_at = Instant::now();
+            true
+        }
+    });
+    if woke {
+        place_view(shared, tab_id);
+    }
+}
+
+/// Makes a shown page window `shrink` px shorter than it should be (0 restores it), which makes
+/// Chromium draw it again. Only on Chromium's UI thread.
+fn nudge_view(shared: &CefSharedState, tab_id: TabId, shrink: i32) {
+    let (browser, rect) = {
+        let mut views = shared.views.lock();
+        let Some(live) = views.get_mut(&tab_id) else { return };
+        let (rect, shown) = live.applied;
+        if !shown || rect == PARKED.0 {
+            return;
+        }
+        (live.browser.0.clone(), rect)
+    };
+    let Some(host) = browser.host() else { return };
+    let hwnd = HWND(host.window_handle().0.cast());
+    unsafe {
+        for h in [Some(hwnd), GetWindow(hwnd, GW_CHILD).ok()].into_iter().flatten() {
+            if !black_tab::is_shown(h) {
+                let _ = ShowWindow(h, SW_SHOWNA);
+            }
+        }
+        let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+        let _ = SetWindowPos(hwnd, None, 0, 0, rect.width, (rect.height - shrink).max(1), flags);
+    }
 }
 
 static CEF_STARTUP_EXT_DIRS: OnceLock<Vec<String>> = OnceLock::new();
@@ -185,10 +296,26 @@ struct LiveView {
     browser: SendSync<Browser>,
     init_script: Arc<RwLock<Arc<str>>>,
     current_host: Arc<RwLock<String>>,
+    /// What Arona asked for last.
     last_bounds: Option<(WebRect, bool)>,
-    last_applied_bounds: Option<(WebRect, bool)>,
-    last_resize_at: Option<std::time::Instant>,
-    resize_flush_scheduled: bool,
+    /// The Arona window around this page is minimized.
+    window_hidden: bool,
+    /// What the page window was last set to (area, shown).
+    applied: (WebRect, bool),
+    placement_queued: bool,
+    /// When it went out of sight.
+    parked_at: Instant,
+}
+
+/// [`LiveView::applied`] of a running page that is out of sight: new, or about to be paused.
+const PARKED: (WebRect, bool) = (WebRect { x: 0, y: 0, width: 0, height: 0 }, true);
+
+impl LiveView {
+    /// Where the page window belongs now, and whether it should be on screen.
+    fn wanted_placement(&self) -> Option<(WebRect, bool)> {
+        let (rect, visible) = self.last_bounds?;
+        Some((rect, visible && !self.window_hidden && rect.width > 0 && rect.height > 0))
+    }
 }
 
 struct PendingPageContextMenu {
@@ -213,6 +340,7 @@ struct CefSharedState {
     pending_context_menus: Mutex<HashMap<u64, PendingPageContextMenu>>,
     /// Spell-check prefs (enabled, dictionary codes) applied to every request context.
     spellcheck: RwLock<(bool, Vec<String>)>,
+    pub(super) downloads_by_host: AtomicBool,
 }
 
 /// Sets Chromium spell-check prefs on `ctx`; must run on the CEF UI thread.
@@ -579,6 +707,7 @@ impl CefEngine {
             next_ctx_menu_id: AtomicU64::new(1),
             pending_context_menus: Mutex::new(HashMap::new()),
             spellcheck: RwLock::new((true, vec!["en-US".to_owned()])),
+            downloads_by_host: AtomicBool::new(false),
         });
         Self {
             shared,
@@ -806,14 +935,16 @@ impl WebEngine for CefEngine {
         let mut window_info = WindowInfo::default().set_as_child(
             cef::sys::HWND(parent_hwnd as _),
             &Rect {
-                x: 0,
-                y: 0,
+                x: -1,
+                y: -1,
                 width: 1,
                 height: 1,
             },
         );
-        // Start hidden until GPUI calls set_bounds(..., visible = true) so tabs never flash at 0,0.
-        window_info.style = (WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | WS_TABSTOP).0;
+        // Visible but out of sight until `place_view`, so tabs never flash at 0,0. Created hidden, a
+        // tab opened in the background could not be paused.
+        window_info.style =
+            (WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | WS_TABSTOP).0;
         window_info.runtime_style = RuntimeStyle::ALLOY;
 
         let browser_settings = BrowserSettings {
@@ -901,78 +1032,11 @@ impl WebEngine for CefEngine {
     }
 
     fn set_bounds(&self, tab_id: TabId, rect: WebRect, visible: bool) {
-        enum Action {
-            ApplyNow {
-                browser: Browser,
-                prev_visible: Option<bool>,
-            },
-            ScheduleFlush,
-            None,
-        }
-        let now = std::time::Instant::now();
-        let action = {
-            let mut views = self.shared.views.lock();
-            if let Some(live) = views.get_mut(&tab_id) {
-                if live.last_bounds == Some((rect, visible)) {
-                    return;
-                }
-                live.last_bounds = Some((rect, visible));
-
-                let is_visible = visible && rect.width > 0 && rect.height > 0;
-                let prev_applied = live.last_applied_bounds;
-                let prev_visible = prev_applied.map(|(r, vis)| vis && r.width > 0 && r.height > 0);
-                let visibility_changed = prev_visible != Some(is_visible);
-                let size_changed = prev_applied.is_none_or(|(r, _)| {
-                    r.width != rect.width || r.height != rect.height
-                });
-                let due = (crate::LIVE_RESIZE.load(Ordering::Relaxed)
-                    && !crate::RESIZE_SLOW.load(Ordering::Relaxed))
-                    || live
-                    .last_resize_at
-                    .is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_millis(16));
-
-                if visibility_changed || !size_changed || !is_visible || due {
-                    live.last_applied_bounds = Some((rect, visible));
-                    if size_changed {
-                        live.last_resize_at = Some(now);
-                    }
-                    Action::ApplyNow {
-                        browser: live.browser.0.clone(),
-                        prev_visible,
-                    }
-                } else if !live.resize_flush_scheduled {
-                    live.resize_flush_scheduled = true;
-                    Action::ScheduleFlush
-                } else {
-                    Action::None
-                }
-            } else {
-                Action::None
+        if let Some(live) = self.shared.views.lock().get_mut(&tab_id) {
+            if live.last_bounds.replace((rect, visible)) != Some((rect, visible)) {
+                queue_placement(&self.shared, tab_id, live);
             }
-        };
-
-        match action {
-            Action::ApplyNow {
-                browser,
-                prev_visible,
-            } => {
-                if let Some(host) = browser.host() {
-                    apply_browser_bounds(&host, rect, visible, prev_visible);
-                }
-                if visible && prev_visible != Some(true) {
-                    black_tab::watch(&self.shared, tab_id, black_tab::Trigger::Shown);
-                }
-                return;
-            }
-            Action::ScheduleFlush => {
-                resize_flush_tx().send((Arc::clone(&self.shared), tab_id)).ok();
-                return;
-            }
-            Action::None => {
-                if self.shared.views.lock().contains_key(&tab_id) {
-                    return;
-                }
-            }
+            return;
         }
         if let Some(pending) = self.shared.pending.lock().get_mut(&tab_id) {
             pending.latest_bounds = Some((rect, visible));
@@ -1011,23 +1075,9 @@ impl WebEngine for CefEngine {
     }
 
     fn set_window_hidden(&self, hidden: bool) {
-        let targets: Vec<(Browser, bool)> = {
-            let views = self.shared.views.lock();
-            views
-                .values()
-                .map(|live| {
-                    let should_show = !hidden
-                        && live
-                            .last_bounds
-                            .is_some_and(|(r, vis)| vis && r.width > 0 && r.height > 0);
-                    (live.browser.0.clone(), should_show)
-                })
-                .collect()
-        };
-        for (browser, should_show) in targets {
-            if let Some(host) = browser.host() {
-                host.was_hidden(i32::from(!should_show));
-            }
+        for (&tab_id, live) in self.shared.views.lock().iter_mut() {
+            live.window_hidden = hidden;
+            queue_placement(&self.shared, tab_id, live);
         }
     }
 
@@ -1044,7 +1094,11 @@ impl WebEngine for CefEngine {
                     return;
                 }
                 live.parent_hwnd.store(new_raw, Ordering::Release);
-                live.last_bounds = None;
+                live.window_hidden = self.is_parent_minimized(new_parent);
+                // The area was meant for the old window. What is out of sight stays that way.
+                let hidden = live.window_hidden || live.last_bounds.is_some_and(|b| !b.1);
+                live.last_bounds = hidden.then(Default::default);
+                queue_placement(&self.shared, tab_id, live);
                 live.browser.0.host().map(|h| h.window_handle().0 as isize)
             } else {
                 drop(views);
@@ -1071,33 +1125,10 @@ impl WebEngine for CefEngine {
         if parent_raw == 0 {
             return;
         }
-        let targets: Vec<(Browser, bool)> = {
-            let views = self.shared.views.lock();
-            views
-                .values()
-                .filter(|live| live.parent_hwnd.load(Ordering::Acquire) == parent_raw)
-                .map(|live| {
-                    let should_show = !hidden
-                        && live
-                            .last_bounds
-                            .is_some_and(|(r, vis)| vis && r.width > 0 && r.height > 0);
-                    (live.browser.0.clone(), should_show)
-                })
-                .collect()
-        };
-        for (browser, should_show) in targets {
-            if let Some(host) = browser.host() {
-                host.was_hidden(i32::from(!should_show));
-                let raw_hwnd = host.window_handle().0;
-                if !raw_hwnd.is_null() {
-                    let hwnd = HWND(raw_hwnd.cast());
-                    unsafe {
-                        let _ = ShowWindowAsync(hwnd, if should_show { SW_SHOWNA } else { SW_HIDE });
-                    }
-                }
-                if should_show {
-                    host.was_resized();
-                }
+        for (&tab_id, live) in self.shared.views.lock().iter_mut() {
+            if live.parent_hwnd.load(Ordering::Acquire) == parent_raw {
+                live.window_hidden = hidden;
+                queue_placement(&self.shared, tab_id, live);
             }
         }
     }
@@ -1184,33 +1215,22 @@ impl WebEngine for CefEngine {
     }
 
     fn set_background_power_mode(&self, background: bool) {
-        // Windows' automatic Efficiency mode is opted out of (see `apply_efficiency`); we only
-        // trim memory when backgrounded.
+        // Priorities are `priority`'s job; this only trims memory.
         if background {
             trim_working_sets();
         }
     }
 
     fn set_efficiency_mode(&self, mode: Option<bool>) {
-        use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-        // 0 = off, 1 = on, 2 = Windows decides.
-        static MODE: AtomicU8 = AtomicU8::new(0);
-        static WATCHER: AtomicBool = AtomicBool::new(false);
-        let enc = |m: Option<bool>| match m { Some(false) => 0, Some(true) => 1, None => 2 };
-        let dec = |v: u8| match v { 0 => Some(false), 1 => Some(true), _ => None };
-        MODE.store(enc(mode), Ordering::Relaxed);
-        apply_efficiency(mode);
-        // New renderers appear as tabs open; re-apply every few seconds (also when turning off,
-        // so Windows never auto-throttles them).
-        if !WATCHER.swap(true, Ordering::AcqRel) {
-            std::thread::spawn(move || loop {
-                // Poll fast only while efficiency is on; when off it just re-opts-out new renderers.
-                let m = dec(MODE.load(Ordering::Relaxed));
-                std::thread::sleep(std::time::Duration::from_secs(if m == Some(true) { 5 } else { 30 }));
-                let m = dec(MODE.load(Ordering::Relaxed));
-                if m.is_some() { apply_efficiency(m); }
-            });
-        }
+        priority::set_mode(mode);
+    }
+
+    fn set_game_running(&self, running: bool) {
+        priority::set_game_running(running);
+    }
+
+    fn screen_reader_came_late(&self) -> bool {
+        accessibility::screen_reader_came_late()
     }
 
     fn cancel_download(&self, cef_id: u32) {
@@ -1340,6 +1360,48 @@ impl WebEngine for CefEngine {
         }
     }
 
+    fn set_downloads_by_host(&self, enabled: bool) {
+        self.shared
+            .downloads_by_host
+            .store(enabled, Ordering::Relaxed);
+    }
+
+    fn fetch_page_image_png(&self, tab_id: TabId, url: &str, action: PageImageAction) {
+        if url.is_empty() {
+            let _ = self.shared.tx.send(WebEvent::PageImageFetched {
+                tab_id,
+                url: String::new(),
+                action,
+                png_bytes: None,
+            });
+            return;
+        }
+        let browser_opt = self
+            .shared
+            .views
+            .lock()
+            .get(&tab_id)
+            .map(|live| live.browser.0.clone());
+        if let Some(browser) = browser_opt
+            && let Some(host) = browser.host()
+        {
+            let mut cb = handlers::ui_handlers::AronaPageImageCallback::new(
+                tab_id,
+                url.to_owned(),
+                action,
+                self.shared.tx.clone(),
+            );
+            host.download_image(Some(&CefString::from(url)), 0, 0, 0, Some(&mut cb));
+        } else {
+            let _ = self.shared.tx.send(WebEvent::PageImageFetched {
+                tab_id,
+                url: url.to_owned(),
+                action,
+                png_bytes: None,
+            });
+        }
+    }
+
     fn set_muted(&self, tab_id: TabId, muted: bool) {
         if let Some(live) = self.shared.views.lock().get(&tab_id) {
             if let Some(host) = live.browser.0.host() {
@@ -1427,7 +1489,10 @@ impl WebEngine for CefEngine {
         if let Some(live) = live_opt
             && let Some(host) = live.browser.0.host()
         {
-            apply_browser_bounds(&host, WebRect::default(), false, None);
+            // Off the screen at once; Chromium's thread destroys it.
+            unsafe {
+                let _ = ShowWindowAsync(HWND(host.window_handle().0.cast()), SW_HIDE);
+            }
             host.close_browser(1);
         }
     }
@@ -1583,133 +1648,49 @@ unsafe extern "system" {
     fn SetProcessWorkingSetSize(h_process: *mut std::ffi::c_void, min_size: usize, max_size: usize) -> i32;
 }
 
+/// Every running process: its id, the id of the process that started it, its program.
+fn processes() -> Vec<(u32, u32, String)> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    let mut found = Vec::new();
+    // SAFETY: a process list that is closed below.
+    unsafe {
+        let Ok(list) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return found };
+        let mut entry =
+            PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(list, &mut entry).is_ok();
+        while more {
+            let name = entry.szExeFile.split(|&c| c == 0).next().unwrap_or_default();
+            found.push((entry.th32ProcessID, entry.th32ParentProcessID, String::from_utf16_lossy(name)));
+            more = Process32NextW(list, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(list);
+    }
+    found
+}
+
+/// This process and the Chromium processes it started. Those run the same program, unlike apps
+/// opened from a link.
+fn own_processes() -> Vec<u32> {
+    let own = std::process::id();
+    let all = processes();
+    let Some((.., program)) = all.iter().find(|p| p.0 == own) else { return Vec::new() };
+    all.iter().filter(|p| p.0 == own || (p.1 == own && p.2 == *program)).map(|p| p.0).collect()
+}
+
 /// Ask Windows to trim unused pages from this process and every child it spawned (Chromium
 /// renderers, GPU, utility). The pages fault back in on demand, so it only lowers idle RAM.
-/// `Some(true)`: EcoQoS + idle priority (Windows "Efficiency mode"). `Some(false)`: explicit opt-out so
-/// Windows never throttles Arona or its Chromium children on its own. `None`: hand control back to
-/// Windows (clears our override, normal priority).
-fn apply_efficiency(mode: Option<bool>) {
-    let on = mode == Some(true);
-    use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-    };
-    use windows::Win32::System::Threading::{
-        GetCurrentProcessId, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, OpenProcess,
-        PROCESS_SET_INFORMATION, SetPriorityClass,
-    };
-    let state = PROCESS_POWER_THROTTLING_STATE {
-        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        ControlMask: if mode.is_some() { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
-        StateMask: if on { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
-    };
-    let prio = if on { IDLE_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS };
-    let apply = |h: windows::Win32::Foundation::HANDLE| unsafe {
-        let _ = SetProcessInformation(
-            h,
-            ProcessPowerThrottling,
-            (&state as *const PROCESS_POWER_THROTTLING_STATE).cast(),
-            std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
-        );
-        let _ = SetPriorityClass(h, prio);
-    };
-    unsafe {
-        let me = GetCurrentProcessId();
-        apply(GetCurrentProcess());
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return };
-        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut ok = Process32FirstW(snap, &mut entry).is_ok();
-        while ok {
-            if entry.th32ParentProcessID == me
-                && let Ok(h) = OpenProcess(PROCESS_SET_INFORMATION, false, entry.th32ProcessID)
-            {
-                apply(h);
-                let _ = windows::Win32::Foundation::CloseHandle(h);
-            }
-            ok = Process32NextW(snap, &mut entry).is_ok();
-        }
-        let _ = windows::Win32::Foundation::CloseHandle(snap);
-    }
-}
-
 fn trim_working_sets() {
-    use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-    };
-    use windows::Win32::System::Threading::{
-        GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
-    };
-    unsafe {
-        let me = GetCurrentProcessId();
-        let _ = SetProcessWorkingSetSize(GetCurrentProcess().0, usize::MAX, usize::MAX);
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return };
-        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut ok = Process32FirstW(snap, &mut entry).is_ok();
-        while ok {
-            if entry.th32ParentProcessID == me
-                && let Ok(h) = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, false, entry.th32ProcessID)
-            {
-                let _ = SetProcessWorkingSetSize(h.0, usize::MAX, usize::MAX);
-                let _ = windows::Win32::Foundation::CloseHandle(h);
+    for pid in own_processes() {
+        // SAFETY: the handle is closed again; the calls fail if the process has just ended.
+        unsafe {
+            let access = PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION;
+            if let Ok(process) = OpenProcess(access, false, pid) {
+                let _ = SetProcessWorkingSetSize(process.0, usize::MAX, usize::MAX);
+                let _ = CloseHandle(process);
             }
-            ok = Process32NextW(snap, &mut entry).is_ok();
         }
-        let _ = windows::Win32::Foundation::CloseHandle(snap);
-    }
-}
-
-fn apply_browser_bounds(
-    host: &BrowserHost,
-    rect: WebRect,
-    visible: bool,
-    prev_visible: Option<bool>,
-) {
-    let raw_hwnd = host.window_handle().0;
-    if raw_hwnd.is_null() {
-        return;
-    }
-    let started = Instant::now();
-    let is_visible = visible && rect.width > 0 && rect.height > 0;
-    let visibility_changed = prev_visible != Some(is_visible);
-    let hwnd = HWND(raw_hwnd.cast());
-    unsafe {
-        if is_visible {
-            // Apply size synchronously on visibility transitions so was_hidden(0)/was_resized()
-            // never race ahead of a 1x1 hidden HWND; keep async during continuous drag-resizes.
-            let mut flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS;
-            if !visibility_changed {
-                flags |= SWP_ASYNCWINDOWPOS;
-            }
-            let _ = SetWindowPos(hwnd, None, rect.x, rect.y, rect.width, rect.height, flags);
-            if visibility_changed {
-                let _ = ShowWindow(hwnd, SW_SHOWNA);
-            }
-        } else if visibility_changed {
-            let _ = ShowWindowAsync(hwnd, SW_HIDE);
-        }
-    }
-    // Notify Chromium's compositor only on visibility transitions so animations skip redundant IPC.
-    if visibility_changed {
-        host.was_hidden(i32::from(!is_visible));
-    }
-    // Heavy page: applying bounds blocks, so fall back to the throttle until it is cheap again.
-    crate::RESIZE_SLOW.store(started.elapsed() > Duration::from_millis(8), Ordering::Relaxed);
-}
-
-/// Shrinks a visible page window by 1px and restores it. A new view can stay black (never
-/// presenting a frame) until its window size really changes; `was_resized` is off-screen only.
-fn nudge_repaint(host: &BrowserHost) {
-    let hwnd = HWND(host.window_handle().0.cast());
-    unsafe {
-        if hwnd.0.is_null() || !IsWindowVisible(hwnd).as_bool() {
-            return;
-        }
-        let mut r = RECT::default();
-        if GetClientRect(hwnd, &mut r).is_err() || r.bottom < 2 {
-            return;
-        }
-        let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
-        let _ = SetWindowPos(hwnd, None, 0, 0, r.right, r.bottom - 1, flags);
-        let _ = SetWindowPos(hwnd, None, 0, 0, r.right, r.bottom, flags);
     }
 }
 

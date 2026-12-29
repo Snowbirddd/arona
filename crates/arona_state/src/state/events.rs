@@ -440,6 +440,14 @@ impl BrowserController {
             ContextMenuAction::PageSaveUrl(tid, url) => {
                 self.engine.start_download_url(tid, &url);
             }
+            ContextMenuAction::PageSaveImageAsPng(tid, url) => {
+                self.engine
+                    .fetch_page_image_png(tid, &url, arona_engine::PageImageAction::SaveAsPng);
+            }
+            ContextMenuAction::PageCopyImage(tid, url) => {
+                self.engine
+                    .fetch_page_image_png(tid, &url, arona_engine::PageImageAction::CopyToClipboard);
+            }
             ContextMenuAction::PageGoBack(tid) => {
                 self.go_back(tid, cx);
             }
@@ -1014,6 +1022,11 @@ impl BrowserController {
                 }
                 if success {
                     self.push_autofill_candidates(tab_id);
+                    if let Some(pct) = self.data.tabs.get(&tab_id).and_then(|t| t.volume_pct)
+                        && pct < 100
+                    {
+                        self.apply_tab_volume_script(tab_id, pct);
+                    }
                 }
                 cx.notify();
             }
@@ -1026,6 +1039,7 @@ impl BrowserController {
                 } else if let Some(tab) = self.data.tabs.get_mut(&tab_id) {
                     let url_changed = tab.url != url;
                     tab.url = url.clone();
+                    let reapply_vol = tab.volume_pct.filter(|&p| p < 100);
                     self.sync_site_zoom(tab_id);
                     let script_key = self.init_script_source_key(&url);
                     if self.tab_init_script_hashes.get(&tab_id).copied() != Some(script_key) {
@@ -1042,6 +1056,9 @@ impl BrowserController {
                             self.external_app_declined = None;
                         }
                         self.mark_dirty(cx);
+                    }
+                    if let Some(pct) = reapply_vol {
+                        self.apply_tab_volume_script(tab_id, pct);
                     }
                 }
                 self.push_autofill_candidates(tab_id);
@@ -1111,6 +1128,73 @@ impl BrowserController {
                     cx.notify();
                 }
             }
+            WebEvent::PageImageFetched {
+                tab_id,
+                url,
+                action,
+                png_bytes,
+            } => match png_bytes {
+                None => self.show_toast("Could not load image", cx),
+                Some(bytes) => match action {
+                    arona_engine::PageImageAction::CopyToClipboard => {
+                        self.copy_png_bytes_to_clipboard(bytes, cx);
+                    }
+                    arona_engine::PageImageAction::SaveAsPng => {
+                        let mut dl_dir = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
+                        if self.data.downloads_by_host {
+                            let page_url =
+                                self.data.tabs.get(&tab_id).map(|t| t.url.as_str()).unwrap_or("");
+                            if let Some(folder) = arona_core::download_host_folder(page_url, &url) {
+                                dl_dir = dl_dir.join(folder);
+                            }
+                        }
+                        let _ = std::fs::create_dir_all(&dl_dir);
+                        let filename = arona_core::png_filename_from_url(&url);
+                        let dest = arona_core::unique_download_path(&dl_dir, &filename);
+                        if std::fs::write(&dest, &bytes).is_err() {
+                            self.show_toast("Could not save PNG", cx);
+                        } else {
+                            let final_name = dest
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or(&filename)
+                                .to_owned();
+                            let dest_str = dest.to_string_lossy().into_owned();
+                            let len = bytes.len() as u64;
+                            self.data.downloads.push(DownloadEntry {
+                                id: Uuid::new_v4(),
+                                filename: final_name.clone(),
+                                url,
+                                started_at: Utc::now(),
+                                save_path: dest_str,
+                                received_bytes: len,
+                                total_bytes: len,
+                                status: DownloadStatus::Completed,
+                                speed_bps: 0,
+                                cef_download_id: None,
+                                paused: false,
+                            });
+                            let at = Instant::now();
+                            self.download_done = Some(at);
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor()
+                                    .timer(arona_motion::timing::DONE_TICK)
+                                    .await;
+                                let _ = this.update(cx, |this, cx| {
+                                    if this.download_done == Some(at) {
+                                        this.download_done = None;
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .detach();
+                            self.mark_dirty(cx);
+                            self.show_toast(format!("Saved PNG: {final_name}"), cx);
+                            cx.notify();
+                        }
+                    }
+                },
+            },
             WebEvent::HistoryChanged {
                 tab_id,
                 can_go_back,

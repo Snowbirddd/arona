@@ -20,7 +20,8 @@ use arona_core::{
 use arona_motion::ColorRgba;
 use gpui::{
     AnimationExt, AnyElement, AnyView, App, ClickEvent, Context, Div, ElementId,
-    FontWeight, Image, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Render,
+    FontWeight, Image, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement, Render,
     Rgba, SharedString, Stateful, StatefulInteractiveElement,
     Styled, Transformation, Window, WindowControlArea, div, linear_color_stop,
     linear_gradient, prelude::*, px, radians, relative, transparent_black,
@@ -346,6 +347,7 @@ pub(crate) struct MediaSnapshot {
     favicon: Option<Arc<Image>>,
     muted: bool,
     playing: bool,
+    pub volume_pct: u8,
 }
 
 #[derive(Clone)]

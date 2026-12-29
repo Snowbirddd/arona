@@ -539,6 +539,7 @@ pub fn render_downloads_page(
                 let meta_line = meta_parts.join(" · ");
 
                 let path_for_open = save_path.clone();
+                let path_for_copy_img = save_path.clone();
                 let path_for_reveal = save_path;
                 let url_for_copy = url;
 
@@ -691,6 +692,31 @@ pub fn render_downloads_page(
                                                         let p = open_p.clone();
                                                         this.controller.update(cx, |c, cx| {
                                                             c.open_download_file(&p, cx);
+                                                        });
+                                                    },
+                                                )),
+                                            ))
+                                        },
+                                    )
+                                    .when(
+                                        dl.status == DownloadStatus::Completed
+                                            && file_exists
+                                            && arona_core::is_copyable_image_path(&path_for_copy_img),
+                                        |d| {
+                                            let copy_p = path_for_copy_img;
+                                            d.child(glide(
+                                                "copy-img",
+                                                pill_btn(
+                                                    SharedString::from(format!("dl-copy-img-{i}")),
+                                                    "Copy Image",
+                                                    false,
+                                                    &theme,
+                                                )
+                                                .on_click(cx.listener(
+                                                    move |this, _: &ClickEvent, _, cx| {
+                                                        let p = copy_p.clone();
+                                                        this.controller.update(cx, |c, cx| {
+                                                            c.copy_image_file_to_clipboard(&p, cx);
                                                         });
                                                     },
                                                 )),

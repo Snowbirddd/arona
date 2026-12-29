@@ -79,6 +79,8 @@ fn download_row(
                         .child(SharedString::from(filename.to_owned())),
                 )
                 .when(entry.status == DownloadStatus::Completed && has_path, |d| {
+                    let is_copyable_img = arona_core::is_copyable_image_path(&entry.save_path);
+                    let save_path_copy = entry.save_path.clone();
                     let file_btn = |id: String, glyph: Icon, color: u32, label: &'static str| {
                         icon_btn(
                             SharedString::from(id),
@@ -95,6 +97,19 @@ fn download_row(
                             .flex_none()
                             .items_center()
                             .gap(px(2.))
+                            .when(is_copyable_img, |row| {
+                                row.child(
+                                    file_btn(
+                                        format!("sb-dl-copy-img-{dl_id}"),
+                                        Icon::Copy,
+                                        theme.text_primary,
+                                        "Copy Image",
+                                    )
+                                    .on_click(on_ctrl(cx, move |c, cx| {
+                                        c.copy_image_file_to_clipboard(&save_path_copy, cx)
+                                    })),
+                                )
+                            })
                             .child(
                                 file_btn(
                                     format!("sb-dl-open-{dl_id}"),

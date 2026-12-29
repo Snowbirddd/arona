@@ -90,92 +90,262 @@ fn constrain_rect_to_aspect(
     (l, t, r, b)
 }
 
+/// Fits an outer window rect inside a snapped zone `(zx, zy, zcx, zcy)` within work area
+/// `(wl, wt, wr, wb)` so the video area keeps aspect `ar`, anchoring to whichever outer work-area
+/// edges/corners the zone touches and centering along unpinned axes. Returns `None` when the zone
+/// already matches `ar` within rounding tolerance (so manual `WM_SIZING` drags are untouched).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn fit_rect_in_zone_to_aspect(
+    (zx, zy, zcx, zcy): (i32, i32, i32, i32),
+    (wl, wt, wr, wb): (i32, i32, i32, i32),
+    chrome_w: i32,
+    chrome_h: i32,
+    ar: f32,
+    min_side: f32,
+    snap_tol: i32,
+) -> Option<(i32, i32, i32, i32)> {
+    if ar <= 0.0 || !ar.is_finite() {
+        return None;
+    }
+    let avail_w = (zcx - chrome_w).max(1) as f32;
+    let avail_h = (zcy - chrome_h).max(1) as f32;
+    if (avail_w - avail_h * ar).abs() <= (2.0 * ar).max(2.0)
+        && (avail_h - avail_w / ar).abs() <= (2.0 / ar).max(2.0)
+        && avail_w.min(avail_h) >= min_side - 2.0
+    {
+        return None;
+    }
+    let (mut vid_w, mut vid_h) = if avail_w / avail_h >= ar {
+        (avail_h * ar, avail_h)
+    } else {
+        (avail_w, avail_w / ar)
+    };
+    let min_w = if ar >= 1.0 { min_side * ar } else { min_side };
+    if vid_w < min_w {
+        let max_vid_w = (wr - wl - chrome_w).max(1) as f32;
+        let max_vid_h = (wb - wt - chrome_h).max(1) as f32;
+        vid_w = min_w.min(max_vid_w.min(max_vid_h * ar));
+        vid_h = vid_w / ar;
+    }
+    let new_cx = (vid_w.round().max(1.0) as i32 + chrome_w).min((wr - wl).max(chrome_w + 1));
+    let new_cy = (vid_h.round().max(1.0) as i32 + chrome_h).min((wb - wt).max(chrome_h + 1));
+    let mut new_x = if zx <= wl + snap_tol && zx + zcx < wr - snap_tol {
+        zx
+    } else if zx + zcx >= wr - snap_tol && zx > wl + snap_tol {
+        zx + zcx - new_cx
+    } else {
+        zx + (zcx - new_cx) / 2
+    };
+    let mut new_y = if zy <= wt + snap_tol && zy + zcy < wb - snap_tol {
+        zy
+    } else if zy + zcy >= wb - snap_tol && zy > wt + snap_tol {
+        zy + zcy - new_cy
+    } else {
+        zy + (zcy - new_cy) / 2
+    };
+    new_x = new_x.clamp(wl, (wr - new_cx).max(wl));
+    new_y = new_y.clamp(wt, (wb - new_cy).max(wt));
+    Some((new_x, new_y, new_cx, new_cy))
+}
+
 const PIP_ENTER_JS: &str = r#"(() => {
   try {
     if (window.__aronaPipVideo) return;
-    const all = [];
-    const collect = (root) => {
-      try {
-        root.querySelectorAll('video').forEach((v) => all.push(v));
-        root.querySelectorAll('*').forEach((el) => { if (el.shadowRoot) collect(el.shadowRoot); });
-      } catch (_) {}
-    };
-    collect(document);
-    const area = (v) => v.clientWidth * v.clientHeight;
-    const ready = all.filter((v) => v.readyState >= 1).sort((a, b) => area(b) - area(a));
-    const v = ready.find((v) => !v.paused && !v.ended) || ready[0];
-    if (!v) {
-      try { window.chrome.webview.postMessage(JSON.stringify({ type: 'pip_no_video' })); } catch (_) {}
-      return;
-    }
-    window.__aronaPipVideo = v;
-    window.__aronaPipPrevStyle = v.getAttribute('style');
-    window.__aronaPipControls = v.controls;
-    v.controls = false;
-    v.setAttribute('data-arona-pip', '');
-    window.__aronaPipAnc = [];
-    for (let n = v.parentElement || (v.getRootNode() && v.getRootNode().host); n;
-         n = n.parentElement || (n.getRootNode() && n.getRootNode().host)) {
-      n.setAttribute('data-arona-pip-anc', '');
-      window.__aronaPipAnc.push(n);
-    }
-    // Fill rules live in a stylesheet with !important: players like YouTube rewrite the video's
-    // inline width/height/left/top on every resize, which would clobber inline !important values.
-    const fill = 'visibility:visible;position:fixed;inset:0;left:0;top:0;right:auto;bottom:auto;'
-      + 'width:100vw;height:100vh;min-width:0;min-height:0;max-width:none;max-height:none;'
+    const fill = 'visibility:visible;position:fixed;inset:0;top:0;left:0;right:0;bottom:0;'
+      + 'width:100%;height:100%;min-width:0;min-height:0;max-width:none;max-height:none;'
       + 'margin:0;padding:0;border:0;border-radius:0;z-index:2147483647;object-fit:contain;'
-      + 'object-position:center;background:#000;transform:none;translate:none;scale:none';
+      + 'object-position:center;background:#000;transform:none;translate:none;scale:none;'
+      + 'clip:auto;clip-path:none;opacity:1';
     const important = fill.split(';').map((d) => d + '!important').join(';');
-    const st = document.createElement('style');
-    st.id = '__arona_pip_style';
-    st.textContent = 'html,body{overflow:hidden!important;background:#000!important}'
+    const ancCss = '[data-arona-pip-anc]{transform:none!important;translate:none!important;'
+      + 'scale:none!important;rotate:none!important;filter:none!important;'
+      + 'backdrop-filter:none!important;contain:none!important;container-type:normal!important;'
+      + 'content-visibility:visible!important;will-change:auto!important;perspective:none!important;'
+      + 'clip:auto!important;clip-path:none!important;overflow:visible!important;mask:none!important}';
+    const docCss = 'html,body{margin:0!important;padding:0!important;width:100%!important;'
+      + 'height:100%!important;min-width:0!important;min-height:0!important;overflow:hidden!important;'
+      + 'background:#000!important;transform:none!important;zoom:1!important}'
       + 'body *{visibility:hidden!important}'
-      + 'video[data-arona-pip]{' + important + '}'
-      + '[data-arona-pip-anc]{transform:none!important;filter:none!important;contain:none!important;'
-      + 'will-change:auto!important;perspective:none!important;clip-path:none!important}';
-    document.documentElement.appendChild(st);
-    // Document stylesheets don't reach into shadow roots, so mirror the rules inline there.
-    if (v.getRootNode() !== document) {
-      fill.split(';').forEach((d) => {
-        const i = d.indexOf(':');
-        v.style.setProperty(d.slice(0, i), d.slice(i + 1), 'important');
-      });
-    }
+      + 'video[data-arona-pip]{' + important + '}' + ancCss;
+    const shadowCss = 'video[data-arona-pip]{' + important + '}' + ancCss;
+    const conflictProps = [
+      'position', 'inset', 'top', 'left', 'right', 'bottom',
+      'width', 'height', 'min-width', 'min-height', 'max-width', 'max-height',
+      'margin', 'padding', 'border', 'border-radius', 'z-index',
+      'object-fit', 'object-position', 'transform', 'translate', 'scale',
+      'clip', 'clip-path', 'visibility', 'opacity'
+    ];
+    const findVideo = () => {
+      const all = [];
+      const collect = (root) => {
+        try {
+          root.querySelectorAll('video').forEach((el) => all.push(el));
+          root.querySelectorAll('*').forEach((el) => { if (el.shadowRoot) collect(el.shadowRoot); });
+        } catch (_) {}
+      };
+      collect(document);
+      const area = (el) => el.clientWidth * el.clientHeight;
+      const ready = all.filter((el) => el.readyState >= 1).sort((a, b) => area(b) - area(a));
+      return ready.find((el) => !el.paused && !el.ended) || ready[0] || null;
+    };
+    const cleanupVideo = () => {
+      const prev = window.__aronaPipVideo;
+      if (prev) {
+        if (window.__aronaPipOnSize) {
+          prev.removeEventListener('loadedmetadata', window.__aronaPipOnSize);
+          prev.removeEventListener('resize', window.__aronaPipOnSize);
+          prev.removeEventListener('playing', window.__aronaPipOnSize);
+        }
+        prev.removeAttribute('data-arona-pip');
+        prev.controls = !!window.__aronaPipControls;
+        const s = window.__aronaPipPrevStyle;
+        if (s == null) prev.removeAttribute('style'); else prev.setAttribute('style', s);
+      }
+      (window.__aronaPipAnc || []).forEach((n) => n.removeAttribute('data-arona-pip-anc'));
+      if (window.__aronaPipShadowStyle) {
+        try { window.__aronaPipShadowStyle.remove(); } catch (_) {}
+        window.__aronaPipShadowStyle = null;
+      }
+      window.__aronaPipAnc = null;
+      window.__aronaPipVideo = null;
+    };
+    let stripping = false;
+    const stripInline = (v) => {
+      if (!v || stripping) return;
+      stripping = true;
+      try {
+        for (const p of conflictProps) {
+          if (v.style.getPropertyValue(p)) v.style.removeProperty(p);
+        }
+      } finally {
+        stripping = false;
+      }
+    };
+    let lastPosted = '';
     const postSize = () => {
-      const w = Math.round(v.videoWidth || v.clientWidth || 0);
-      const h = Math.round(v.videoHeight || v.clientHeight || 0);
+      const v = window.__aronaPipVideo;
+      if (!v) return;
+      const vw = Math.round(v.videoWidth || 0);
+      const vh = Math.round(v.videoHeight || 0);
+      const w = vw > 0 && vh > 0 ? vw : (!lastPosted ? Math.round(v.clientWidth || 0) : 0);
+      const h = vw > 0 && vh > 0 ? vh : (!lastPosted ? Math.round(v.clientHeight || 0) : 0);
       if (w > 0 && h > 0) {
+        const key = w + 'x' + h;
+        if (key === lastPosted) return;
+        lastPosted = key;
         try { window.chrome.webview.postMessage(JSON.stringify({ type: 'pip_video_size', width: w, height: h })); } catch (_) {}
       }
     };
     window.__aronaPipOnSize = postSize;
-    v.addEventListener('loadedmetadata', postSize);
-    v.addEventListener('resize', postSize);
-    postSize();
+    const st = document.createElement('style');
+    st.id = '__arona_pip_style';
+    st.textContent = docCss;
+    document.documentElement.appendChild(st);
+
+    const bindVideo = (v) => {
+      window.__aronaPipVideo = v;
+      window.__aronaPipPrevStyle = v.getAttribute('style');
+      window.__aronaPipControls = v.controls;
+      v.controls = false;
+      v.setAttribute('data-arona-pip', '');
+      stripInline(v);
+      window.__aronaPipAnc = [];
+      for (let n = v.parentElement || (v.getRootNode() && v.getRootNode().host); n;
+           n = n.parentElement || (n.getRootNode() && n.getRootNode().host)) {
+        n.setAttribute('data-arona-pip-anc', '');
+        window.__aronaPipAnc.push(n);
+      }
+      const root = v.getRootNode();
+      if (root && root !== document) {
+        const sst = document.createElement('style');
+        sst.id = '__arona_pip_style';
+        sst.textContent = shadowCss;
+        root.appendChild(sst);
+        window.__aronaPipShadowStyle = sst;
+      }
+      v.addEventListener('loadedmetadata', postSize);
+      v.addEventListener('resize', postSize);
+      v.addEventListener('playing', postSize);
+      if (window.__aronaPipMO) {
+        window.__aronaPipMO.disconnect();
+        window.__aronaPipMO.observe(v, { attributes: true, attributeFilter: ['style'] });
+        if (v.parentNode) window.__aronaPipMO.observe(v.parentNode, { childList: true });
+      }
+      postSize();
+    };
+
+    const first = findVideo();
+    if (!first) {
+      st.remove();
+      try { window.chrome.webview.postMessage(JSON.stringify({ type: 'pip_no_video' })); } catch (_) {}
+      return;
+    }
+
+    const repinIfNeeded = () => {
+      const cur = window.__aronaPipVideo;
+      if (cur && cur.isConnected) return false;
+      cleanupVideo();
+      const next = findVideo();
+      if (next) bindVideo(next);
+      return true;
+    };
+
+    const mo = new MutationObserver(() => {
+      if (stripping) return;
+      if (repinIfNeeded()) return;
+      const cur = window.__aronaPipVideo;
+      if (cur) {
+        stripInline(cur);
+        mo.takeRecords();
+        postSize();
+      }
+    });
+    window.__aronaPipMO = mo;
+
+    const ro = new ResizeObserver(() => {
+      if (!repinIfNeeded()) {
+        const cur = window.__aronaPipVideo;
+        if (cur) {
+          stripInline(cur);
+          mo.takeRecords();
+          postSize();
+        }
+      }
+    });
+    ro.observe(document.documentElement);
+    window.__aronaPipRO = ro;
+
+    bindVideo(first);
     window.dispatchEvent(new Event('resize'));
   } catch (_) {}
 })();"#;
 
 const PIP_EXIT_JS: &str = r#"(() => {
   try {
+    if (window.__aronaPipRO) { window.__aronaPipRO.disconnect(); window.__aronaPipRO = null; }
+    if (window.__aronaPipMO) { window.__aronaPipMO.disconnect(); window.__aronaPipMO = null; }
     const st = document.getElementById('__arona_pip_style');
     if (st) st.remove();
+    if (window.__aronaPipShadowStyle) {
+      try { window.__aronaPipShadowStyle.remove(); } catch (_) {}
+      window.__aronaPipShadowStyle = null;
+    }
     const v = window.__aronaPipVideo;
     if (v) {
       if (window.__aronaPipOnSize) {
         v.removeEventListener('loadedmetadata', window.__aronaPipOnSize);
         v.removeEventListener('resize', window.__aronaPipOnSize);
+        v.removeEventListener('playing', window.__aronaPipOnSize);
       }
       v.removeAttribute('data-arona-pip');
       v.controls = !!window.__aronaPipControls;
-      if (v.getRootNode() !== document) {
-        const s = window.__aronaPipPrevStyle;
-        if (s == null) v.removeAttribute('style'); else v.setAttribute('style', s);
-      }
+      const s = window.__aronaPipPrevStyle;
+      if (s == null) v.removeAttribute('style'); else v.setAttribute('style', s);
     }
     (window.__aronaPipAnc || []).forEach((n) => n.removeAttribute('data-arona-pip-anc'));
     window.__aronaPipVideo = null;
     window.__aronaPipOnSize = null;
+    window.__aronaPipPrevStyle = null;
     window.__aronaPipAnc = null;
     window.dispatchEvent(new Event('resize'));
   } catch (_) {}
@@ -532,6 +702,9 @@ impl BrowserController {
         let Some(p) = self.pip.as_mut().filter(|p| p.tab_id == tab_id) else {
             return;
         };
+        if p.mode != PipMode::Video {
+            return;
+        }
         let ar = (width as f32 / height as f32).clamp(0.4, 2.6);
         let changed = p
             .aspect_ratio
@@ -546,11 +719,32 @@ impl BrowserController {
         let (win_w, win_h) = pip_window_size_for_aspect(width, height);
         cx.spawn(async move |_, cx| {
             let _ = cx.update(|cx| {
-                let _ = handle.update(cx, |_, window, _| {
+                let _ = handle.update(cx, |_, window, cx| {
                     if pinned {
                         pin_bottom_right_topmost(window, Some((win_w, win_h)));
                     } else {
-                        window.resize(size(px(win_w), px(win_h)));
+                        let cur = window.bounds();
+                        let cur_vid_w =
+                            (f32::from(cur.size.width) - PAD * 2.0).max(MIN_VIDEO_SIDE);
+                        let raw_h = cur_vid_w / ar;
+                        let (mut new_vid_w, mut new_vid_h) = if raw_h < MIN_VIDEO_SIDE {
+                            (MIN_VIDEO_SIDE * ar, MIN_VIDEO_SIDE)
+                        } else {
+                            (cur_vid_w, raw_h)
+                        };
+                        if let Some(d) = window.display(cx).or_else(|| cx.primary_display()) {
+                            let db = d.bounds();
+                            let max_w =
+                                (f32::from(db.size.width) * 0.9 - PAD * 2.0).max(MIN_VIDEO_SIDE);
+                            let max_h =
+                                (f32::from(db.size.height) * 0.9 - BAR_H - PAD).max(MIN_VIDEO_SIDE);
+                            let scale = (max_w / new_vid_w).min(max_h / new_vid_h).min(1.0);
+                            new_vid_w *= scale;
+                            new_vid_h *= scale;
+                        }
+                        let new_w = (new_vid_w + PAD * 2.0).round();
+                        let new_h = (new_vid_h + BAR_H + PAD).round();
+                        window.resize(size(px(new_w), px(new_h)));
                     }
                 });
             });
@@ -616,10 +810,11 @@ impl PipWindow {
         if mode == PipMode::Video {
             let (init_w, init_h) = pip_window_size_for_aspect(0, 0);
             pin_bottom_right_topmost(window, pinned.then_some((init_w, init_h)));
+            PIP_ASPECT_BITS.store((DEFAULT_W / DEFAULT_H).to_bits(), Ordering::Relaxed);
         } else {
             arona_ui_kit::win_util::set_window_always_on_top(window, false);
+            PIP_ASPECT_BITS.store(0, Ordering::Relaxed);
         }
-        PIP_ASPECT_BITS.store(0, Ordering::Relaxed);
         install_pip_hwnd_hooks(window);
         let handle = window.window_handle();
         let hwnd = hwnd_from_window(window);
@@ -673,6 +868,10 @@ impl PipWindow {
                     }
                 });
             }
+            this.sync_web_bounds(window, cx);
+            if cur.size != prev.size {
+                cx.notify();
+            }
         });
 
         let ctrl_for_close = controller.clone();
@@ -708,50 +907,59 @@ impl PipWindow {
     }
 }
 
+fn pip_web_rect(window: &Window) -> WebRect {
+    let scale = window.scale_factor();
+    let pad_px = (PAD * scale).round() as i32;
+    let bar_px = (BAR_H * scale).round() as i32;
+    let vp = window.viewport_size();
+    #[cfg(windows)]
+    let (client_w, client_h) = pip_hwnd(window)
+        .and_then(|hwnd| unsafe {
+            let mut cr = windows::Win32::Foundation::RECT::default();
+            windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut cr)
+                .is_ok()
+                .then_some((cr.right - cr.left, cr.bottom - cr.top))
+        })
+        .unwrap_or_else(|| {
+            (
+                (f32::from(vp.width) * scale).round() as i32,
+                (f32::from(vp.height) * scale).round() as i32,
+            )
+        });
+    #[cfg(not(windows))]
+    let (client_w, client_h) = (
+        (f32::from(vp.width) * scale).round() as i32,
+        (f32::from(vp.height) * scale).round() as i32,
+    );
+    WebRect {
+        x: pad_px,
+        y: bar_px,
+        width: (client_w - pad_px * 2).max(1),
+        height: (client_h - bar_px - pad_px).max(1),
+    }
+}
+
+impl PipWindow {
+    fn sync_web_bounds(&mut self, window: &Window, cx: &Context<Self>) {
+        let ctrl = self.controller.read(cx);
+        if !ctrl.is_pip_tab(self.tab_id) {
+            return;
+        }
+        let rect = pip_web_rect(window);
+        let visible = true;
+        if self.last_web_bounds.as_ref() == Some(&(rect, visible)) {
+            return;
+        }
+        self.last_web_bounds = Some((rect, visible));
+        ctrl.engine.set_bounds(self.tab_id, rect, visible);
+    }
+}
+
 impl Render for PipWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tab_id = self.tab_id;
+        self.sync_web_bounds(window, cx);
         let ctrl = self.controller.read(cx);
-        if ctrl.is_pip_tab(tab_id) {
-            let scale = window.scale_factor();
-            let vp = window.viewport_size();
-            let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
-            let x = (PAD * scale).round() as i32;
-            let y = (BAR_H * scale).round() as i32;
-            let width = ((vw - PAD * 2.0).max(1.0) * scale).round() as i32;
-            let height = ((vh - BAR_H - PAD).max(1.0) * scale).round() as i32;
-            let visible = true;
-            let unchanged = matches!(
-                self.last_web_bounds,
-                Some((ref prev, prev_vis))
-                    if prev.x == x
-                        && prev.y == y
-                        && prev.width == width
-                        && prev.height == height
-                        && prev_vis == visible
-            );
-            if !unchanged {
-                self.last_web_bounds = Some((
-                    WebRect {
-                        x,
-                        y,
-                        width,
-                        height,
-                    },
-                    visible,
-                ));
-                ctrl.engine.set_bounds(
-                    tab_id,
-                    WebRect {
-                        x,
-                        y,
-                        width,
-                        height,
-                    },
-                    visible,
-                );
-            }
-        }
         let (_, _, title, muted, playing, on_top, _can_back, _can_fwd) = bar_snapshot(ctrl, tab_id);
         let is_tab_mode = self.mode == PipMode::Tab;
         let hover = subtle_white(0.14);
@@ -911,8 +1119,68 @@ fn pip_hwnd(window: &Window) -> Option<windows::Win32::Foundation::HWND> {
 #[cfg(windows)]
 const PIP_SUBCLASS_ID: usize = 0x50_49_50; // "PIP"
 
-/// Locks the live drag rect to the video aspect (no after-the-fact correction, so no fighting
-/// or flicker) and swallows caption double-clicks so the drag bar can't maximize the PiP.
+#[cfg(windows)]
+unsafe fn pip_chrome_and_scale(
+    hwnd: windows::Win32::Foundation::HWND,
+) -> Option<(i32, i32, f32, windows::Win32::Foundation::RECT, windows::Win32::Foundation::RECT)> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
+    // `Win32_UI_HiDpi` isn't a workspace feature; user32 export since Windows 10 1607.
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetDpiForWindow(hwnd: *mut core::ffi::c_void) -> u32;
+    }
+    unsafe {
+        let (mut wr, mut cr) = (RECT::default(), RECT::default());
+        if !GetWindowRect(hwnd, &mut wr).is_ok() || !GetClientRect(hwnd, &mut cr).is_ok() {
+            return None;
+        }
+        let dpi = GetDpiForWindow(hwnd.0);
+        let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
+        // Real non-client frame + GPUI chrome around the video, in physical px.
+        let chrome_w =
+            (wr.right - wr.left) - (cr.right - cr.left) + (PAD * 2.0 * scale).round() as i32;
+        let chrome_h =
+            (wr.bottom - wr.top) - (cr.bottom - cr.top) + ((BAR_H + PAD) * scale).round() as i32;
+        Some((chrome_w, chrome_h, scale, wr, cr))
+    }
+}
+
+#[cfg(windows)]
+unsafe fn sync_pip_child_hwnd(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GW_CHILD, GetWindow, IsWindowVisible, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOCOPYBITS,
+        SWP_NOZORDER, SetWindowPos,
+    };
+    unsafe {
+        let Ok(child) = GetWindow(hwnd, GW_CHILD) else {
+            return;
+        };
+        if child.is_invalid() || !IsWindowVisible(child).as_bool() {
+            return;
+        }
+        let Some((_, _, scale, _, cr)) = pip_chrome_and_scale(hwnd) else {
+            return;
+        };
+        let pad_px = (PAD * scale).round() as i32;
+        let bar_px = (BAR_H * scale).round() as i32;
+        let w = (cr.right - cr.left - pad_px * 2).max(1);
+        let h = (cr.bottom - cr.top - bar_px - pad_px).max(1);
+        let _ = SetWindowPos(
+            child,
+            None,
+            pad_px,
+            bar_px,
+            w,
+            h,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_ASYNCWINDOWPOS,
+        );
+    }
+}
+
+/// Locks live drag (`WM_SIZING`), Windows Snap (`WM_WINDOWPOSCHANGING`), and maximize
+/// (`WM_SYSCOMMAND`) to the video aspect, keeps the CEF child HWND pinned in `WM_SIZE`, and
+/// swallows caption double-clicks so the drag bar can't maximize the PiP.
 #[cfg(windows)]
 unsafe extern "system" fn pip_subclass_proc(
     hwnd: windows::Win32::Foundation::HWND,
@@ -923,31 +1191,24 @@ unsafe extern "system" fn pip_subclass_proc(
     _ref: usize,
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::{LRESULT, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, MonitorFromWindow,
+    };
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetWindowRect, HTCAPTION, WM_NCDESTROY, WM_NCLBUTTONDBLCLK, WM_SIZING,
+        HTCAPTION, IsIconic, SC_MAXIMIZE, SET_WINDOW_POS_FLAGS, SIZE_MINIMIZED, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WINDOWPOS,
+        WM_EXITSIZEMOVE, WM_NCDESTROY, WM_NCLBUTTONDBLCLK, WM_SIZE, WM_SIZING, WM_SYSCOMMAND,
+        WM_WINDOWPOSCHANGING,
     };
-    // `Win32_UI_HiDpi` isn't a workspace feature; user32 export since Windows 10 1607.
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn GetDpiForWindow(hwnd: *mut core::ffi::c_void) -> u32;
-    }
     unsafe {
         match msg {
+            WM_EXITSIZEMOVE => sync_pip_child_hwnd(hwnd),
             WM_SIZING if lparam.0 != 0 => {
                 let ar = f32::from_bits(PIP_ASPECT_BITS.load(Ordering::Relaxed));
-                let (mut wr, mut cr) = (RECT::default(), RECT::default());
                 if ar > 0.0
-                    && GetWindowRect(hwnd, &mut wr).is_ok()
-                    && GetClientRect(hwnd, &mut cr).is_ok()
+                    && let Some((chrome_w, chrome_h, scale, _, _)) = pip_chrome_and_scale(hwnd)
                 {
-                    let dpi = GetDpiForWindow(hwnd.0);
-                    let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
-                    // Real non-client frame + GPUI chrome around the video, in physical px.
-                    let chrome_w = (wr.right - wr.left) - (cr.right - cr.left)
-                        + (PAD * 2.0 * scale).round() as i32;
-                    let chrome_h = (wr.bottom - wr.top) - (cr.bottom - cr.top)
-                        + ((BAR_H + PAD) * scale).round() as i32;
                     let rect = &mut *(lparam.0 as *mut RECT);
                     let (l, t, r, b) = constrain_rect_to_aspect(
                         (rect.left, rect.top, rect.right, rect.bottom),
@@ -960,6 +1221,100 @@ unsafe extern "system" fn pip_subclass_proc(
                     *rect = RECT { left: l, top: t, right: r, bottom: b };
                     return LRESULT(1);
                 }
+            }
+            WM_WINDOWPOSCHANGING if lparam.0 != 0 => {
+                let ar = f32::from_bits(PIP_ASPECT_BITS.load(Ordering::Relaxed));
+                if ar > 0.0 && !IsIconic(hwnd).as_bool() {
+                    let wp = &mut *(lparam.0 as *mut WINDOWPOS);
+                    if (wp.flags & SWP_NOSIZE) == SET_WINDOW_POS_FLAGS(0)
+                        && wp.cx > 0
+                        && wp.cy > 0
+                        && let Some((chrome_w, chrome_h, scale, wr, _)) = pip_chrome_and_scale(hwnd)
+                    {
+                        let nomove = (wp.flags & SWP_NOMOVE) != SET_WINDOW_POS_FLAGS(0);
+                        let zone_x = if nomove { wr.left } else { wp.x };
+                        let zone_y = if nomove { wr.top } else { wp.y };
+                        let proposed = RECT {
+                            left: zone_x,
+                            top: zone_y,
+                            right: zone_x + wp.cx,
+                            bottom: zone_y + wp.cy,
+                        };
+                        let mut hmon = MonitorFromRect(&proposed, MONITOR_DEFAULTTONEAREST);
+                        if hmon.is_invalid() {
+                            hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                        }
+                        let mut info = MONITORINFO {
+                            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                            ..Default::default()
+                        };
+                        if GetMonitorInfoW(hmon, &mut info).as_bool() {
+                            let work = info.rcWork;
+                            if let Some((nx, ny, ncx, ncy)) = fit_rect_in_zone_to_aspect(
+                                (zone_x, zone_y, wp.cx, wp.cy),
+                                (work.left, work.top, work.right, work.bottom),
+                                chrome_w,
+                                chrome_h,
+                                ar,
+                                MIN_VIDEO_SIDE * scale,
+                                (24.0 * scale).round() as i32,
+                            ) {
+                                wp.cx = ncx;
+                                wp.cy = ncy;
+                                if !nomove {
+                                    wp.x = nx;
+                                    wp.y = ny;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            WM_SYSCOMMAND if (wparam.0 & 0xFFF0) == SC_MAXIMIZE as usize => {
+                let ar = f32::from_bits(PIP_ASPECT_BITS.load(Ordering::Relaxed));
+                if ar > 0.0
+                    && let Some((chrome_w, chrome_h, scale, _, _)) = pip_chrome_and_scale(hwnd)
+                {
+                    let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    let mut info = MONITORINFO {
+                        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
+                    if GetMonitorInfoW(hmon, &mut info).as_bool() {
+                        let work = info.rcWork;
+                        let zone = (
+                            work.left,
+                            work.top,
+                            work.right - work.left,
+                            work.bottom - work.top,
+                        );
+                        let (nx, ny, ncx, ncy) = fit_rect_in_zone_to_aspect(
+                            zone,
+                            (work.left, work.top, work.right, work.bottom),
+                            chrome_w,
+                            chrome_h,
+                            ar,
+                            MIN_VIDEO_SIDE * scale,
+                            (24.0 * scale).round() as i32,
+                        )
+                        .unwrap_or(zone);
+                        let _ = SetWindowPos(
+                            hwnd,
+                            None,
+                            nx,
+                            ny,
+                            ncx,
+                            ncy,
+                            SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                        return LRESULT(0);
+                    }
+                }
+            }
+            WM_SIZE if wparam.0 != SIZE_MINIMIZED as usize => {
+                let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+                sync_pip_child_hwnd(hwnd);
+                return res;
             }
             WM_NCLBUTTONDBLCLK if wparam.0 == HTCAPTION as usize => return LRESULT(0),
             WM_NCDESTROY => {
@@ -1127,5 +1482,75 @@ mod tests {
         assert!(r - l - cw >= 213);
         // Unknown edge leaves the rect alone.
         assert_eq!(constrain_rect_to_aspect(start, 0, cw, ch, 1.5, 120.0), start);
+    }
+
+    #[test]
+    fn fit_rect_in_zone_preserves_aspect_on_left_right_corner_and_full_snaps() {
+        let work = (0, 0, 1920, 1040);
+        let (cw, ch) = (8, 32);
+        let min_side = 120.0;
+        let tol = 24;
+
+        for ar in [16.0_f32 / 9.0, 9.0 / 16.0] {
+            // Left Half
+            let (nx, ny, ncx, ncy) =
+                fit_rect_in_zone_to_aspect((0, 0, 960, 1040), work, cw, ch, ar, min_side, tol)
+                    .expect("left half snap should adjust");
+            let vid_ar = (ncx - cw) as f32 / (ncy - ch) as f32;
+            assert!((vid_ar - ar).abs() < 0.01, "left half ar {ar}: got {vid_ar}");
+            assert_eq!(nx, 0, "left half should flush left");
+            assert_eq!(ny, (1040 - ncy) / 2, "left half should center vertically");
+
+            // Right Half
+            let (nx, ny, ncx, ncy) =
+                fit_rect_in_zone_to_aspect((960, 0, 960, 1040), work, cw, ch, ar, min_side, tol)
+                    .expect("right half snap should adjust");
+            let vid_ar = (ncx - cw) as f32 / (ncy - ch) as f32;
+            assert!((vid_ar - ar).abs() < 0.01, "right half ar {ar}: got {vid_ar}");
+            assert_eq!(nx + ncx, 1920, "right half should flush right");
+            assert_eq!(ny, (1040 - ncy) / 2, "right half should center vertically");
+
+            // Top-Left Quarter
+            let (nx, ny, ncx, ncy) =
+                fit_rect_in_zone_to_aspect((0, 0, 960, 520), work, cw, ch, ar, min_side, tol)
+                    .expect("top-left snap should adjust");
+            assert!(((ncx - cw) as f32 / (ncy - ch) as f32 - ar).abs() < 0.01);
+            assert_eq!((nx, ny), (0, 0));
+
+            // Top-Right Quarter
+            let (nx, ny, ncx, ncy) =
+                fit_rect_in_zone_to_aspect((960, 0, 960, 520), work, cw, ch, ar, min_side, tol)
+                    .expect("top-right snap should adjust");
+            assert!(((ncx - cw) as f32 / (ncy - ch) as f32 - ar).abs() < 0.01);
+            assert_eq!((nx + ncx, ny), (1920, 0));
+
+            // Bottom-Left Quarter
+            let (nx, ny, ncx, ncy) =
+                fit_rect_in_zone_to_aspect((0, 520, 960, 520), work, cw, ch, ar, min_side, tol)
+                    .expect("bottom-left snap should adjust");
+            assert!(((ncx - cw) as f32 / (ncy - ch) as f32 - ar).abs() < 0.01);
+            assert_eq!((nx, ny + ncy), (0, 1040));
+
+            // Bottom-Right Quarter
+            let (nx, ny, ncx, ncy) =
+                fit_rect_in_zone_to_aspect((960, 520, 960, 520), work, cw, ch, ar, min_side, tol)
+                    .expect("bottom-right snap should adjust");
+            assert!(((ncx - cw) as f32 / (ncy - ch) as f32 - ar).abs() < 0.01);
+            assert_eq!((nx + ncx, ny + ncy), (1920, 1040));
+
+            // Full Work Area
+            let (nx, ny, ncx, ncy) =
+                fit_rect_in_zone_to_aspect((0, 0, 1920, 1040), work, cw, ch, ar, min_side, tol)
+                    .expect("full work snap should adjust");
+            assert!(((ncx - cw) as f32 / (ncy - ch) as f32 - ar).abs() < 0.01);
+            assert_eq!(nx, (1920 - ncx) / 2);
+            assert_eq!(ny, (1040 - ncy) / 2);
+
+            // Already aspect-matched zone returns None
+            assert_eq!(
+                fit_rect_in_zone_to_aspect((nx, ny, ncx, ncy), work, cw, ch, ar, min_side, tol),
+                None
+            );
+        }
     }
 }

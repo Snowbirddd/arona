@@ -709,6 +709,7 @@ fn main() {
         let _ = arona_vpn::gateway_port();
     }
     arona_engine::GPU_BOOST.store(data.gpu_boost, std::sync::atomic::Ordering::Relaxed);
+    arona_engine::set_page_access(data.page_access);
     let oled_font_fix = data.appearance.oled_font_fix.unwrap_or(false);
     arona_engine::OLED_FONT_FIX.store(oled_font_fix, std::sync::atomic::Ordering::Relaxed);
     if reset_appearance {

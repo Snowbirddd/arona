@@ -89,10 +89,6 @@ mod win {
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
     };
-    use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-        TH32CS_SNAPPROCESS,
-    };
     use windows::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_CPU_RATE_CONTROL,
         JOB_OBJECT_CPU_RATE_CONTROL_ENABLE, JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, JOB_OBJECT_LIMIT,
@@ -101,10 +97,8 @@ mod win {
         JobObjectBasicLimitInformation, JobObjectCpuRateControlInformation, SetInformationJobObject,
     };
     use windows::Win32::System::Threading::{
-        BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetCurrentProcessId, GetPriorityClass,
-        GetProcessAffinityMask, NORMAL_PRIORITY_CLASS, OpenProcess, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, QueryFullProcessImageNameW,
-        SetPriorityClass,
+        GetCurrentProcess, GetCurrentProcessId, GetProcessAffinityMask, OpenProcess,
+        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     };
     use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -112,12 +106,6 @@ mod win {
         GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, WS_CAPTION,
     };
     use windows::core::PWSTR;
-
-    #[link(name = "gdi32")]
-    unsafe extern "system" {
-        /// GPU scheduler priority: 1 is below normal, 2 is normal.
-        fn D3DKMTSetProcessSchedulingPriorityClass(process: *mut c_void, class: i32) -> i32;
-    }
 
     fn covers_monitor(hwnd: HWND) -> bool {
         unsafe {
@@ -209,68 +197,6 @@ mod win {
                     &exe_name(pid),
                 );
             game.then_some(hwnd.0 as isize)
-        }
-    }
-
-    /// This process and everything it started (Chromium's GPU, renderer and utility processes).
-    fn own_processes() -> Vec<u32> {
-        let mut pids = vec![unsafe { GetCurrentProcessId() }];
-        let mut all = Vec::new();
-        unsafe {
-            let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-                return pids;
-            };
-            let mut entry = PROCESSENTRY32W {
-                dwSize: size_of::<PROCESSENTRY32W>() as u32,
-                ..Default::default()
-            };
-            let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
-            while more {
-                all.push((entry.th32ProcessID, entry.th32ParentProcessID));
-                more = Process32NextW(snapshot, &mut entry).is_ok();
-            }
-            let _ = CloseHandle(snapshot);
-        }
-        let mut next = 0;
-        while next < pids.len() {
-            let parent = pids[next];
-            for &(pid, ppid) in &all {
-                if ppid == parent && !pids.contains(&pid) {
-                    pids.push(pid);
-                }
-            }
-            next += 1;
-        }
-        pids
-    }
-
-    /// Lowers (or restores) the CPU and GPU priority of all Arona processes.
-    pub fn set_yield(on: bool) {
-        for pid in own_processes() {
-            unsafe {
-                let access = PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION;
-                let Ok(process) = OpenProcess(access, false, pid) else {
-                    continue;
-                };
-                set_priority(process, on);
-                let _ = CloseHandle(process);
-            }
-        }
-    }
-
-    unsafe fn set_priority(process: HANDLE, on: bool) {
-        unsafe {
-            let current = GetPriorityClass(process);
-            // Leave processes Chromium has already put lower than normal for its own reasons.
-            let (from, to, gpu_class) = if on {
-                (NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, 1)
-            } else {
-                (BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, 2)
-            };
-            if current == from.0 {
-                let _ = SetPriorityClass(process, to);
-            }
-            D3DKMTSetProcessSchedulingPriorityClass(process.0, gpu_class);
         }
     }
 
@@ -380,10 +306,7 @@ impl Detector {
 }
 
 #[cfg(windows)]
-pub use win::{apply_cpu_limits, set_yield};
-
-#[cfg(not(windows))]
-pub fn set_yield(_on: bool) {}
+pub use win::apply_cpu_limits;
 
 #[cfg(not(windows))]
 pub fn apply_cpu_limits(_core_limit: u32, _cpu_cap_pct: u8) {}

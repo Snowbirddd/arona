@@ -10,16 +10,16 @@ use cef::*;
 use parking_lot::{Mutex, RwLock};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetParent, SetWindowPos,
-    WS_EX_TOPMOST,
+    DestroyWindow, HWND_TOPMOST, IsIconic, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetParent,
+    SetWindowPos, WS_EX_TOPMOST,
 };
 
 use super::super::{
-    black_tab, CefSharedState, LiveView, PendingPageContextMenu, SendSync, apply_browser_bounds,
+    CefSharedState, LiveView, PARKED, PendingPageContextMenu, SendSync, place_view,
     apply_spellcheck_prefs, cef_str_to_string, cef_userfree_to_string, zoom_factor_to_cef_level,
 };
 use super::ui_handlers::pending_collapse_urls;
-use crate::{WebEvent, WebRect};
+use crate::WebEvent;
 
 wrap_task! {
     struct DestroyBrowserHwndTask {
@@ -225,10 +225,14 @@ wrap_life_span_handler! {
                     browser: SendSync(browser_owned.clone()),
                     init_script: Arc::clone(&self.init_script),
                     current_host: Arc::clone(&self.current_host),
-                    last_bounds: pending.latest_bounds,
-                    last_applied_bounds: pending.latest_bounds,
-                    last_resize_at: None,
-                    resize_flush_scheduled: false,
+                    last_bounds: pending.latest_bounds.or(Some(Default::default())),
+                    // SAFETY: window query only.
+                    window_hidden: unsafe {
+                        IsIconic(HWND(pending.parent_hwnd.load(Ordering::Acquire) as *mut _)).as_bool()
+                    },
+                    applied: PARKED,
+                    placement_queued: false,
+                    parked_at: std::time::Instant::now(),
                 };
                 views_guard.insert(self.tab_id, live);
                 pending
@@ -249,14 +253,7 @@ wrap_life_span_handler! {
                         }
                     }
                 }
-                if let Some((rect, visible)) = pending.latest_bounds {
-                    apply_browser_bounds(&host, rect, visible, None);
-                    if visible {
-                        black_tab::watch(&self.shared, self.tab_id, black_tab::Trigger::Shown);
-                    }
-                } else {
-                    apply_browser_bounds(&host, WebRect::default(), false, None);
-                }
+                place_view(&self.shared, self.tab_id);
                 if pending.pending_muted {
                     host.set_audio_muted(1);
                 }

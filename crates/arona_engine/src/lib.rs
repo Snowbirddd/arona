@@ -5,10 +5,6 @@
 #[cfg(windows)]
 pub mod cef_backend;
 
-/// Set while the sidebar slides: page bounds are applied every frame, not throttled.
-pub static LIVE_RESIZE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Set when applying page bounds is slow (heavy page): the resize throttle is kept even during a slide.
-pub static RESIZE_SLOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Opt-in GPU rasterization / zero-copy switches; read once when CEF builds its command line.
 pub static GPU_BOOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// When true, CEF appends `--disable-lcd-text` to eliminate RGB subpixel color fringing on OLED panels.
@@ -16,7 +12,20 @@ pub static OLED_FONT_FIX: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 
 use std::sync::Arc;
 
+use arona_core::model::PageAccess;
 use arona_core::{AdblockEngine, TabId};
+
+/// How much of each page other programs may read; see `cef_backend::accessibility`. Set before
+/// CEF starts, changes need a restart.
+static PAGE_ACCESS: std::sync::OnceLock<PageAccess> = std::sync::OnceLock::new();
+
+pub fn set_page_access(access: PageAccess) {
+    let _ = PAGE_ACCESS.set(access);
+}
+
+pub(crate) fn page_access() -> PageAccess {
+    PAGE_ACCESS.get().copied().unwrap_or_default()
+}
 
 /// Native parent window handle passed by GPUI (`HasWindowHandle`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,6 +250,13 @@ pub struct SetupChoices {
     pub app_icon: String,
 }
 
+/// Action to take after fetching a page image as PNG bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageImageAction {
+    SaveAsPng,
+    CopyToClipboard,
+}
+
 /// Asynchronous events emitted from the web rendering backend to the UI controller.
 #[derive(Debug, Clone)]
 pub enum WebEvent {
@@ -438,6 +454,12 @@ pub enum WebEvent {
         op: String,
         data: String,
     },
+    PageImageFetched {
+        tab_id: TabId,
+        url: String,
+        action: PageImageAction,
+        png_bytes: Option<Vec<u8>>,
+    },
 }
 
 /// Configuration used when creating a new web rendering view for a tab or popup.
@@ -501,6 +523,12 @@ pub trait WebEngine {
     /// Windows Efficiency mode for Arona and its child processes: `Some(true)` on, `Some(false)` off
     /// (explicit opt-out), `None` leaves it to Windows.
     fn set_efficiency_mode(&self, _mode: Option<bool>) {}
+    /// Game mode: Arona yields CPU and GPU time while a game is on screen.
+    fn set_game_running(&self, _running: bool) {}
+    /// True once if a screen reader was started after Arona, which it can't read whole pages with.
+    fn screen_reader_came_late(&self) -> bool {
+        false
+    }
     fn cancel_download(&self, _cef_id: u32) {}
     fn pause_download(&self, _cef_id: u32) {}
     fn resume_download(&self, _cef_id: u32) {}
@@ -510,6 +538,8 @@ pub trait WebEngine {
     fn dismiss_page_context_menu(&self, _request_id: u64) {}
     fn inspect_element_at(&self, _tab_id: TabId, _x: i32, _y: i32) {}
     fn start_download_url(&self, _tab_id: TabId, _url: &str) {}
+    fn fetch_page_image_png(&self, _tab_id: TabId, _url: &str, _action: PageImageAction) {}
+    fn set_downloads_by_host(&self, _enabled: bool) {}
     /// Applies spell-check prefs (`enabled`, dictionary codes like `en-US`) to every profile.
     fn set_spellcheck(&self, _enabled: bool, _languages: Vec<String>) {}
 

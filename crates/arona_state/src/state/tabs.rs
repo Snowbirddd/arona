@@ -226,6 +226,13 @@ impl BrowserController {
         self.show_toast("GPU boost ".to_owned() + if enabled { "enabled" } else { "disabled" } + " - restart Arona to apply", cx);
         cx.notify();
     }
+    /// How much of each page other programs may read.
+    pub fn set_page_access(&mut self, access: arona_core::model::PageAccess, cx: &mut Context<Self>) {
+        self.data.page_access = access;
+        self.mark_dirty(cx);
+        self.show_toast("Restart Arona to apply", cx);
+        cx.notify();
+    }
     /// `Some(bool)` forces Efficiency mode on/off; `None` lets Windows decide.
     pub fn set_efficiency_mode(&mut self, mode: Option<bool>, cx: &mut Context<Self>) {
         self.data.efficiency_system = mode.is_none();
@@ -326,14 +333,8 @@ impl BrowserController {
     }
 
     fn apply_game_mode(&mut self, running: bool) {
-        let was = std::mem::replace(&mut self.data.game_running, running);
-        if running == was {
-            return;
-        }
-        if running {
-            crate::game_mode::set_yield(true);
-        } else {
-            crate::game_mode::set_yield(false);
+        if std::mem::replace(&mut self.data.game_running, running) != running {
+            self.engine.set_game_running(running);
         }
     }
 
@@ -2100,6 +2101,114 @@ impl BrowserController {
         }
     }
 
+    pub(super) fn apply_tab_volume_script(&self, tab_id: TabId, pct: u8) {
+        if self.engine.is_view_live(tab_id) {
+            let factor = (pct.min(100) as f32) / 100.0;
+            let js = format!(
+                "if(window.__aronaSetVolume){{window.__aronaSetVolume({factor:.3});}}else{{document.querySelectorAll('video,audio').forEach(function(e){{e.volume={factor:.3};}});}}"
+            );
+            self.engine.execute_script(tab_id, &js);
+        }
+    }
+
+    pub fn set_tab_volume(&mut self, tab_id: TabId, pct: u8, cx: &mut Context<Self>) {
+        let pct = pct.min(100);
+        let Some(tab) = self.data.tabs.get_mut(&tab_id) else {
+            return;
+        };
+        tab.volume_pct = Some(pct);
+        if pct > 0 && tab.is_muted {
+            tab.is_muted = false;
+            self.engine.set_muted(tab_id, false);
+        }
+        self.apply_tab_volume_script(tab_id, pct);
+        cx.notify();
+    }
+
+    pub fn set_video_controls_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.data.video_controls_enabled = enabled;
+        self.save_now();
+        let targets: Vec<(TabId, String)> = self
+            .data
+            .tabs
+            .values()
+            .filter(|t| self.engine.has_view(t.id))
+            .map(|t| (t.id, t.url.clone()))
+            .collect();
+        for (tid, url) in targets {
+            let key = self.init_script_source_key(&url);
+            let init_js = self.build_init_script_for_url(&url);
+            self.engine.update_init_script(tid, &init_js);
+            self.tab_init_script_hashes.insert(tid, key);
+        }
+        cx.notify();
+    }
+
+    pub fn set_downloads_by_host(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.data.downloads_by_host = enabled;
+        self.engine.set_downloads_by_host(enabled);
+        self.save_now();
+        cx.notify();
+    }
+
+    pub fn copy_image_file_to_clipboard(&mut self, path: &str, cx: &mut Context<Self>) {
+        const MAX_CLIPBOARD_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
+        let Ok(meta) = std::fs::metadata(path) else {
+            self.show_toast("Could not read image file", cx);
+            return;
+        };
+        if !meta.is_file() || meta.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+            self.show_toast("Could not read image file", cx);
+            return;
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            self.show_toast("Could not read image file", cx);
+            return;
+        };
+        let Some(format) = image_format_for_file(path, &bytes) else {
+            self.show_toast("Could not read image file", cx);
+            return;
+        };
+        self.write_image_to_clipboard(format, bytes, cx);
+    }
+
+    pub(crate) fn copy_png_bytes_to_clipboard(&mut self, png_bytes: Vec<u8>, cx: &mut Context<Self>) {
+        self.write_image_to_clipboard(ImageFormat::Png, png_bytes, cx);
+    }
+
+    fn write_image_to_clipboard(
+        &mut self,
+        format: ImageFormat,
+        bytes: Vec<u8>,
+        cx: &mut Context<Self>,
+    ) {
+        let img = Image::from_bytes(format, bytes.clone());
+        #[cfg(windows)]
+        {
+            let mut wrote_win32 = false;
+            if let Ok(render_img) = img.to_image_data(cx.svg_renderer())
+                && let Some(bgra) = render_img.as_bytes(0)
+            {
+                let size = render_img.size(0);
+                let w = size.width.0.max(0) as u32;
+                let h = size.height.0.max(0) as u32;
+                let dib = build_dib_from_bgra(w, h, bgra);
+                if !dib.is_empty() {
+                    let png = (format == ImageFormat::Png).then_some(bytes.as_slice());
+                    wrote_win32 = write_image_clipboard_win32(&dib, png);
+                }
+            }
+            if !wrote_win32 {
+                cx.write_to_clipboard(ClipboardItem::new_image(&img));
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            cx.write_to_clipboard(ClipboardItem::new_image(&img));
+        }
+        self.show_toast("Copied image to clipboard", cx);
+    }
+
     pub(super) fn schedule_zoom_badge_hide(&mut self, delay: Duration, cx: &mut Context<Self>) {
         self.zoom_badge_seq = self.zoom_badge_seq.wrapping_add(1);
         let seq = self.zoom_badge_seq;
@@ -2818,4 +2927,136 @@ fn first_run_setup_url() -> Option<String> {
     let s = canon.to_string_lossy().replace('\\', "/");
     let s = s.strip_prefix("//?/").unwrap_or(&s).replace(' ', "%20");
     Some(format!("file:///{s}"))
+}
+
+fn image_format_for_file(path: &str, bytes: &[u8]) -> Option<ImageFormat> {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("png") => return Some(ImageFormat::Png),
+        Some("jpg" | "jpeg") => return Some(ImageFormat::Jpeg),
+        Some("webp") => return Some(ImageFormat::Webp),
+        Some("gif") => return Some(ImageFormat::Gif),
+        Some("bmp") => return Some(ImageFormat::Bmp),
+        Some("ico") => return Some(ImageFormat::Ico),
+        Some("tif" | "tiff") => return Some(ImageFormat::Tiff),
+        _ => {}
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(ImageFormat::Png)
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some(ImageFormat::Jpeg)
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(ImageFormat::Webp)
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(ImageFormat::Gif)
+    } else if bytes.starts_with(b"BM") {
+        Some(ImageFormat::Bmp)
+    } else if bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+        Some(ImageFormat::Ico)
+    } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+        Some(ImageFormat::Tiff)
+    } else {
+        None
+    }
+}
+
+fn build_dib_from_bgra(w: u32, h: u32, bgra: &[u8]) -> Vec<u8> {
+    let Some(row_bytes) = (w as usize).checked_mul(4) else {
+        return Vec::new();
+    };
+    let Some(pixel_bytes) = row_bytes.checked_mul(h as usize) else {
+        return Vec::new();
+    };
+    if w == 0 || h == 0 || bgra.len() < pixel_bytes {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(40 + pixel_bytes);
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(w as i32).to_le_bytes());
+    out.extend_from_slice(&(h as i32).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
+    out.extend_from_slice(&0i32.to_le_bytes());
+    out.extend_from_slice(&0i32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    for y in (0..h as usize).rev() {
+        let start = y * row_bytes;
+        out.extend_from_slice(&bgra[start..start + row_bytes]);
+    }
+    out
+}
+
+#[cfg(windows)]
+fn write_image_clipboard_win32(dib: &[u8], png: Option<&[u8]>) -> bool {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows::core::w;
+    const CF_DIB: u32 = 8;
+
+    unsafe fn put(format: u32, bytes: &[u8]) -> bool {
+        if format == 0 || bytes.is_empty() {
+            return false;
+        }
+        unsafe {
+            let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, bytes.len()) else {
+                return false;
+            };
+            let ptr = GlobalLock(mem) as *mut u8;
+            if ptr.is_null() {
+                let _ = GlobalFree(Some(mem));
+                return false;
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+            let _ = GlobalUnlock(mem);
+            if SetClipboardData(format, Some(HANDLE(mem.0))).is_ok() {
+                true
+            } else {
+                let _ = GlobalFree(Some(mem));
+                false
+            }
+        }
+    }
+
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let dib_ok = put(CF_DIB, dib);
+        let png_ok = png.is_some_and(|p| put(RegisterClipboardFormatW(w!("PNG")), p));
+        let _ = CloseClipboard();
+        dib_ok || png_ok
+    }
+}
+
+#[cfg(test)]
+mod dib_tests {
+    use super::build_dib_from_bgra;
+
+    #[test]
+    fn build_dib_from_bgra_writes_header_and_flips_rows_bottom_up() {
+        let row0 = [1u8, 2, 3, 255, 4, 5, 6, 255];
+        let row1 = [7u8, 8, 9, 255, 10, 11, 12, 255];
+        let mut pixels = Vec::with_capacity(16);
+        pixels.extend_from_slice(&row0);
+        pixels.extend_from_slice(&row1);
+
+        let dib = build_dib_from_bgra(2, 2, &pixels);
+        assert_eq!(dib.len(), 40 + 16);
+        assert_eq!(u32::from_le_bytes(dib[0..4].try_into().unwrap()), 40);
+        assert_eq!(i32::from_le_bytes(dib[4..8].try_into().unwrap()), 2);
+        assert_eq!(i32::from_le_bytes(dib[8..12].try_into().unwrap()), 2);
+        assert_eq!(u16::from_le_bytes(dib[14..16].try_into().unwrap()), 32);
+        assert_eq!(&dib[40..48], &row1);
+        assert_eq!(&dib[48..56], &row0);
+    }
 }

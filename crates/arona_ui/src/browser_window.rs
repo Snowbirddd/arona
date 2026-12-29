@@ -406,6 +406,10 @@ impl BrowserWindow {
             });
             if !active {
                 arona_ui_kit::win_util::sync_hover_link_pill(window, None, 0, 0, 0, 0.0);
+            } else if this.controller.read(cx).engine.screen_reader_came_late() {
+                this.controller.update(cx, |ctrl, cx| {
+                    ctrl.show_toast("Restart Arona so your screen reader can read whole pages", cx);
+                });
             }
             this.window_minimized = minimized;
             if active && !minimized {

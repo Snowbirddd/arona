@@ -7,7 +7,7 @@ mod lifecycle;
 #[path = "handlers/network.rs"]
 mod network;
 #[path = "handlers/ui_handlers.rs"]
-mod ui_handlers;
+pub(super) mod ui_handlers;
 
 pub(super) use app::AronaCefApp;
 pub(super) use network::AronaRequestContextHandler;

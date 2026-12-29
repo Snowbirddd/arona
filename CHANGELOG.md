@@ -1,12 +1,35 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
+### New Features
 - **Favorites layout:** New grid in Settings > Appearance that shows your favorites as in the sidebar. Drag icons to arrange them, and click a square to set how many favorites a row holds.
 - **Zendia-Like style:** New browser style in Settings > Appearance, modelled on the sidebar of [Zendia](https://github.com/Planckify-Labs/zendia-desktop): folders on cards, a round address field, up to four favorites per row, and soft plates instead of accent outlines.
+- **Video controls:** Point at a video to change its speed, step through it frame by frame, or save the current frame as a picture (where the site allows it). Keys: S slower, D faster, R switches between normal and your last speed, comma and period step one frame (YouTube keeps its own keys for that). On by default, can be turned off in Settings > General.
+- **Volume per tab:** The mini player in the sidebar has a volume slider that only affects its own tab.
+- **Copy and save pictures:** Right-click a picture to copy it or to save it as PNG, whatever format the site uses. Finished picture downloads have a Copy Image button, too.
+- **Downloads by website:** New option in Settings > General that saves downloads into one folder per website. Off by default.
+
+### Improvements
+- **Picture-in-picture:** The video always fills the player, also while you resize it. Snapping the player to a screen edge or corner, or maximizing it, keeps the video's shape. When a site moves on to the next video, the player follows and keeps the width you chose.
 - **Saved logins menu:** Opens directly below the login field it was called from, or above it when there is no room, instead of in the top right corner. Also with Ctrl+Shift+L.
 - **Pop-out windows:** Ctrl+Shift+L and right-click menus in a popped-out tab now belong to that window, not the main one.
 - **New Folder** is now also in the space's right-click menu, and you can drag a tab to the top of an empty list to pin it.
+
+### Performance
+- **Hidden pages rest:** Tabs you can't see and minimized windows are now really paused. Before, they kept drawing at full speed, and an animated page could take most of a processor core. Sound, downloads and picture-in-picture keep running. As in other browsers, sites notice when you leave their tab, so a few may pause their video.
+- **Faster new sites:** Opening another site no longer has to wait for a new process, which was noticeable from about eight open sites.
+- **Smoother switching:** Arona's window no longer waits for a loading page when you switch or resize tabs.
+- **Faster YouTube:** Video pages are shown while they load instead of only once they are complete, and ad data that used to slip through is now removed.
+- **Page access for other programs:** Input methods and similar tools made Arona describe every page in full, which could take longer than loading it. They now get the visible part. Screen readers still get everything; if you start one later, Arona asks for a restart. Can be changed in Settings > Performance.
+- **Efficiency mode** only slows Arona down while you use another program, no longer while you use Arona itself.
+- **Game mode** now also covers pages that open while a game is running.
+- **Gemini switched off:** Chromium prepared every page for Gemini in the background, although Arona doesn't have it. Two checks that contacted Google at every start are off as well.
+
+### Fixes
+- Switching tabs quickly while a page was loading could leave a tab black.
+- Efficiency mode also slowed down apps opened from a link, such as Discord or Zoom.
+- Updated `adblock` to 0.14 and other packages.
 
 ## 0.4.8
 

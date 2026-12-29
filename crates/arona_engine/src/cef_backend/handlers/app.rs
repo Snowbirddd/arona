@@ -9,6 +9,7 @@ use arona_core::url_util::{extract_host, is_web_url};
 use cef::*;
 use parking_lot::Mutex;
 
+use super::super::accessibility::{self, Description};
 use super::super::{CEF_STARTUP_EXT_DIRS, cef_str_to_string, cef_userfree_to_string};
 
 pub(super) const BRIDGE_MSG_NAME: &str = "arona_bridge";
@@ -20,11 +21,14 @@ const BASE_ENABLED_FEATURES: &str = "OverlayScrollbar,FluentOverlayScrollbar,\
 
 // CalculateNativeWinOcclusion: it wrongly decides embedded page windows are covered and stops
 // drawing them, leaving a black page until a click or resize.
+// Glic (Gemini) has every page read out for it, 30-40 ms each. AimEnabled asks Google at every start
+// whether "AI Mode" is available, NetworkTimeServiceQuerying asks it for the time.
 const BASE_DISABLED_FEATURES: &str = "CalculateNativeWinOcclusion,AutofillServerCommunication,OptimizationHints,MediaRouter,\
     PasswordManagerOnboarding,SegmentationPlatform,\
     OptimizationGuideModelDownloading,OptimizationTargetPrediction,PrivacySandboxSettings4,\
     InterestFeedV2,SafeBrowsing,Translate,LensStandalone,SpeechSynthesis,\
-    CompressionDictionaryTransport";
+    CompressionDictionaryTransport,\
+    Glic,AimEnabled,NetworkTimeServiceQuerying";
 
 static RENDERER_PENDING_SCRIPTLETS: OnceLock<Mutex<HashMap<i32, (String, String)>>> =
     OnceLock::new();
@@ -327,6 +331,17 @@ pub(super) const HOVER_LINK_JS: &str = r#"(() => {
   window.addEventListener('mouseout', (e) => { if (!e.relatedTarget) send(''); }, { passive: true, capture: true });
   window.addEventListener('blur', () => send(''), { passive: true });
   window.addEventListener('scroll', () => send(''), { passive: true, capture: true });
+  // Arona pauses hidden tabs. If this one keeps running anyway, it wants to know (`page_is_running`).
+  // The delay leaves out the moment in which Arona itself wakes a page to pause it.
+  let timer = 0;
+  const running = () => {
+    clearTimeout(timer);
+    timer = document.hidden ? 0 : setTimeout(() => {
+      try { window.chrome.webview.postMessage('{"type":"page_running"}'); } catch (_) {}
+    }, 150);
+  };
+  document.addEventListener('visibilitychange', running);
+  running();
 })();"#;
 
 pub(super) fn build_document_start_bundle(adblock: &AdblockEngine, url: &str) -> String {
@@ -557,12 +572,16 @@ wrap_app! {
     impl App {
         fn on_before_command_line_processing(
             &self,
-            _process_type: Option<&CefString>,
+            process_type: Option<&CefString>,
             command_line: Option<&mut CommandLine>,
         ) {
             let Some(cmd) = command_line else {
                 return;
             };
+            // Chromium passes on to its child processes what they need.
+            if process_type.is_some_and(|t| !cef_str_to_string(t).is_empty()) {
+                return;
+            }
             // Strictly disable background networking, telemetry, pings, first-run work, and built-in autofill popups.
             cmd.append_switch(Some(&CefString::from("no-first-run")));
             // Always-on local gateway: direct when the built-in VPN is off, tunnelled when on.
@@ -600,19 +619,25 @@ wrap_app! {
             if crate::OLED_FONT_FIX.load(std::sync::atomic::Ordering::Relaxed) {
                 cmd.append_switch(Some(&CefString::from("disable-lcd-text")));
             }
-            let enabled_features = format!(
+            let mut enabled_features = format!(
                 "{BASE_ENABLED_FEATURES},RunVideoCaptureServiceInBrowserProcess,ParallelDownloading"
             );
+            match accessibility::description() {
+                Description::OnRequest => {}
+                Description::OnScreen => enabled_features.push_str(",AccessibilityOnScreenAXMode"),
+                Description::Never => {
+                    let off = CefString::from("disable-platform-accessibility-integration");
+                    cmd.append_switch(Some(&off));
+                }
+            }
             cmd.append_switch_with_value(
                 Some(&CefString::from("enable-features")),
                 Some(&CefString::from(enabled_features.as_str())),
             );
 
+            // No `renderer-process-limit`: at the limit Chromium keeps no page process in reserve, and
+            // every new site waits ~30 ms for one to start. Back/forward pages alone reach 8.
             cmd.append_switch(Some(&CefString::from("process-per-site")));
-            cmd.append_switch_with_value(
-                Some(&CefString::from("renderer-process-limit")),
-                Some(&CefString::from("8")),
-            );
             cmd.append_switch_with_value(
                 Some(&CefString::from("js-flags")),
                 Some(&CefString::from("--max-old-space-size=1024")),
@@ -620,13 +645,7 @@ wrap_app! {
             cmd.append_switch(Some(&CefString::from("disable-unsafe-swiftshader")));
 
             // Load enabled Arona extensions natively into Chromium's MV3 runtime on browser startup.
-            let is_browser_process = _process_type
-                .map(cef_str_to_string)
-                .unwrap_or_default()
-                .is_empty();
-            let startup_ext_dirs = CEF_STARTUP_EXT_DIRS
-                .get()
-                .filter(|dirs| is_browser_process && !dirs.is_empty());
+            let startup_ext_dirs = CEF_STARTUP_EXT_DIRS.get().filter(|dirs| !dirs.is_empty());
             // `--load-extension` is only re-enabled when Arona itself passes extensions.
             let disabled_features: Cow<'static, str> = if startup_ext_dirs.is_some() {
                 Cow::Owned(format!(

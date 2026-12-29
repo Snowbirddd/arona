@@ -1,8 +1,9 @@
-//! Native CEF [`ResponseFilter`] for streaming body pruning of HLS SSAI ads and VAST/VMAP XML.
+//! Native CEF [`ResponseFilter`] for streaming body pruning of HLS SSAI ads, VAST/VMAP XML and
+//! YouTube's ad data.
 //!
 //! Operates strictly on bounded text/manifest responses (hard 2 MB memory cap; any response
 //! exceeding 2 MB immediately transitions to unmodified pass-through) and never attaches to
-//! binary media, image, or font MIME types.
+//! binary media, image, or font MIME types. YouTube pages are streamed, see [`HtmlPruner`].
 
 use std::sync::Arc;
 
@@ -486,35 +487,108 @@ fn transform_body(mode: BodyPruneMode, bytes: &[u8]) -> Vec<u8> {
         BodyPruneMode::HlsPlaylist => prune_m3u8(bytes),
         BodyPruneMode::VastVmapXml => prune_vast_vmap_xml(bytes),
         BodyPruneMode::YoutubeAdJson => prune_youtube_ad_json(bytes),
-        BodyPruneMode::YoutubeHtml => prune_youtube_html(bytes),
+        // Streamed instead, see `HtmlPruner`.
+        BodyPruneMode::YoutubeHtml => bytes.to_vec(),
     }
 }
 
-/// Strips ad keys from the inline `var ytInitialPlayerResponse = {...};` JSON embedded in
-/// YouTube HTML responses before the browser parses or executes page scripts (uBO `##^` style).
-fn prune_youtube_html(bytes: &[u8]) -> Vec<u8> {
-    const MARKER: &str = "var ytInitialPlayerResponse = ";
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return bytes.to_vec();
-    };
-    let Some(pos) = text.find(MARKER) else {
-        return bytes.to_vec();
-    };
-    let json_start = pos + MARKER.len();
-    let Some(rel_end) = text[json_start..].find(";</script>") else {
-        return bytes.to_vec();
-    };
-    let json_end = json_start + rel_end;
-    let orig_json = &text[json_start..json_end];
-    let pruned_json = prune_youtube_ad_json(orig_json.as_bytes());
-    if pruned_json == orig_json.as_bytes() {
-        return bytes.to_vec();
+/// Strips the ad keys from the player data inside a YouTube page (uBO `##^` style) before the page's
+/// scripts can read them. Everything else passes through as it arrives: the browser needs the head
+/// of the page early, long before the last byte.
+#[derive(Default)]
+struct HtmlPruner {
+    stage: HtmlStage,
+    /// Not passed on yet: the last bytes, in case the marker starts in them, or the player data.
+    held: Vec<u8>,
+}
+
+#[derive(Default)]
+enum HtmlStage {
+    #[default]
+    BeforeData,
+    InData(JsonObject),
+    AfterData,
+}
+
+/// Position in a JSON object that arrives in pieces.
+#[derive(Default)]
+struct JsonObject {
+    depth: usize,
+    in_string: bool,
+    escaped: bool,
+}
+
+impl JsonObject {
+    /// Index just past the closing brace, if it is in `bytes`. `Some(0)` if no object starts here.
+    fn end(&mut self, bytes: &[u8]) -> Option<usize> {
+        for (i, &b) in bytes.iter().enumerate() {
+            if self.in_string {
+                match b {
+                    _ if self.escaped => self.escaped = false,
+                    b'\\' => self.escaped = true,
+                    b'"' => self.in_string = false,
+                    _ => {}
+                }
+                continue;
+            }
+            match b {
+                b'"' if self.depth > 0 => self.in_string = true,
+                b'{' => self.depth += 1,
+                b'}' if self.depth > 1 => self.depth -= 1,
+                b'}' if self.depth == 1 => return Some(i + 1),
+                _ if self.depth == 0 => return Some(0),
+                _ => {}
+            }
+        }
+        None
     }
-    let mut out = Vec::with_capacity(bytes.len());
-    out.extend_from_slice(&bytes[..json_start]);
-    out.extend_from_slice(&pruned_json);
-    out.extend_from_slice(&bytes[json_end..]);
-    out
+}
+
+impl HtmlPruner {
+    const MARKER: &[u8] = b"var ytInitialPlayerResponse = ";
+
+    fn push(&mut self, input: &[u8], out: &mut Vec<u8>) {
+        match &mut self.stage {
+            HtmlStage::BeforeData => {
+                self.held.extend_from_slice(input);
+                let len = Self::MARKER.len();
+                let found = self.held.windows(len).position(|w| w[0] == b'v' && w == Self::MARKER);
+                match found {
+                    Some(at) => {
+                        let rest = self.held.split_off(at + len);
+                        out.append(&mut self.held);
+                        self.stage = HtmlStage::InData(JsonObject::default());
+                        self.push(&rest, out);
+                    }
+                    None => {
+                        let safe = self.held.len().saturating_sub(len - 1);
+                        out.extend(self.held.drain(..safe));
+                    }
+                }
+            }
+            HtmlStage::InData(object) => match object.end(input) {
+                Some(end) => {
+                    self.held.extend_from_slice(&input[..end]);
+                    out.extend(prune_youtube_ad_json(&std::mem::take(&mut self.held)));
+                    out.extend_from_slice(&input[end..]);
+                    self.stage = HtmlStage::AfterData;
+                }
+                None if self.held.len() + input.len() > MAX_FILTER_BYTES => {
+                    out.append(&mut self.held);
+                    out.extend_from_slice(input);
+                    self.stage = HtmlStage::AfterData;
+                }
+                None => self.held.extend_from_slice(input),
+            },
+            HtmlStage::AfterData => out.extend_from_slice(input),
+        }
+    }
+
+    /// The page is complete: whatever is still held goes out as it is.
+    fn finish(&mut self, out: &mut Vec<u8>) {
+        out.append(&mut self.held);
+        self.stage = HtmlStage::AfterData;
+    }
 }
 
 /// Removes top-level YouTube ad payload keys from `youtubei/v1/{player,next}` JSON responses
@@ -548,6 +622,8 @@ enum FilterState {
     Buffering { buf: Vec<u8> },
     Passthrough { buf: Vec<u8>, offset: usize },
     Draining { transformed: Vec<u8>, offset: usize },
+    /// `out` is ready to be passed on, from `offset`.
+    Streaming { pruner: HtmlPruner, out: Vec<u8>, offset: usize },
     Done,
 }
 
@@ -556,6 +632,10 @@ pub(super) struct BodyPruneFilterCore {
     mode: BodyPruneMode,
     max_bytes: usize,
     state: FilterState,
+    /// The last call filled CEF's whole output buffer.
+    filled: bool,
+    /// The response has arrived completely.
+    ended: bool,
 }
 
 impl BodyPruneFilterCore {
@@ -567,7 +647,14 @@ impl BodyPruneFilterCore {
         Self {
             mode,
             max_bytes,
-            state: FilterState::Buffering { buf: Vec::new() },
+            filled: false,
+            ended: false,
+            state: match mode {
+                BodyPruneMode::YoutubeHtml => {
+                    FilterState::Streaming { pruner: HtmlPruner::default(), out: Vec::new(), offset: 0 }
+                }
+                _ => FilterState::Buffering { buf: Vec::new() },
+            },
         }
     }
 
@@ -579,7 +666,16 @@ impl BodyPruneFilterCore {
     ) -> (usize, usize, ResponseFilterStatus) {
         let in_slice = data_in.unwrap_or(&[]);
         let out_buf = data_out.unwrap_or(&mut []);
+        // No input means the response is complete, unless the last call filled the output buffer:
+        // then CEF only comes back for the rest, and more input may follow.
+        self.ended |= in_slice.is_empty() && !self.filled;
+        let size = out_buf.len();
+        let result = self.step(in_slice, out_buf);
+        self.filled = size > 0 && result.1 == size;
+        result
+    }
 
+    fn step(&mut self, in_slice: &[u8], out_buf: &mut [u8]) -> (usize, usize, ResponseFilterStatus) {
         if let FilterState::Buffering { buf } = &mut self.state {
             if !in_slice.is_empty() {
                 if buf.len().saturating_add(in_slice.len()) <= self.max_bytes {
@@ -603,6 +699,26 @@ impl BodyPruneFilterCore {
 
         match &mut self.state {
             FilterState::Buffering { .. } => unreachable!(),
+            FilterState::Streaming { pruner, out, offset } => {
+                if self.ended {
+                    pruner.finish(out);
+                } else {
+                    pruner.push(in_slice, out);
+                }
+                let n = (out.len() - *offset).min(out_buf.len());
+                out_buf[..n].copy_from_slice(&out[*offset..*offset + n]);
+                *offset += n;
+                if *offset < out.len() {
+                    return (in_slice.len(), n, ResponseFilterStatus::NEED_MORE_DATA);
+                }
+                out.clear();
+                *offset = 0;
+                if self.ended {
+                    self.state = FilterState::Done;
+                    return (0, n, ResponseFilterStatus::DONE);
+                }
+                (in_slice.len(), n, ResponseFilterStatus::NEED_MORE_DATA)
+            }
             FilterState::Passthrough { buf, offset } => {
                 let mut written = 0;
                 if *offset < buf.len() && !out_buf.is_empty() {
@@ -625,7 +741,7 @@ impl BodyPruneFilterCore {
                     written += n;
                 }
 
-                if in_slice.is_empty() && *offset >= buf.len() {
+                if self.ended && *offset >= buf.len() {
                     self.state = FilterState::Done;
                     (0, written, ResponseFilterStatus::DONE)
                 } else {
@@ -693,44 +809,51 @@ pub(super) fn create_body_prune_filter(mode: BodyPruneMode) -> ResponseFilter {
 mod tests {
     use super::*;
 
+    /// Feeds a response through the way CEF does (`ResponseFilterWrapper::Filter` and `Drain`), with
+    /// `in_chunk` bytes arriving at a time and an output buffer of `buffer` bytes.
     fn run_streaming(
         mode: BodyPruneMode,
         max_bytes: usize,
         input: &[u8],
         in_chunk: usize,
-        out_chunk: usize,
+        buffer: usize,
     ) -> Vec<u8> {
         let mut core = BodyPruneFilterCore::with_max_bytes(mode, max_bytes);
         let mut output = Vec::new();
-        let mut pos = 0;
-
-        // Feed input chunks until all input is consumed.
-        while pos < input.len() {
-            let end = (pos + in_chunk).min(input.len());
-            let slice = &input[pos..end];
-            let mut out_buf = vec![0u8; out_chunk];
-            let (read, written, status) = core.filter_chunk(Some(slice), Some(&mut out_buf));
-            output.extend_from_slice(&out_buf[..written]);
-            pos += read;
-            assert_eq!(status, ResponseFilterStatus::NEED_MORE_DATA);
-            assert!(
-                read > 0 || written > 0,
-                "filter made no progress at pos={pos}"
-            );
-        }
-
-        // Signal EOF (`None`) and drain until `DONE`.
-        for _ in 0..10_000 {
-            let mut out_buf = vec![0u8; out_chunk];
-            let (read, written, status) = core.filter_chunk(None, Some(&mut out_buf));
-            assert_eq!(read, 0);
-            output.extend_from_slice(&out_buf[..written]);
-            if status == ResponseFilterStatus::DONE {
-                return output;
+        let min_space = (buffer / 64).max(1);
+        let mut feed = |mut data: &[u8]| -> ResponseFilterStatus {
+            let mut offset = 0;
+            loop {
+                let mut out = vec![0u8; buffer - offset];
+                let (read, written, status) =
+                    core.filter_chunk((!data.is_empty()).then_some(data), Some(&mut out));
+                assert!(read <= data.len() && written <= out.len());
+                assert!(written > 0 || read == data.len(), "all input must be read if nothing is written");
+                output.extend_from_slice(&out[..written]);
+                offset += written;
+                if offset > buffer - min_space {
+                    offset = 0;
+                }
+                if read < data.len() {
+                    data = &data[read..];
+                    continue;
+                }
+                data = &[];
+                if written == out.len() && status == ResponseFilterStatus::NEED_MORE_DATA {
+                    continue;
+                }
+                return status;
             }
-            assert!(written > 0, "draining made no progress");
+        };
+        let mut status = ResponseFilterStatus::NEED_MORE_DATA;
+        for chunk in input.chunks(in_chunk) {
+            status = feed(chunk);
         }
-        panic!("filter did not reach DONE");
+        if status == ResponseFilterStatus::NEED_MORE_DATA {
+            status = feed(&[]);
+        }
+        assert_eq!(status, ResponseFilterStatus::DONE, "CEF would report a failed load");
+        output
     }
 
     #[test]
@@ -784,16 +907,44 @@ mod tests {
     }
 
     #[test]
-    fn youtube_html_prunes_inline_initial_player_response() {
-        let html = br#"<html><script>var ytInitialPlayerResponse = {"videoDetails":{"videoId":"abc"},"adPlacements":[{"a":1}],"playerAds":[{"b":2}]};</script><body>ok</body></html>"#;
-        let out = String::from_utf8(prune_youtube_html(html)).unwrap();
-        assert!(!out.contains("adPlacements"));
-        assert!(!out.contains("playerAds"));
-        assert!(out.contains("\"videoId\":\"abc\""));
-        assert!(out.contains("<body>ok</body>"));
+    fn youtube_html_loses_only_its_ad_data_however_it_is_cut() {
+        // As YouTube sends it: braces and quotes inside strings, and more code after the object.
+        let data = r#"{"videoDetails":{"title":"a } \\\" { b"},"adPlacements":[{"a":{"b":1}}],"playerAds":[2]}"#;
+        let after = r#";var meta = document.createElement('meta'); x = {};</script><body>ok</body>"#;
+        let head = "<html><head><script src=base.js></script><script>var ytInitialPlayerResponse = ";
+        let page = format!("{head}{data}{after}");
+        for (in_chunk, out_chunk) in [(1, 7), (5, 3), (29, 64), (64, 1), (4096, 4096), (4096, 10)] {
+            let out = run_streaming(BodyPruneMode::YoutubeHtml, 0, page.as_bytes(), in_chunk, out_chunk);
+            let out = String::from_utf8(out).unwrap();
+            let kept = out.strip_prefix(head).and_then(|o| o.strip_suffix(after)).expect("page around it changed");
+            let kept: serde_json::Value = serde_json::from_str(kept).unwrap();
+            assert_eq!(kept["videoDetails"]["title"], r#"a } \" { b"#);
+            assert!(kept.get("adPlacements").is_none() && kept.get("playerAds").is_none());
+        }
+        // Nothing to strip, no object, never finished: the page arrives unchanged.
+        for same in [
+            "<html><script>var other = 1;</script></html>".to_owned(),
+            format!("{head}null;</script>"),
+            format!("{head}{}", &data[..40]),
+            format!("{head}{{\"videoDetails\":1}}{after}"),
+            "var ytInitialPlayer".to_owned(),
+            String::new(),
+        ] {
+            for in_chunk in [1, 13, 4096] {
+                let out = run_streaming(BodyPruneMode::YoutubeHtml, 0, same.as_bytes(), in_chunk, 32);
+                assert_eq!(String::from_utf8(out).unwrap(), same);
+            }
+        }
+    }
 
-        let clean = b"<html><script>var other = 1;</script></html>";
-        assert_eq!(prune_youtube_html(clean), clean);
+    #[test]
+    fn youtube_html_does_not_wait_for_the_whole_page() {
+        let mut core = BodyPruneFilterCore::new(BodyPruneMode::YoutubeHtml);
+        let head = [b'x'; 1000];
+        let mut out = [0u8; 4096];
+        let (read, written, status) = core.filter_chunk(Some(&head), Some(&mut out));
+        assert_eq!((read, status), (1000, ResponseFilterStatus::NEED_MORE_DATA));
+        assert!(written > 1000 - HtmlPruner::MARKER.len(), "only {written} of 1000 bytes came through");
     }
 
     #[test]
@@ -926,6 +1077,24 @@ https://cdn.example.com/content/seg3.ts\r\n\
 
         // Verify the real constant is strictly 2 MB.
         assert_eq!(MAX_FILTER_BYTES, 2 * 1024 * 1024);
+    }
+
+    #[test]
+    fn big_responses_arrive_complete() {
+        // Larger than CEF's 64 KB output buffer, so it comes back for the rest in between.
+        let xml = format!("<rss>{}</rss>", "<item>text</item>".repeat(20_000));
+        let page = format!("<html>{}</html>", "<p>text</p>".repeat(30_000));
+        for in_chunk in [1000, 65_536, 200_000] {
+            for (mode, cap, body) in [
+                (BodyPruneMode::VastVmapXml, 100_000, &xml),
+                (BodyPruneMode::VastVmapXml, MAX_FILTER_BYTES, &xml),
+                (BodyPruneMode::YoutubeHtml, 0, &page),
+            ] {
+                let out = run_streaming(mode, cap, body.as_bytes(), in_chunk, 65_536);
+                assert_eq!(out.len(), body.len(), "{mode:?}, {in_chunk} bytes at a time");
+                assert_eq!(out, body.as_bytes());
+            }
+        }
     }
 
     #[test]

@@ -14,8 +14,7 @@ use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
 use windows::Win32::UI::WindowsAndMessaging::{
     GA_PARENT, GW_CHILD, GWL_STYLE, GetAncestor, GetClientRect, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    IsChild, IsIconic, IsWindowVisible, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos,
-    ShowWindow, WS_VISIBLE, WindowFromPoint,
+    IsChild, IsIconic, IsWindowVisible, WS_VISIBLE, WindowFromPoint,
 };
 
 use super::CefSharedState;
@@ -122,18 +121,16 @@ fn run(rx: mpsc::Receiver<Check>) {
     }
 }
 
-/// The page's browser and size, if Arona currently shows it.
-fn shown_view(shared: &CefSharedState, tab_id: TabId) -> Option<(Browser, (i32, i32))> {
+/// The page's browser, if Arona currently shows it.
+fn shown_view(shared: &CefSharedState, tab_id: TabId) -> Option<Browser> {
     let views = shared.views.lock();
     let live = views.get(&tab_id)?;
-    let (rect, visible) = live.last_bounds?;
-    (visible && rect.width > 0 && rect.height > 0)
-        .then(|| (live.browser.0.clone(), (rect.width, rect.height)))
+    live.wanted_placement()?.1.then(|| live.browser.0.clone())
 }
 
 fn run_check(check: &Check, blind_repairs: &mut HashMap<TabId, u8>) {
     let Some(shared) = check.shared.upgrade() else { return };
-    let Some((browser, _)) = shown_view(&shared, check.tab_id) else { return };
+    let Some(browser) = shown_view(&shared, check.tab_id) else { return };
     let Some(host) = browser.host() else { return };
     let hwnd = HWND(host.window_handle().0.cast());
     // SAFETY: window queries on a handle that may already be gone, in which case they fail.
@@ -147,7 +144,11 @@ fn run_check(check: &Check, blind_repairs: &mut HashMap<TabId, u8>) {
     let before = read_state(hwnd);
     let Some(problem) = diagnose(&before) else { return };
     let loading = browser.is_loading() != 0;
-    // A page still loading is often dark for good reason: that must not use up its repairs.
+    // A page still loading is often dark for good reason. It is checked again later, so leave it be.
+    if problem == Problem::Dark && loading && check.after_ms < 1000 {
+        return;
+    }
+    // Nor must that use up its repairs.
     if problem == Problem::Dark && !loading {
         blind_repairs.retain(|id, _| shared.views.lock().contains_key(id));
         let used = blind_repairs.entry(check.tab_id).or_insert(0);
@@ -156,8 +157,8 @@ fn run_check(check: &Check, blind_repairs: &mut HashMap<TabId, u8>) {
         }
         *used += 1;
     }
-    repair(&shared, check.tab_id, hwnd);
-    std::thread::sleep(Duration::from_millis(250));
+    repair(&shared, check.tab_id);
+    std::thread::sleep(Duration::from_millis(310));
     let after = read_state(hwnd);
     let result = match diagnose(&after) {
         None => "fixed",
@@ -173,24 +174,33 @@ fn run_check(check: &Check, blind_repairs: &mut HashMap<TabId, u8>) {
     );
 }
 
-/// Shows the window if needed, then makes it 1px shorter for a moment. The pause matters: a change
-/// that is undone at once can reach Chromium as no change at all.
-fn repair(shared: &CefSharedState, tab_id: TabId, hwnd: HWND) {
-    let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
-    for shrink in [1, 0] {
-        // Read again each time: the page may have been hidden or resized in between.
-        let Some((_, (w, h))) = shown_view(shared, tab_id) else { return };
-        // SAFETY: plain window calls; they fail when the window is already gone.
-        unsafe {
-            if GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_VISIBLE.0 == 0 {
-                let _ = ShowWindow(hwnd, SW_SHOWNA);
-            }
-            let _ = SetWindowPos(hwnd, None, 0, 0, w, (h - shrink).max(1), flags);
-        }
-        if shrink == 1 {
-            std::thread::sleep(Duration::from_millis(60));
+// On Chromium's own thread, so it can't cross with the page being hidden or moved.
+wrap_task! {
+    struct NudgeTask {
+        shared: Arc<CefSharedState>,
+        tab_id: TabId,
+        shrink: i32,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            super::nudge_view(&self.shared, self.tab_id, self.shrink);
         }
     }
+}
+
+/// Shows the window if needed, then makes it 1px shorter for a moment. The pause matters: a change
+/// that is undone at once can reach Chromium as no change at all.
+fn repair(shared: &Arc<CefSharedState>, tab_id: TabId) {
+    for (shrink, after_ms) in [(1, 0), (0, 60)] {
+        let mut task = NudgeTask::new(Arc::clone(shared), tab_id, shrink);
+        let _ = post_delayed_task(ThreadId::UI, Some(&mut task), after_ms);
+    }
+}
+
+pub(super) fn is_shown(hwnd: HWND) -> bool {
+    // SAFETY: window query only.
+    unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0 }
 }
 
 fn read_state(hwnd: HWND) -> State {
@@ -200,12 +210,10 @@ fn read_state(hwnd: HWND) -> State {
         unsafe { GetClientRect(h, &mut r) }.is_ok().then_some((r.right, r.bottom))
     };
     // SAFETY: window queries only.
-    let (visible, inner) = unsafe {
-        (
-            GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0,
-            GetWindow(hwnd, GW_CHILD).ok().and_then(size),
-        )
-    };
+    let inner = unsafe { GetWindow(hwnd, GW_CHILD) }.ok();
+    // Chromium's inner window counts too: while it is hidden the page is paused.
+    let visible = is_shown(hwnd) && inner.is_none_or(is_shown);
+    let inner = inner.and_then(size);
     let colours = if visible { read_colours(hwnd) } else { None };
     State { visible, outer: size(hwnd).unwrap_or_default(), inner, colours }
 }

@@ -364,6 +364,383 @@ const HOVER_ZOOM_JS: &str = r#"
 })();
 "#;
 
+const VIDEO_CONTROLS_JS: &str = r##"
+// 5c. Floating Video Controls Pill (Shadow DOM, speed/frame-step/frame-capture)
+(() => {
+  if (window.__aronaVideoCtlInstalled) return;
+  window.__aronaVideoCtlInstalled = true;
+
+  let host = null;
+  let pill = null;
+  let speedBtn = null;
+  let activeVideo = null;
+  let hoveredVideo = null;
+  let pillHovered = false;
+  let lastCustomSpeed = 1.5;
+  let flashUntil = 0;
+  let flashTimer = null;
+  let corsResetTimer = null;
+  let corsActive = false;
+
+  const isIgnoredPreview = (v) =>
+    !!(v && v.muted && v.closest && v.closest('ytd-thumbnail, ytd-moving-thumbnail-renderer, #mouseover-overlay, ytd-video-preview'));
+
+  const isEligibleVideo = (v) => {
+    if (!v || !v.isConnected || isIgnoredPreview(v)) return false;
+    const r = v.getBoundingClientRect();
+    return r.width >= 160
+      && r.height >= 90
+      && r.bottom > 0
+      && r.right > 0
+      && r.top < window.innerHeight
+      && r.left < window.innerWidth;
+  };
+
+  const formatSpeed = (rate) => {
+    const clean = Math.round(rate * 100) / 100;
+    const s = clean.toFixed(2).replace(/0$/, '');
+    return `${s}×`;
+  };
+
+  const updateSpeedLabel = (v) => {
+    if (!speedBtn || corsActive) return;
+    const rate = v && Number.isFinite(v.playbackRate) ? v.playbackRate : 1;
+    speedBtn.textContent = formatSpeed(rate);
+  };
+
+  const positionPill = (v) => {
+    if (!pill || !v || !v.isConnected) return;
+    const r = v.getBoundingClientRect();
+    const left = Math.max(8, Math.min(window.innerWidth - 220, Math.round(r.left + 10)));
+    const top = Math.max(8, Math.min(window.innerHeight - 38, Math.round(r.top + 10)));
+    pill.style.left = `${left}px`;
+    pill.style.top = `${top}px`;
+  };
+
+  const syncVisibility = () => {
+    if (!pill) return;
+    if (window.__aronaPipVideo) {
+      hoveredVideo = null;
+      pillHovered = false;
+      pill.style.display = 'none';
+      return;
+    }
+    const flashing = Date.now() < flashUntil;
+    const target = (hoveredVideo && isEligibleVideo(hoveredVideo))
+      ? hoveredVideo
+      : ((pillHovered || flashing) && activeVideo && isEligibleVideo(activeVideo) ? activeVideo : null);
+    if (!target) {
+      pill.style.display = 'none';
+      return;
+    }
+    activeVideo = target;
+    positionPill(target);
+    updateSpeedLabel(target);
+    pill.style.display = 'flex';
+    pill.style.opacity = (pillHovered || flashing) ? '0.95' : '0.22';
+  };
+
+  const flash = (ms = 1400) => {
+    if (window.__aronaPipVideo) {
+      syncVisibility();
+      return;
+    }
+    ensureDom();
+    flashUntil = Date.now() + ms;
+    if (flashTimer) clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => {
+      flashTimer = null;
+      syncVisibility();
+    }, ms + 20);
+    syncVisibility();
+  };
+
+  const showCors = () => {
+    ensureDom();
+    corsActive = true;
+    if (speedBtn) speedBtn.textContent = 'CORS';
+    if (corsResetTimer) clearTimeout(corsResetTimer);
+    corsResetTimer = setTimeout(() => {
+      corsActive = false;
+      corsResetTimer = null;
+      updateSpeedLabel(activeVideo);
+    }, 1200);
+    flash(1200);
+  };
+
+  const setSpeed = (v, rate) => {
+    if (!v) return;
+    const clamped = Math.max(0.25, Math.min(4.0, Math.round(rate * 100) / 100));
+    if (Math.abs(clamped - 1.0) > 0.001) lastCustomSpeed = clamped;
+    v.playbackRate = clamped;
+    activeVideo = v;
+    corsActive = false;
+    updateSpeedLabel(v);
+  };
+
+  const stepSpeed = (v, delta) => {
+    if (!v) return;
+    setSpeed(v, (v.playbackRate || 1) + delta);
+  };
+
+  const toggleSpeed = (v) => {
+    if (!v) return;
+    const cur = Math.round((v.playbackRate || 1) * 100) / 100;
+    if (Math.abs(cur - 1.0) < 0.01) {
+      setSpeed(v, lastCustomSpeed);
+    } else {
+      lastCustomSpeed = cur;
+      setSpeed(v, 1.0);
+    }
+  };
+
+  const stepFrame = (v, dir) => {
+    if (!v) return;
+    v.pause();
+    const dt = dir / 30;
+    const next = v.currentTime + dt;
+    const maxT = Number.isFinite(v.duration) ? v.duration : next;
+    v.currentTime = Math.max(0, Math.min(maxT, next));
+    activeVideo = v;
+  };
+
+  const captureFrame = (v) => {
+    if (!v || !v.videoWidth || !v.videoHeight) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = v.videoWidth;
+    canvas.height = v.videoHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    try {
+      ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob((blob) => {
+        if (!blob) {
+          showCors();
+          return;
+        }
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        const ts = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `video-frame-${ts}.png`;
+        a.style.display = 'none';
+        (document.body || document.documentElement).appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }, 'image/png');
+    } catch (_) {
+      showCors();
+    }
+  };
+
+  const ensureDom = () => {
+    if (host && host.isConnected) return;
+    const rootTarget = document.documentElement || document.body;
+    if (!rootTarget) return;
+    host = document.createElement('div');
+    host.id = '__arona_video_ctl_host';
+    host.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;pointer-events:none;z-index:2147483647;';
+    const shadow = host.attachShadow({ mode: 'open' });
+    const style = document.createElement('style');
+    style.textContent = `
+      .wrap { position: fixed; inset: 0; pointer-events: none; }
+      .pill {
+        position: fixed;
+        display: none;
+        align-items: center;
+        gap: 2px;
+        padding: 3px 6px;
+        border-radius: 999px;
+        background: rgba(16, 18, 24, 0.82);
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+        color: #f4f4f6;
+        font: 600 11px/1 system-ui, -apple-system, sans-serif;
+        pointer-events: auto;
+        user-select: none;
+        transition: opacity 140ms ease;
+      }
+      button {
+        appearance: none;
+        border: 0;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        min-width: 22px;
+        height: 22px;
+        padding: 0 5px;
+        border-radius: 999px;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      button:hover { background: rgba(255, 255, 255, 0.16); }
+      .spd { min-width: 38px; }
+      .sep { width: 1px; height: 12px; background: rgba(255, 255, 255, 0.16); margin: 0 2px; }
+    `;
+    const wrap = document.createElement('div');
+    wrap.className = 'wrap';
+    pill = document.createElement('div');
+    pill.className = 'pill';
+
+    const makeBtn = (label, title, onClick, cls) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      if (cls) b.className = cls;
+      b.title = title;
+      b.textContent = label;
+      b.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onClick();
+      });
+      return b;
+    };
+
+    const slowerBtn = makeBtn('−', 'Slower (S)', () => { if (activeVideo) stepSpeed(activeVideo, -0.25); });
+    speedBtn = makeBtn('1.0×', 'Toggle 1.0× (R)', () => { if (activeVideo) toggleSpeed(activeVideo); }, 'spd');
+    const fasterBtn = makeBtn('+', 'Faster (D)', () => { if (activeVideo) stepSpeed(activeVideo, 0.25); });
+    const sep1 = document.createElement('span');
+    sep1.className = 'sep';
+    const backBtn = makeBtn('◀', 'Step back 1/30s (,)', () => { if (activeVideo) stepFrame(activeVideo, -1); });
+    const fwdBtn = makeBtn('▶', 'Step forward 1/30s (.)', () => { if (activeVideo) stepFrame(activeVideo, 1); });
+    const sep2 = document.createElement('span');
+    sep2.className = 'sep';
+    const shotBtn = document.createElement('button');
+    shotBtn.type = 'button';
+    shotBtn.title = 'Save frame as PNG';
+    shotBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>';
+    shotBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (activeVideo) captureFrame(activeVideo);
+    });
+
+    pill.addEventListener('mouseenter', () => {
+      pillHovered = true;
+      syncVisibility();
+    });
+    pill.addEventListener('mouseleave', () => {
+      pillHovered = false;
+      syncVisibility();
+    });
+
+    pill.append(slowerBtn, speedBtn, fasterBtn, sep1, backBtn, fwdBtn, sep2, shotBtn);
+    wrap.appendChild(pill);
+    shadow.append(style, wrap);
+    rootTarget.appendChild(host);
+  };
+
+  const findVideoAtPoint = (target, x, y) => {
+    const direct = target && target.closest ? target.closest('video') : null;
+    if (direct && isEligibleVideo(direct)) return direct;
+    const videos = document.querySelectorAll('video');
+    for (const v of videos) {
+      if (!isEligibleVideo(v)) continue;
+      const r = v.getBoundingClientRect();
+      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return v;
+    }
+    return null;
+  };
+
+  const pickActiveVideo = () => {
+    if (hoveredVideo && isEligibleVideo(hoveredVideo)) return hoveredVideo;
+    let best = null;
+    let bestScore = -1;
+    for (const v of document.querySelectorAll('video')) {
+      if (!isEligibleVideo(v)) continue;
+      const r = v.getBoundingClientRect();
+      const playingBoost = (!v.paused && !v.ended) ? 1e12 : 0;
+      const score = playingBoost + r.width * r.height;
+      if (score > bestScore) {
+        bestScore = score;
+        best = v;
+      }
+    }
+    return best;
+  };
+
+  window.addEventListener('mousemove', (e) => {
+    if (window.__aronaPipVideo) {
+      if (pill && pill.style.display !== 'none') syncVisibility();
+      return;
+    }
+    const path = e.composedPath ? e.composedPath() : [];
+    if (pill && path.includes(pill)) {
+      pillHovered = true;
+      syncVisibility();
+      return;
+    }
+    const v = findVideoAtPoint(e.target, e.clientX, e.clientY);
+    if (v !== hoveredVideo) {
+      hoveredVideo = v;
+      if (v) {
+        ensureDom();
+        activeVideo = v;
+      }
+      syncVisibility();
+    } else if (v && pill && pill.style.display !== 'none') {
+      positionPill(v);
+    }
+  }, { capture: true, passive: true });
+
+  document.addEventListener('mouseleave', () => {
+    hoveredVideo = null;
+    pillHovered = false;
+    syncVisibility();
+  }, true);
+
+  window.addEventListener('scroll', () => {
+    if (activeVideo && pill && pill.style.display !== 'none') {
+      if (isEligibleVideo(activeVideo)) positionPill(activeVideo);
+      else {
+        hoveredVideo = null;
+        syncVisibility();
+      }
+    }
+  }, { capture: true, passive: true });
+
+  window.addEventListener('resize', () => {
+    if (window.__aronaPipVideo && pill && pill.style.display !== 'none') syncVisibility();
+  }, { passive: true });
+
+  window.addEventListener('keydown', (e) => {
+    if (window.__aronaPipVideo) {
+      if (pill && pill.style.display !== 'none') syncVisibility();
+      return;
+    }
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    const path = e.composedPath ? e.composedPath() : [e.target];
+    for (const node of path) {
+      if (!node || node.nodeType !== 1) continue;
+      const tag = node.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || node.isContentEditable) return;
+    }
+    const key = e.key;
+    const isSpeedKey = key === 's' || key === 'S' || key === 'd' || key === 'D' || key === 'r' || key === 'R';
+    const isStepKey = key === ',' || key === '.';
+    if (!isSpeedKey && !isStepKey) return;
+    if (isStepKey && /(^|\.)youtube\.com$/i.test(location.hostname || '')) return;
+    const v = pickActiveVideo();
+    if (!v) return;
+    e.preventDefault();
+    activeVideo = v;
+    if (key === 's' || key === 'S') stepSpeed(v, -0.25);
+    else if (key === 'd' || key === 'D') stepSpeed(v, 0.25);
+    else if (key === 'r' || key === 'R') toggleSpeed(v);
+    else if (key === ',') stepFrame(v, -1);
+    else if (key === '.') stepFrame(v, 1);
+    flash(1400);
+  }, true);
+})();
+"##;
+
 const AUTOFILL_BRIDGE_JS: &str = r#"
 // 5. Local DPAPI Vault Autofill Bridge (metadata-only dropdown + React-safe setter + Save Login probe)
 if (window === window.top) {
@@ -1106,6 +1483,7 @@ pub fn compile_init_script(
     userscripts: &[&Userscript],
     hover_zoom: bool,
     auto_peek: bool,
+    video_controls: bool,
 ) -> String {
     let style_css = build_combined_css(boost, cosmetic_css);
     let custom_js = boost
@@ -1343,11 +1721,8 @@ const mediaTitle = () => {{
   const raw = (document.title || '').replace(/^\(\d+\)\s+/, '').replace(/\s+-\s+YouTube$/i, '').trim();
   return raw || {host_json};
 }};
+// Also in hidden tabs: those are the ones the mini player shows.
 const reportMedia = (ev) => {{
-  if (document.hidden) {{
-    stopMediaPoll();
-    return;
-  }}
   const els = Array.from(document.querySelectorAll('video, audio')).filter((m) => !isIgnoredMediaPreview(m));
   const playing = els.length > 0
     ? els.some((m) => !m.paused && !m.ended && m.readyState >= 2)
@@ -1370,6 +1745,32 @@ const reportMedia = (ev) => {{
     else if (!els.some((m) => !m.paused && !m.ended)) stopMediaPoll();
   }}
 }};
+let aronaVol = null;
+const applyVolumeToAll = (v) => {{
+  const apply = (root) => {{
+    if (!root || !root.querySelectorAll) return;
+    for (const el of root.querySelectorAll('video, audio')) {{
+      try {{ el.volume = v; }} catch (_) {{}}
+    }}
+  }};
+  apply(document);
+  try {{
+    for (const host of document.querySelectorAll('*')) {{
+      if (host.shadowRoot) apply(host.shadowRoot);
+    }}
+  }} catch (_) {{}}
+}};
+window.__aronaSetVolume = (v) => {{
+  const c = Math.max(0, Math.min(1, Number(v)));
+  if (!Number.isFinite(c)) return;
+  aronaVol = c;
+  applyVolumeToAll(c);
+}};
+for (const ev of ['play', 'playing', 'loadedmetadata']) {{
+  window.addEventListener(ev, () => {{
+    if (aronaVol !== null) applyVolumeToAll(aronaVol);
+  }}, true);
+}}
 for (const ev of ['play', 'playing', 'pause', 'ended', 'emptied', 'abort', 'canplay', 'loadeddata', 'yt-navigate-finish', 'yt-page-data-updated', 'popstate']) {{
   window.addEventListener(ev, reportMedia, true);
 }}
@@ -1386,6 +1787,8 @@ reportMedia();
 {autofill_bridge}
 
 {hover_zoom_bridge}
+
+{video_controls_bridge}
 
 // 6. Chrome Web Store direct 1-click install bridge (intercepts "Add to Chromium" / "Add to Chrome" so installs go to Arona)
 const initCwsBridge = () => {{
@@ -1533,6 +1936,7 @@ if (document.readyState === 'loading') {{
         auto_peek = auto_peek,
         autofill_bridge = AUTOFILL_BRIDGE_JS,
         hover_zoom_bridge = if hover_zoom { HOVER_ZOOM_JS } else { "" },
+        video_controls_bridge = if video_controls { VIDEO_CONTROLS_JS } else { "" },
         user_code_iife = user_code_iife,
     )
 }
@@ -2350,7 +2754,7 @@ mod tests {
         assert!(css.contains("#cookie-banner, .sidebar-promo { display: none !important; }"));
         assert!(css.contains("font-size: 18px"));
 
-        let init = compile_init_script("example.com", Some(&boost), "", &[], true, false);
+        let init = compile_init_script("example.com", Some(&boost), "", &[], true, false, false);
         assert!(init.contains("__arcZapMode"));
         assert!(init.contains("Shift+Click") || init.contains("shiftKey"));
         assert!(init.contains("console.log('boost')"));
@@ -2403,7 +2807,7 @@ mod tests {
 
     #[test]
     fn compiles_autofill_scripts_without_leaking_passwords_in_init_or_candidates() {
-        let init = compile_init_script("example.com", None, "", &[], true, false);
+        let init = compile_init_script("example.com", None, "", &[], true, false, false);
         assert!(init.contains("__arcSetAutofillCandidates"));
         assert!(init.contains("__arcApplyAutofill"));
         assert!(init.contains("attachShadow({ mode: 'closed' })"));
@@ -2446,28 +2850,28 @@ mod tests {
 
     #[test]
     fn init_script_is_gated_to_its_host() {
-        let init = compile_init_script("example.com", None, "", &[], false, false);
+        let init = compile_init_script("example.com", None, "", &[], false, false, false);
         assert!(init_script_matches_host(&init, "example.com"));
         assert!(!init_script_matches_host(&init, "other.com"));
         assert!(!init_script_matches_host(&init, ""));
-        let blank = compile_init_script("", None, "", &[], false, false);
+        let blank = compile_init_script("", None, "", &[], false, false, false);
         assert!(init_script_matches_host(&blank, ""));
         assert!(init_script_matches_host("console.log(1)", "any.com"));
     }
 
     #[test]
     fn compiles_auto_peek_flag() {
-        let on = compile_init_script("example.com", None, "", &[], true, true);
+        let on = compile_init_script("example.com", None, "", &[], true, true, false);
         assert!(on.contains("window.__arcAutoPeek = true;"));
-        let off = compile_init_script("example.com", None, "", &[], true, false);
+        let off = compile_init_script("example.com", None, "", &[], true, false, false);
         assert!(off.contains("window.__arcAutoPeek = false;"));
     }
 
     #[test]
     fn compiles_hover_zoom_bridge() {
-        let init = compile_init_script("example.com", None, "", &[], true, false);
+        let init = compile_init_script("example.com", None, "", &[], true, false, false);
         assert!(init.contains("__arona_hover_zoom_host"));
-        let off = compile_init_script("example.com", None, "", &[], false, false);
+        let off = compile_init_script("example.com", None, "", &[], false, false, false);
         assert!(!off.contains("__arona_hover_zoom_host"), "toggle off must drop the zoom script");
         assert!(init.contains("attachShadow({ mode: 'closed' })"));
         assert!(init.contains("largestFromSrcset"));
@@ -2478,7 +2882,7 @@ mod tests {
 
     #[test]
     fn autofill_bridge_locks_globals_and_requires_trusted_events() {
-        let init = compile_init_script("example.com", None, "", &[], true, false);
+        let init = compile_init_script("example.com", None, "", &[], true, false, false);
         assert!(init.contains("Object.defineProperty(window, name"));
         assert!(init.contains("writable: false"));
         assert!(init.contains("configurable: false"));
@@ -2509,7 +2913,7 @@ mod tests {
             enabled: true,
             js: "window.__usMarker = 2;".to_owned(),
         };
-        let init = compile_init_script("example.com", Some(&boost), "", &[&us], true, false);
+        let init = compile_init_script("example.com", Some(&boost), "", &[&us], true, false, false);
         let bridge_end = init
             .find("initCwsBridge();\n}\n})();")
             .expect("bridge IIFE should close right after initCwsBridge");
@@ -2538,7 +2942,7 @@ mod tests {
             enabled: true,
             js: "// ==UserScript==\n// @match https://example.com/*\n// ==/UserScript==\nwindow.__hdr = 1;".to_owned(),
         };
-        let init = compile_init_script("example.com", None, "", &[&us], false, false);
+        let init = compile_init_script("example.com", None, "", &[&us], false, false, false);
         assert!(init.contains("__aronaUserscripts"));
         assert!(!init.contains("window.__hdr"));
     }
@@ -2573,13 +2977,27 @@ mod tests {
 
     #[test]
     fn media_probe_polls_only_while_playing() {
-        let init = compile_init_script("example.com", None, "", &[], true, false);
+        let init = compile_init_script("example.com", None, "", &[], true, false, false);
         assert!(!init.contains("setInterval(reportMedia, 1500);"));
         assert!(init.contains("startMediaPoll()"));
         assert!(init.contains("stopMediaPoll()"));
         assert!(init.contains("clearInterval(mediaPollTimer)"));
-        assert!(init.contains("if (document.hidden)"));
+        assert!(!init.contains("if (document.hidden) {"), "the mini player shows hidden tabs");
         assert!(init.contains("evType === 'play' || evType === 'playing'"));
         assert!(init.contains("evType === 'pause' || evType === 'ended'"));
+    }
+
+    #[test]
+    fn volume_helper_and_video_controls_compile_when_enabled() {
+        let on = compile_init_script("example.com", None, "", &[], false, false, true);
+        assert!(on.contains("window.__aronaSetVolume"));
+        assert!(on.contains("window.__aronaVideoCtlInstalled"));
+        assert!(on.contains("__arona_video_ctl_host"));
+        assert!(on.contains("youtube"));
+        assert!(!on.contains("fetch("));
+
+        let off = compile_init_script("example.com", None, "", &[], false, false, false);
+        assert!(off.contains("window.__aronaSetVolume"));
+        assert!(!off.contains("window.__aronaVideoCtlInstalled"));
     }
 }

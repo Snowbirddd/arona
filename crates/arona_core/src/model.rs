@@ -655,6 +655,8 @@ pub struct Tab {
     #[serde(default)]
     pub is_muted: bool,
     #[serde(skip)]
+    pub volume_pct: Option<u8>,
+    #[serde(skip)]
     pub media_title: Option<String>,
     #[serde(default = "default_zoom")]
     pub zoom: f64,
@@ -699,11 +701,16 @@ impl Tab {
             can_go_forward: false,
             is_playing_audio: false,
             is_muted: false,
+            volume_pct: None,
             media_title: None,
             zoom: 1.0,
             created_at: now,
             last_active_at: now,
         }
+    }
+
+    pub fn volume_pct(&self) -> u8 {
+        self.volume_pct.unwrap_or(100).min(100)
     }
 
     pub fn display_title(&self) -> &str {
@@ -1427,6 +1434,17 @@ impl TopBarItem {
 /// Default `Folder::icon`; the sidebar draws its own folder icon for it.
 pub const DEFAULT_FOLDER_ICON: &str = "📁";
 
+/// How much of each page other programs may read. Describing a long page takes longer than loading it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageAccess {
+    /// Only what is on screen, or everything while a screen reader runs.
+    #[default]
+    Automatic,
+    Off,
+    Everything,
+}
+
 /// Root persisted workspace state for `arc-gpui`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserData {
@@ -1537,6 +1555,9 @@ pub struct BrowserData {
     /// GPU rasterization + zero-copy in Chromium; off by default, needs a restart.
     #[serde(default)]
     pub gpu_boost: bool,
+    /// How much of a page screen readers, input methods and the like may read; needs a restart.
+    #[serde(default)]
+    pub page_access: PageAccess,
     /// Last chosen Mullvad location, e.g. "Sweden, Gothenburg".
     #[serde(default)]
     pub vpn_city: String,
@@ -1580,6 +1601,12 @@ pub struct BrowserData {
     /// Enlarged preview when the pointer rests on an image or image link.
     #[serde(default = "default_true")]
     pub hover_zoom_enabled: bool,
+    /// Floating speed/frame-step/screenshot controls on hovered `<video>` elements.
+    #[serde(default = "default_true")]
+    pub video_controls_enabled: bool,
+    /// Organize downloads into subfolders named after the page or download host.
+    #[serde(default)]
+    pub downloads_by_host: bool,
     /// Clicking an external (cross-site) link opens it in Peek instead of navigating.
     #[serde(default)]
     pub auto_peek_enabled: bool,
@@ -1758,6 +1785,7 @@ impl BrowserData {
             unload_inactive_tabs: false,
             efficiency_mode: false,
             efficiency_system: false,
+            page_access: PageAccess::default(),
             vpn_enabled: false,
             gpu_boost: false,
             vpn_city: String::new(),
@@ -1775,6 +1803,8 @@ impl BrowserData {
             setup_completed: false,
             retard_mode: false,
             hover_zoom_enabled: true,
+            video_controls_enabled: true,
+            downloads_by_host: false,
             auto_peek_enabled: false,
             always_on_top: false,
             app_icon: "default".to_owned(),
@@ -3894,6 +3924,129 @@ fn boost_host_key(host: &str) -> Option<String> {
     (!clean.is_empty() && !clean.contains(char::is_whitespace)).then(|| clean.to_owned())
 }
 
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    matches!(stem.to_ascii_lowercase().as_str(), "con" | "prn" | "aux" | "nul")
+        || matches!(
+            stem.as_bytes(),
+            [b'c' | b'C', b'o' | b'O', b'm' | b'M', b'1'..=b'9']
+                | [b'l' | b'L', b'p' | b'P', b't' | b'T', b'1'..=b'9']
+        )
+}
+
+fn host_folder_from_url(raw: &str) -> Option<String> {
+    let parsed = url::Url::parse(raw.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let stripped = host.strip_prefix("www.").unwrap_or(&host);
+    let sanitized: String = stripped
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '.' || *c == '-')
+        .collect();
+    let clean = sanitized.trim_matches(['.', '-']);
+    if clean.is_empty()
+        || clean == "."
+        || clean == ".."
+        || clean.contains("..")
+        || is_windows_reserved_name(clean)
+    {
+        return None;
+    }
+    Some(clean.to_owned())
+}
+
+/// Extracts a safe host subfolder name from `page_url` first, falling back to `download_url`.
+pub fn download_host_folder(page_url: &str, download_url: &str) -> Option<String> {
+    host_folder_from_url(page_url).or_else(|| host_folder_from_url(download_url))
+}
+
+/// Returns `true` if `path` has a copyable raster/icon image extension (case-insensitive).
+pub fn is_copyable_image_path(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            ["png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "tif", "tiff"]
+                .iter()
+                .any(|cand| ext.eq_ignore_ascii_case(cand))
+        })
+}
+
+/// Derives a safe `.png` filename from `url` (or raw string fallback).
+pub fn png_filename_from_url(url: &str) -> String {
+    let trimmed = url.trim();
+    let last_seg = if let Ok(parsed) = url::Url::parse(trimmed) {
+        parsed
+            .path_segments()
+            .and_then(|segs| segs.filter(|s| !s.is_empty()).next_back())
+            .map(str::to_owned)
+    } else {
+        trimmed
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("")
+            .split(['/', '\\'])
+            .rfind(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let raw_stem = match last_seg.as_deref() {
+        Some(seg) => match seg.rsplit_once('.') {
+            Some((stem, _)) if !stem.is_empty() => stem,
+            _ => seg,
+        },
+        None => "",
+    };
+    let mut clean: String = raw_stem
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    while clean.ends_with(['.', ' ']) {
+        clean.pop();
+    }
+    if clean.is_empty() {
+        clean = "image".to_owned();
+    }
+    if is_windows_reserved_name(&clean) {
+        clean.insert(0, '_');
+    }
+    format!("{clean}.png")
+}
+
+/// Returns a non-colliding path in `dir` for `filename` (`stem (1).ext` .. `stem (999).ext`, then UUID).
+pub fn unique_download_path(dir: &std::path::Path, filename: &str) -> std::path::PathBuf {
+    let candidate = dir.join(filename);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path = std::path::Path::new(filename);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("file");
+    let ext = path.extension().and_then(|e| e.to_str());
+    let format_name = |suffix: &str| match ext {
+        Some(ext) if !ext.is_empty() => format!("{stem} ({suffix}).{ext}"),
+        _ => format!("{stem} ({suffix})"),
+    };
+    for idx in 1..=999 {
+        let p = dir.join(format_name(&idx.to_string()));
+        if !p.exists() {
+            return p;
+        }
+    }
+    let id_str = Uuid::new_v4().simple().to_string();
+    dir.join(format_name(&id_str[..8]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5204,5 +5357,79 @@ mod tests {
         let mut after = roundtrip;
         assert!(after.delete_saved_theme("Nightfall"));
         assert!(!after.is_saved_theme("Nightfall"));
+    }
+
+    #[test]
+    fn tab_volume_pct_defaults_and_clamps() {
+        let mut tab = Tab::new(ProfileId::new(), "https://example.com".into(), "Example".into());
+        assert_eq!(tab.volume_pct, None);
+        assert_eq!(tab.volume_pct(), 100);
+        tab.volume_pct = Some(42);
+        assert_eq!(tab.volume_pct(), 42);
+        tab.volume_pct = Some(150);
+        assert_eq!(tab.volume_pct(), 100);
+    }
+
+    #[test]
+    fn download_host_folder_prefers_page_url_and_filters_non_http() {
+        assert_eq!(
+            download_host_folder("https://www.pixiv.net/artworks/1", "https://i.pximg.net/img-original/a.png").as_deref(),
+            Some("pixiv.net")
+        );
+        assert_eq!(
+            download_host_folder("arona://downloads", "https://WWW.Example.COM/file.zip").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(download_host_folder("about:blank", "data:image/png;base64,AAA"), None);
+        assert_eq!(download_host_folder("blob:https://example.com/1", "file:///C:/a.png"), None);
+        assert_eq!(download_host_folder("https://CON/", "https://NUL/"), None);
+    }
+
+    #[test]
+    fn is_copyable_image_path_checks_supported_extensions() {
+        for ext in ["png", "PNG", "jpg", "JPEG", "webp", "gif", "bmp", "ico", "tif", "TIFF"] {
+            assert!(is_copyable_image_path(&format!("C:/tmp/shot.{ext}")));
+        }
+        assert!(!is_copyable_image_path("C:/tmp/archive.zip"));
+        assert!(!is_copyable_image_path("C:/tmp/noext"));
+        assert!(!is_copyable_image_path("C:/tmp/vector.svg"));
+    }
+
+    #[test]
+    fn png_filename_from_url_handles_extensions_queries_and_empty() {
+        assert_eq!(
+            png_filename_from_url("https://cdn.example.com/img/hero.webp?w=1200#top"),
+            "hero.png"
+        );
+        assert_eq!(png_filename_from_url("https://example.com/"), "image.png");
+        assert_eq!(png_filename_from_url(""), "image.png");
+        assert_eq!(png_filename_from_url("https://example.com/con.jpg"), "_con.png");
+        assert_eq!(png_filename_from_url("https://example.com/a:b*c.jpeg"), "a_b_c.png");
+        assert_eq!(png_filename_from_url("dir/a*b<c>.jpeg?q=1"), "a_b_c_.png");
+    }
+
+    #[test]
+    fn unique_download_path_avoids_collisions() {
+        let dir = std::env::temp_dir().join(format!("arona_unique_dl_{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let p0 = unique_download_path(&dir, "shot.png");
+        assert_eq!(p0, dir.join("shot.png"));
+        std::fs::write(&p0, b"0").unwrap();
+
+        let p1 = unique_download_path(&dir, "shot.png");
+        assert_eq!(p1, dir.join("shot (1).png"));
+        std::fs::write(&p1, b"1").unwrap();
+
+        let p2 = unique_download_path(&dir, "shot.png");
+        assert_eq!(p2, dir.join("shot (2).png"));
+
+        let no_ext0 = unique_download_path(&dir, "README");
+        assert_eq!(no_ext0, dir.join("README"));
+        std::fs::write(&no_ext0, b"a").unwrap();
+        let no_ext1 = unique_download_path(&dir, "README");
+        assert_eq!(no_ext1, dir.join("README (1)"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

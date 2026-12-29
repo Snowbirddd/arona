@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use arona_core::TabId;
@@ -109,7 +110,7 @@ wrap_download_handler! {
 
         fn on_before_download(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             download_item: Option<&mut DownloadItem>,
             suggested_name: Option<&CefString>,
             callback: Option<&mut BeforeDownloadCallback>,
@@ -122,7 +123,16 @@ wrap_download_handler! {
                 None => (None, String::new()),
             };
 
-            let dl_dir = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
+            let mut dl_dir = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
+            if self.shared.downloads_by_host.load(Ordering::Relaxed) {
+                let page_url = browser
+                    .and_then(|b| b.main_frame())
+                    .map(|f| cef_userfree_to_string(&f.url()))
+                    .unwrap_or_default();
+                if let Some(host_folder) = arona_core::download_host_folder(&page_url, &url) {
+                    dl_dir = dl_dir.join(host_folder);
+                }
+            }
             let _ = std::fs::create_dir_all(&dl_dir);
             let dest_path = unique_download_path(&dl_dir, &filename);
             let final_name = dest_path

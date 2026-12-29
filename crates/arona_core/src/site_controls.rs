@@ -444,8 +444,9 @@ pub fn compile_youtube_adblock_js(enabled: bool, host: &str) -> Option<String> {
         adTimer = setInterval(tick, 750);
       }
     };
+    // Also in hidden tabs: people listen to those.
     const tick = () => {
-      if (!window.__aronaYtAdOn || document.hidden) {
+      if (!window.__aronaYtAdOn) {
         stopTimer();
         return;
       }
@@ -469,7 +470,7 @@ pub fn compile_youtube_adblock_js(enabled: bool, host: &str) -> Option<String> {
     // The player changes classes constantly: check at most five times a second.
     let queued = false;
     new MutationObserver(() => {
-      if (queued || !window.__aronaYtAdOn || document.hidden) return;
+      if (queued || !window.__aronaYtAdOn) return;
       queued = true;
       setTimeout(() => { queued = false; tick(); }, 200);
     }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
@@ -1536,7 +1537,7 @@ mod tests {
         let js = compile_youtube_adblock_js(true, "www.youtube.com").unwrap();
         assert!(js.contains("ytd-ad-slot-renderer"));
         assert!(js.contains("ytp-skip-ad-button"));
-        assert!(js.contains("document.hidden"));
+        assert!(!js.contains("document.hidden"), "ads play in hidden tabs, too");
         assert!(js.contains("startTimer()"));
         assert!(js.contains("stopTimer()"));
     }

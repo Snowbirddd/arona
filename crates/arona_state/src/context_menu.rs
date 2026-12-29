@@ -76,6 +76,8 @@ pub enum ContextMenuAction {
     PageOpenUrl(TabId, String, bool),
     PageOpenUrlInSplit(String),
     PageSaveUrl(TabId, String),
+    PageSaveImageAsPng(TabId, String),
+    PageCopyImage(TabId, String),
     PageGoBack(TabId),
     PageGoForward(TabId),
     PageToggleReaderMode,
@@ -340,6 +342,16 @@ pub fn build_page_context_menu(info: &arona_engine::PageContextMenuInfo) -> Vec<
                 Icon::Download,
                 "Save Image As...",
                 ContextMenuAction::PageSaveUrl(info.tab_id, image_url.to_owned()),
+            ),
+            (
+                Icon::Image,
+                "Save Image as PNG",
+                ContextMenuAction::PageSaveImageAsPng(info.tab_id, image_url.to_owned()),
+            ),
+            (
+                Icon::Copy,
+                "Copy Image",
+                ContextMenuAction::PageCopyImage(info.tab_id, image_url.to_owned()),
             ),
             (
                 Icon::Link,
@@ -870,5 +882,50 @@ mod tests {
         // Visible menu = window without its padding.
         assert_eq!(y(300.) + MENU_OUTER_PAD, 344.0);
         assert_eq!(y(950.) + 200.0 - MENU_OUTER_PAD, 946.0);
+    }
+
+    #[test]
+    fn page_context_menu_image_png_and_copy_only_for_http() {
+        let tid = TabId::new();
+        let make_info = |image_url: &str| arona_engine::PageContextMenuInfo {
+            request_id: 1,
+            tab_id: tid,
+            client_x_px: 0,
+            client_y_px: 0,
+            browser_x: 0,
+            browser_y: 0,
+            can_go_back: false,
+            can_go_forward: false,
+            link_url: String::new(),
+            image_url: image_url.to_owned(),
+            page_url: "https://example.com".to_owned(),
+            selection_text: String::new(),
+            is_editable: false,
+            can_undo: false,
+            can_redo: false,
+            can_cut: false,
+            can_copy: false,
+            can_paste: false,
+            can_delete: false,
+            can_select_all: false,
+            misspelled_word: String::new(),
+            spelling_suggestions: Vec::new(),
+        };
+
+        let http_items = build_page_context_menu(&make_info("https://example.com/pic.webp"));
+        assert!(http_items.iter().any(|i| matches!(
+            &i.action,
+            ContextMenuAction::PageSaveImageAsPng(t, u) if *t == tid && u == "https://example.com/pic.webp"
+        )));
+        assert!(http_items.iter().any(|i| matches!(
+            &i.action,
+            ContextMenuAction::PageCopyImage(t, u) if *t == tid && u == "https://example.com/pic.webp"
+        )));
+
+        let data_items = build_page_context_menu(&make_info("data:image/png;base64,AAAA"));
+        assert!(!data_items.iter().any(|i| matches!(
+            i.action,
+            ContextMenuAction::PageSaveImageAsPng(_, _) | ContextMenuAction::PageCopyImage(_, _)
+        )));
     }
 }

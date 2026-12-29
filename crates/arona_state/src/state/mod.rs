@@ -740,6 +740,7 @@ impl BrowserController {
         arona_core::shortcuts::set_overrides(&data.shortcut_overrides);
         crate::game_mode::apply_cpu_limits(data.cpu_core_limit, data.cpu_usage_cap_pct);
         engine.set_efficiency_mode(data.efficiency_setting());
+        engine.set_downloads_by_host(data.downloads_by_host);
         let favicon_cache_dir = store::favicon_cache_dir_for_state(&store_path);
         let favicons = HashMap::new();
         let extensions_dir = store::extensions_dir_for_state(&store_path);
@@ -1396,6 +1397,7 @@ impl BrowserController {
         host.hash(hw.0);
         self.data.hover_zoom_enabled.hash(hw.0);
         self.data.auto_peek_enabled.hash(hw.0);
+        self.data.video_controls_enabled.hash(hw.0);
         if let Some(b) = self.data.boost_for_host(&host) {
             true.hash(hw.0);
             let _ = write!(hw, "{b:?}");
@@ -1433,7 +1435,15 @@ impl BrowserController {
         // are injected once per document by the engine; passing "" avoids injecting and
         // re-parsing duplicate cosmetic CSS here on load start, load end, and UrlChanged.
         let scripts = self.data.userscripts_for_host(&host);
-        let mut js = compile_init_script(&host, boost, "", &scripts, self.data.hover_zoom_enabled, self.data.auto_peek_enabled);
+        let mut js = compile_init_script(
+            &host,
+            boost,
+            "",
+            &scripts,
+            self.data.hover_zoom_enabled,
+            self.data.auto_peek_enabled,
+            self.data.video_controls_enabled,
+        );
         if let Some(panel_js) = self.data.compile_site_controls_for_host(&host) {
             js.push('\n');
             js.push_str(&panel_js);

@@ -1,6 +1,7 @@
 use crate::theme_util::spx;
 use crate::theme_util::ink;
 use super::*;
+use arona_core::model::PageAccess;
 
 const fn top_bar_icon(item: TopBarItem) -> Icon {
     match item {
@@ -388,8 +389,10 @@ fn render_browser_pref_cards(
             inputs.is_default_browser_cached()
         });
     let auto_pip_on = win.controller.read(cx).data.auto_pip;
+    let video_controls_on = win.controller.read(cx).data.video_controls_enabled;
     let hover_zoom_on = win.controller.read(cx).data.hover_zoom_enabled;
     let auto_peek_on = win.controller.read(cx).data.auto_peek_enabled;
+    let downloads_by_host_on = win.controller.read(cx).data.downloads_by_host;
     let (android_desktop_on, android_debug_on) = {
         let d = &win.controller.read(cx).data;
         (d.android_desktop_mode, d.android_webview_debugging)
@@ -467,6 +470,16 @@ fn render_browser_pref_cards(
                             .update(cx, |c, cx| c.set_auto_pip(!auto_pip_on, cx));
                     })),
                 theme,
+            ))
+            .child(setting_row(
+                "Video speed & frame controls",
+                "Show speed (S/D/R), frame-step, and Save Frame controls on videos.",
+                crate::theme_util::switch("set-video-controls", video_controls_on, theme)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.controller
+                            .update(cx, |c, cx| c.set_video_controls_enabled(!video_controls_on, cx));
+                    })),
+                theme,
             )),
         section_card(theme)
             .child(card_title("Pictures", theme))
@@ -496,6 +509,18 @@ fn render_browser_pref_cards(
                 theme,
             )),
         render_playback_controls_card(win, theme, cx),
+        section_card(theme)
+            .child(card_title("Downloads", theme))
+            .child(setting_row(
+                "Organize downloads by website",
+                "Save downloads into subfolders named after the website (for example, Downloads\\pixiv.net).",
+                crate::theme_util::switch("set-downloads-by-host", downloads_by_host_on, theme)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.controller
+                            .update(cx, |c, cx| c.set_downloads_by_host(!downloads_by_host_on, cx));
+                    })),
+                theme,
+            )),
         section_card(theme)
             .when(cfg!(target_os = "android"), |d| d.hidden())
             .child(card_title("Default browser", theme))
@@ -563,6 +588,7 @@ pub(super) fn render_performance_section(
         restore_on,
         unload_on,
         efficiency,
+        page_access,
         vpn_on,
         gpu_on,
         game_mode_on,
@@ -574,6 +600,7 @@ pub(super) fn render_performance_section(
             d.restore_tabs,
             d.unload_inactive_tabs,
             d.efficiency_setting(),
+            d.page_access,
             d.vpn_enabled,
             d.gpu_boost,
             d.game_mode,
@@ -623,6 +650,27 @@ pub(super) fn render_performance_section(
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.controller
                 .update(cx, |c, cx| c.set_efficiency_mode(mode, cx));
+        }))
+    })
+    .collect();
+
+    let page_access_btns: Vec<_> = [
+        (PageAccess::Automatic, "Automatic"),
+        (PageAccess::Off, "Off"),
+        (PageAccess::Everything, "Everything"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (access, label))| {
+        pill_btn(
+            SharedString::from(format!("set-page-access-{i}")),
+            label,
+            page_access == access,
+            theme,
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.controller
+                .update(cx, |c, cx| c.set_page_access(access, cx));
         }))
     })
     .collect();
@@ -712,8 +760,14 @@ pub(super) fn render_performance_section(
                 ))
                 .child(choice_group(
                     "Efficiency mode",
-                    "On: Arona and all its processes run at low priority with Windows Efficiency mode (EcoQoS) to save power. Off: Windows never throttles Arona. Windows: leave it to Windows' own decision.",
+                    "On: full speed while you use Arona, low priority with Windows Efficiency mode (EcoQoS) while you use another program. Off: Windows never throttles what you have open. Windows: leave it to Windows' own decision. Hidden tabs are always throttled.",
                     efficiency_btns,
+                    theme,
+                ))
+                .child(choice_group(
+                    "Page access for other programs",
+                    "Input methods, screen readers and other tools can ask Arona what is on a page, which slows down long pages. Automatic: only the visible part, or everything for screen readers. Off: fastest, but such programs can't see pages. Everything: always the whole page. Needs a restart of Arona.",
+                    page_access_btns,
                     theme,
                 ))
                 .child(choice_group(

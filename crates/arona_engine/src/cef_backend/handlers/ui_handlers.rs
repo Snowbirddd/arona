@@ -17,10 +17,10 @@ use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use super::super::downloads::AronaDownloadHandler;
 use super::super::extensions::inject_matching_extension_scripts;
-use super::super::{black_tab, nudge_repaint};
+use super::super::black_tab;
 use super::super::{
     CefSharedState, PendingPageContextMenu, SendSync, SitePermissionRules, cef_str_to_string,
-    cef_userfree_to_string,
+    cef_userfree_to_string, page_is_running,
 };
 use super::app::{BRIDGE_MSG_NAME, build_document_start_bundle, strip_url_fragment};
 use super::lifecycle::{AronaLifeSpanHandler, send_navigation_entries_snapshot};
@@ -111,6 +111,8 @@ pub(super) enum BridgeMessage {
     SetupDone(crate::SetupChoices),
     #[serde(rename = "hover_link")]
     HoverLink { url: String },
+    #[serde(rename = "page_running")]
+    PageRunning,
     #[serde(rename = "cosmetic_query")]
     CosmeticQuery {
         #[serde(default)]
@@ -167,6 +169,53 @@ wrap_download_image_callback! {
                     png_bytes,
                 });
             }
+        }
+    }
+}
+
+wrap_download_image_callback! {
+    pub(crate) struct AronaPageImageCallback {
+        tab_id: TabId,
+        requested_url: String,
+        action: crate::PageImageAction,
+        tx: flume::Sender<WebEvent>,
+    }
+
+    impl DownloadImageCallback {
+        fn on_download_image_finished(
+            &self,
+            image_url: Option<&CefString>,
+            _http_status_code: i32,
+            image: Option<&mut Image>,
+        ) {
+            let url = image_url
+                .map(cef_str_to_string)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| self.requested_url.clone());
+            let png_bytes = image.and_then(|img| {
+                let mut pw = 0_i32;
+                let mut ph = 0_i32;
+                let bin = img.as_png(1.0, 1, Some(&mut pw), Some(&mut ph))?;
+                let sz = bin.size();
+                if sz == 0 || sz > 64 * 1024 * 1024 {
+                    return None;
+                }
+                let mut buf = vec![0_u8; sz];
+                let copied = bin.data(Some(&mut buf), 0);
+                buf.truncate(copied);
+                if buf.len() >= 8 && buf[..8] == [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a] {
+                    Some(buf)
+                } else {
+                    None
+                }
+            });
+
+            let _ = self.tx.send(WebEvent::PageImageFetched {
+                tab_id: self.tab_id,
+                url,
+                action: self.action,
+                png_bytes,
+            });
         }
     }
 }
@@ -622,9 +671,6 @@ wrap_load_handler! {
             }
             let url = cef_userfree_to_string(&frame.url());
             check_cookie_bloat(browser.as_deref(), &url);
-            if let Some(host) = browser.as_ref().and_then(|b| b.host()) {
-                nudge_repaint(&host);
-            }
             black_tab::watch(&self.shared, self.tab_id, black_tab::Trigger::Loaded);
 
             if let Some(b) = browser.as_ref()
@@ -1266,13 +1312,14 @@ wrap_client! {
                         });
                     }
                     BridgeMessage::AutofillRequest { entry_id, field } => {
-                        let page = self.shared.views.lock().get(&self.tab_id).and_then(|v| v.last_applied_bounds);
+                        let page = self.shared.views.lock().get(&self.tab_id).map(|v| v.applied);
                         let _ = self.shared.tx.send(WebEvent::AutofillRequested {
                             tab_id: self.tab_id,
                             entry_id,
                             field: field.zip(page).and_then(|(f, (page, _))| field_in_window(page, f)),
                         });
                     }
+                    BridgeMessage::PageRunning => page_is_running(&self.shared, self.tab_id),
                     other => dispatch_bridge_message(self.tab_id, other, &self.shared.tx),
                 }
             }
@@ -1299,6 +1346,7 @@ fn dispatch_bridge_message(tab_id: TabId, msg: BridgeMessage, tx: &flume::Sender
         BridgeMessage::CosmeticQuery { .. }
         | BridgeMessage::Download { .. }
         | BridgeMessage::AutofillRequest { .. }
+        | BridgeMessage::PageRunning
         | BridgeMessage::Userscript { .. } => return,
         BridgeMessage::Peek { url, auto } => WebEvent::PeekRequested { tab_id, url, auto },
         BridgeMessage::SetupDone(choices) => WebEvent::SetupFinished { tab_id, choices },
