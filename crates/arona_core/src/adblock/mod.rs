@@ -13,6 +13,7 @@ mod overlay;
 mod popups;
 mod preprocess;
 mod resources;
+mod rewrite;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,10 +23,18 @@ use adblock::request::Request as BraveRequest;
 use self::base::CompiledBase;
 use self::overlay::CompiledOverlay;
 use self::preprocess::{host_matches_set, match_response_headers, normalize_host, same_site};
+use self::rewrite::Rewrite;
 use crate::site_controls::BlockLevel;
 use crate::url_util::extract_host;
 
 pub use self::preprocess::host_in_allowlist;
+
+/// A filter list's text and whether it may use the state-writing (`trusted-*`) scriptlets.
+/// Only uBlock Origin's own lists are trusted, see `FilterSubscription::is_trusted`.
+pub struct FilterList {
+    pub text: String,
+    pub trusted: bool,
+}
 
 /// Request type reported by the browser engine, mapped directly to Brave `adblock-rust` request types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -145,7 +154,11 @@ impl AdblockEngine {
         let base = if filter_lists.is_empty() && !debug_rules {
             CompiledBase::default_shared()
         } else {
-            Arc::new(CompiledBase::build(filter_lists, debug_rules))
+            let lists: Vec<FilterList> = filter_lists
+                .iter()
+                .map(|text| FilterList { text: text.clone(), trusted: false })
+                .collect();
+            Arc::new(CompiledBase::build(&lists, debug_rules))
         };
         Self::from_base(base, enabled, custom_rules, allowlist)
     }
@@ -172,7 +185,7 @@ impl AdblockEngine {
         custom_rules: &[String],
         allowlist: &[String],
         fingerprint: &str,
-        load: impl FnOnce() -> Vec<String>,
+        load: impl FnOnce() -> Vec<FilterList>,
     ) -> Self {
         let cache_dir = crate::store::default_data_dir().join("filter-lists");
         let base = CompiledBase::load_or_build_cached_fp(&cache_dir, fingerprint, load);
@@ -225,7 +238,7 @@ impl AdblockEngine {
     }
 
     /// Loads the trackers-only engine for [`BlockLevel::Light`] (snapshot-cached like the main one).
-    pub fn load_light_lists(&mut self, fingerprint: &str, load: impl FnOnce() -> Vec<String>) {
+    pub fn load_light_lists(&mut self, fingerprint: &str, load: impl FnOnce() -> Vec<FilterList>) {
         let cache_dir = crate::store::default_data_dir().join("filter-lists");
         self.light = Some(CompiledBase::load_or_build_light(&cache_dir, fingerprint, load));
     }
@@ -461,26 +474,29 @@ impl AdblockEngine {
             }
         }
 
-        // 4. `$removeparam=` URL rewriting (overlay first, then base).
-        if let Some(rewritten) = overlay_res.rewritten_url.filter(|u| u != trimmed) {
-            return NetworkOutcome {
-                decision: NetworkDecision::RewriteUrl(rewritten),
-                matched_rule: if include_matched_rule {
-                    overlay_res.filter.and_then(|f| f.raw_line)
-                } else {
-                    None
-                },
-            };
+        // 4. Address rewriting (`$removeparam=`, `$urlskip=`, `$uritransform=`): user rules first,
+        // then the page's lists. A `@@...$removeparam` exception stops all parameter removal.
+        let is_document = kind == RequestKind::Document;
+        let rewrite_out = |url: String, rule: Option<String>| NetworkOutcome {
+            decision: NetworkDecision::RewriteUrl(url),
+            matched_rule: if include_matched_rule { rule } else { None },
+        };
+        match self.overlay.rewriter.apply(&req, trimmed, is_document) {
+            Rewrite::Excepted => return allow(None),
+            Rewrite::Url { url, rule } => return rewrite_out(url, Some(rule)),
+            Rewrite::None => {}
         }
-        if let Some(rewritten) = base_res.rewritten_url.filter(|u| u != trimmed) {
-            return NetworkOutcome {
-                decision: NetworkDecision::RewriteUrl(rewritten),
-                matched_rule: if include_matched_rule {
-                    base_res.filter.and_then(|f| f.raw_line)
-                } else {
-                    None
-                },
-            };
+        if let Some(u) = overlay_res.rewritten_url.filter(|u| u != trimmed) {
+            return rewrite_out(u, overlay_res.filter.and_then(|f| f.raw_line));
+        }
+        match base.rewriter.apply(&req, trimmed, is_document) {
+            Rewrite::Excepted => {}
+            Rewrite::Url { url, rule } => return rewrite_out(url, Some(rule)),
+            Rewrite::None => {
+                if let Some(u) = base_res.rewritten_url.filter(|u| u != trimmed) {
+                    return rewrite_out(u, base_res.filter.and_then(|f| f.raw_line));
+                }
+            }
         }
 
         allow(if include_matched_rule {
@@ -488,6 +504,35 @@ impl AdblockEngine {
         } else {
             None
         })
+    }
+
+    /// Whether a list blocks the whole page at `url` (scam, malware and similar).
+    /// The user's rules (block or exception) win over the lists; the blocking level does not
+    /// matter, but Light uses its own lists.
+    pub fn is_blocked_page(&self, url: &str) -> bool {
+        let trimmed = url.trim();
+        if !self.overlay.enabled || !crate::url_util::is_web_url(trimmed) {
+            return false;
+        }
+        let Some(host) = extract_host(trimmed).map(|h| normalize_host(&h)) else {
+            return false;
+        };
+        if host == "localhost" || host == "127.0.0.1" || self.is_host_allowlisted(&host) {
+            return false;
+        }
+        let Ok(req) = BraveRequest::new(trimmed, trimmed, "document", "get") else {
+            return false;
+        };
+        for user in [&self.overlay.engine, &self.overlay.page_engine] {
+            let res = user.check_network_request_subset(&req, false, true);
+            if res.should_block() {
+                return true;
+            }
+            if res.exception.is_some() {
+                return false;
+            }
+        }
+        self.base_for(&host).page_engine.check_network_request(&req).should_block()
     }
 
     /// Returns lowercase HTTP response header names to strip for `(url, source_url)` from
@@ -667,7 +712,9 @@ mod tests {
     }
 
     fn cached_in(dir: &std::path::Path, fingerprint: &str, lists: &[String]) -> AdblockEngine {
-        let base = CompiledBase::load_or_build_cached_fp(dir, fingerprint, || lists.to_vec());
+        let base = CompiledBase::load_or_build_cached_fp(dir, fingerprint, || {
+            lists.iter().map(|t| FilterList { text: t.clone(), trusted: false }).collect()
+        });
         AdblockEngine::from_base(base, true, &[], &[])
     }
 
@@ -695,7 +742,7 @@ mod tests {
         let light = CompiledBase::load_or_build_light(
             &std::env::temp_dir().join(format!("arona_light_{}", uuid::Uuid::new_v4())),
             "v1",
-            || vec!["||tracker.net^\n".to_owned()],
+            || vec![FilterList { text: "||tracker.net^\n".to_owned(), trusted: false }],
         );
         let sites = [
             ("www.light.example".to_owned(), BlockLevel::Light),
@@ -1017,7 +1064,7 @@ mod tests {
         );
         let js = e.cosmetic_and_scriptlets_with_generichide_for_url("https://streaming.example/watch/1").1;
         assert!(
-            js.contains("window.open"),
+            js.contains("\nnoWindowOpenIf(\"adclick\")"),
             "nowoif scriptlet should inject: {js}"
         );
         assert!(js.contains("_pop"), "aopr scriptlet should inject: {js}");
@@ -1032,7 +1079,7 @@ mod tests {
         ));
         let ag_js = e.cosmetic_and_scriptlets_with_generichide_for_url("https://firstparty.example/g/1/").1;
         assert!(
-            ag_js.contains("window.open"),
+            ag_js.contains("\nnoWindowOpenIf("),
             "AdGuard prevent-window-open should inject: {ag_js}"
         );
         assert!(
@@ -1167,15 +1214,13 @@ mod tests {
             script.contains("Sponsored"),
             "procedural arg should be embedded"
         );
-        // State-writing scriptlets from a subscribed list are refused; the user's own rules may use them.
+        // `trusted-*` scriptlets from an ordinary list are refused (`cookie-remover` is harmless
+        // by itself); the user's own rules and uBlock Origin's lists may use them.
         assert!(
             !script.contains("adBlocked"),
             "list must not inject trusted-set-constant"
         );
-        assert!(
-            !script.contains("tracking_id"),
-            "list must not inject cookie-remover"
-        );
+        assert!(script.contains("tracking_id"), "cookie-remover is open to all lists");
         let user = AdblockEngine::with_lists(
             true,
             &[
@@ -1212,6 +1257,185 @@ mod tests {
             dbg_out.matched_rule.is_some(),
             "debug engine returns matched rule for logger"
         );
+    }
+
+    fn trusted_engine(text: &str) -> AdblockEngine {
+        let lists = [FilterList { text: text.to_owned(), trusted: true }];
+        AdblockEngine::from_base(Arc::new(CompiledBase::build(&lists, false)), true, &[], &[])
+    }
+
+    #[test]
+    fn trusted_lists_may_use_trusted_scriptlets() {
+        let rules = "example.com##+js(trusted-set-constant, adBlocked, false)\n";
+        let (_, script, _) = trusted_engine(rules)
+            .cosmetic_and_scriptlets_with_generichide_for_url("https://example.com/feed");
+        assert!(script.contains("adBlocked"), "trusted list must inject trusted-set-constant");
+        let (_, script, _) = list_engine(rules)
+            .cosmetic_and_scriptlets_with_generichide_for_url("https://example.com/feed");
+        assert!(!script.contains("adBlocked"));
+        assert!(crate::filter_lists::FilterSubscription::new(
+            "x",
+            "https://ublockorigin.github.io/uAssets/filters/filters.txt",
+            true
+        )
+        .is_trusted());
+        assert!(!crate::filter_lists::FilterSubscription::new(
+            "x",
+            "https://ublockorigin.github.io.evil.example/uAssets/filters.txt",
+            true
+        )
+        .is_trusted());
+    }
+
+    #[test]
+    fn adguard_cosmetics_and_scriptlets_translate() {
+        let e = list_engine(
+            "shop.example#$#.banner { display: none !important; }\n\
+             shop.example#$#.box { height: 1px !important; width: 2px }\n\
+             shop.example#$?#.gone { remove: true; }\n\
+             shop.example#?#.promo:has-text(Ad)\n\
+             shop.example#$#@media print { .x { color: red } }\n\
+             shop.example#@$#.box { height: 1px }\n\
+             shop.example#%#//scriptlet('ubo-abort-on-property-read', 'x,y')\n\
+             shop.example#@%#//scriptlet('abort-on-property-read', 'x,y')\n",
+        );
+        let css = e.cosmetic_css("shop.example");
+        assert!(css.contains(".banner"), "{css}");
+        let (_, js, _) = e.cosmetic_and_scriptlets_with_generichide_for_url("https://shop.example/");
+        assert!(js.contains(".gone"), "remove: true should become :remove(): {js}");
+        assert!(js.contains(".promo"), "#?# should become ##: {js}");
+        assert!(!js.contains("color: red"), "@media rules are dropped");
+    }
+
+    #[test]
+    fn slow_generic_hiding_dropped_unhide_everywhere_applies() {
+        let e = list_engine(
+            "##.keep-me\n\
+             ##div[class*=\"ad-\"]\n\
+             ##.proc:has-text(x)\n\
+             ##.unhidden-everywhere\n\
+             #@#.unhidden-everywhere\n\
+             shop.example##div[class*=\"ad-\"]\n",
+        );
+        let classes = ["keep-me".to_owned(), "unhidden-everywhere".to_owned(), "proc".to_owned()];
+        let css = e.generic_cosmetic_css_for_classes_ids("https://news.example/", &classes, &[]);
+        assert!(css.contains(".keep-me"), "{css}");
+        assert!(!css.contains("unhidden-everywhere"), "{css}");
+        assert!(!css.contains("proc"), "{css}");
+    }
+
+    #[test]
+    fn denyallow_reason_and_csp_doc_options() {
+        let e = list_engine(
+            "*$script,3p,denyallow=cdn.example|api.example,domain=page.example\n\
+             ||tracker.example^$doc,reason=tracker\n\
+             ||sandbox.example^$doc,csp=sandbox\n\
+             ||pop.example^$popup,3p,denyallow=ok.example,domain=page.example\n",
+        );
+        let k = RequestKind::Script;
+        assert!(e.should_block_kind("https://x.example/a.js", "page.example", k));
+        assert!(!e.should_block_kind("https://cdn.example/a.js", "page.example", k));
+        assert!(!e.should_block_kind("https://sub.api.example/a.js", "page.example", k));
+        assert!(!e.should_block_kind("https://x.example/a.js", "other.example", k));
+        assert!(e.should_block_kind("https://tracker.example/", "news.example", RequestKind::Document));
+        assert_eq!(
+            e.csp_directives_for_url("https://sandbox.example/", false).as_deref(),
+            Some("sandbox")
+        );
+        assert!(e.should_block_kind("https://pop.example/x", "page.example", RequestKind::Popup));
+    }
+
+    #[test]
+    fn rewrite_rules_the_library_refuses() {
+        // An ordinary list may not send the user elsewhere.
+        assert_eq!(
+            list_engine("||youtube.com/redirect?*^q=http$urlskip=?q\n").check_network_decision(
+                "https://www.youtube.com/redirect?q=https%3A%2F%2Fexample.org%2Fa",
+                "",
+                RequestKind::Document
+            ),
+            NetworkDecision::Allow
+        );
+        let e = trusted_engine(
+            "||click.redditmail.com/CL0/$urlskip=/\\/CL0\\/(http.*?)\\// -uricomponent\n\
+             ||offerdaily.ir/external^$doc,urlskip=/\\/external\\/(.*)/ -base64\n\
+             ||youtube.com/redirect?*^q=http$urlskip=?q +https\n\
+             ||amazon.com/s/ref=$doc,uritransform=/\\/ref=[^\\/?#]+//\n\
+             ||bhphotovideo.com/c/product/*.html/$doc,uritransform=/\\.html\\/[^?#]+/.html/\n\
+             ||reddit.com^$doc,removeparam=/web_only=/\n\
+             ||site.example^$removeparam=utm_source\n\
+             ||web.archive.org^$doc,removeparam\n\
+             @@||web.archive.org/*/http$removeparam\n",
+        );
+        let doc = |u: &str| e.check_network_decision(u, "", RequestKind::Document);
+        let rw = |u: &str| NetworkDecision::RewriteUrl(u.to_owned());
+        assert_eq!(
+            doc("https://click.redditmail.com/CL0/https%3A%2F%2Fwww.reddit.com%2Fr%2Fx/1/rest"),
+            rw("https://www.reddit.com/r/x")
+        );
+        assert_eq!(
+            doc("https://offerdaily.ir/external/aHR0cHM6Ly9leGFtcGxlLm9yZy9h"),
+            rw("https://example.org/a")
+        );
+        assert_eq!(
+            doc("https://www.youtube.com/redirect?event=x&q=http%3A%2F%2Fexample.org%2Fa"),
+            rw("https://example.org/a")
+        );
+        assert_eq!(doc("https://www.amazon.com/s/ref=nb?k=x"), rw("https://www.amazon.com/s?k=x"));
+        assert_eq!(
+            doc("https://www.bhphotovideo.com/c/product/1-REG.html/BI/1?a=1"),
+            rw("https://www.bhphotovideo.com/c/product/1-REG.html?a=1")
+        );
+        assert_eq!(
+            doc("https://www.reddit.com/r/x?a=1&web_only=true"),
+            rw("https://www.reddit.com/r/x?a=1")
+        );
+        // The library's own `removeparam=name` keeps working.
+        assert_eq!(
+            e.check_network_decision("https://site.example/p?utm_source=x&id=1", "", RequestKind::Xhr),
+            rw("https://site.example/p?id=1")
+        );
+        // An exception stops every removal on that request.
+        assert_eq!(
+            doc("https://web.archive.org/web/2020/http://a.example/?x=1"),
+            NetworkDecision::Allow
+        );
+        assert_eq!(
+            doc("https://web.archive.org/web/2020/?x=1"),
+            rw("https://web.archive.org/web/2020/")
+        );
+        // urlskip only for top-level documents.
+        assert_eq!(
+            e.check_network_decision(
+                "https://offerdaily.ir/external/aHR0cHM6Ly9leGFtcGxlLm9yZy9h",
+                "news.example",
+                RequestKind::Xhr
+            ),
+            NetworkDecision::Allow
+        );
+    }
+
+    #[test]
+    fn whole_page_rules_block_clicked_links() {
+        let e = AdblockEngine::with_lists(
+            true,
+            &["@@||user-ok.example^".to_owned(), "||user-bad.example^$doc".to_owned()],
+            &["allowed.example".to_owned()],
+            &["||scam.example^$doc\n||evil.example^$all\n||both.example^$doc\n@@||fine.scam.example^$doc\n||user-ok.example^$doc\n||user-bad.example^$doc,badfilter\n||allowed.example^$doc\n||part.example^$doc,domain=other.example\n||plain.example^\n".to_owned()],
+        );
+        assert!(e.is_blocked_page("https://scam.example/"));
+        assert!(e.is_blocked_page("https://www.scam.example/x?y=1"));
+        assert!(e.is_blocked_page("https://evil.example/"));
+        assert!(!e.is_blocked_page("https://fine.scam.example/"));
+        assert!(!e.is_blocked_page("https://other.example/"));
+        assert!(!e.is_blocked_page("https://allowed.example/"));
+        assert!(!e.is_blocked_page("http://localhost/"));
+        assert!(!e.is_blocked_page("about:blank"));
+        // User rules win over the lists, block or exception.
+        assert!(!e.is_blocked_page("https://user-ok.example/"));
+        assert!(e.is_blocked_page("https://user-bad.example/"));
+        assert!(!e.is_blocked_page("https://plain.example/"));
+        assert!(!e.with_updated_overlay(false, true, true, &[], &[]).is_blocked_page("https://scam.example/"));
     }
 
     #[test]

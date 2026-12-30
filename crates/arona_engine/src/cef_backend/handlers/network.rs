@@ -3,10 +3,10 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use arona_core::adblock::{NetworkDecision, RequestKind};
-use arona_core::url_util::extract_host;
+use arona_core::url_util::{extract_host, is_web_url};
 use arona_core::{AdblockEngine, TabId};
 use cef::*;
 use parking_lot::{Mutex, RwLock};
@@ -15,7 +15,8 @@ use super::super::response_filter::{
     MAX_FILTER_BYTES, classify_prune_mode, create_body_prune_filter, is_youtube_html_url,
 };
 use super::super::{cef_str_to_string, cef_userfree_to_string};
-use super::app::{SCRIPTLET_MSG_NAME, build_document_start_bundle, strip_url_fragment};
+use super::super::bundle_mailbox;
+use super::app::{build_document_start_bundle, strip_url_fragment};
 use super::ui_handlers::{FlushCollapseUrlsTask, pending_collapse_urls};
 use crate::WebEvent;
 
@@ -820,6 +821,19 @@ wrap_resource_request_handler! {
     }
 }
 
+static ALLOWED_PAGES: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+fn allowed_pages() -> &'static Mutex<HashSet<String>> {
+    ALLOWED_PAGES.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Lets a page through that a filter list blocks as a whole (by host, until Arona closes).
+pub(in crate::cef_backend) fn allow_page(url: &str) {
+    if let Some(host) = extract_host(url) {
+        allowed_pages().lock().insert(host);
+    }
+}
+
 /// Cancels a navigation to a desktop app's link and reports it as `ExternalAppRequested`.
 /// Returns false for links the browser handles itself.
 pub(super) fn intercept_external_app(
@@ -889,6 +903,18 @@ wrap_request_handler! {
                 return 1;
             }
             if frame.is_main() == 0 {
+                // The frame's own bundle, in place before its first script (see `bundle_mailbox`).
+                if is_web_url(&target) {
+                    let engine = Arc::clone(&*self.adblock.read());
+                    let page_host = self.current_host.read().clone();
+                    // An empty bundle also removes one from before the user turned blocking off here.
+                    let bundle = if engine.is_host_allowlisted(&page_host) {
+                        String::new()
+                    } else {
+                        build_document_start_bundle(&engine, &target)
+                    };
+                    bundle_mailbox::put(strip_url_fragment(&target), &bundle);
+                }
                 return 0;
             }
             if let Some(b) = browser.as_ref() {
@@ -903,7 +929,18 @@ wrap_request_handler! {
             }
             let page_host = self.current_host.read().clone();
             let engine = Arc::clone(&*self.adblock.read());
-            if is_redirect != 0 || user_gesture == 0 {
+            // A page that a filter list blocks as a whole needs the user's OK, even after a click.
+            let blocked_page = engine.is_blocked_page(&url);
+            let allowed_page = blocked_page
+                && extract_host(&url).is_some_and(|h| allowed_pages().lock().contains(&h));
+            if blocked_page && !allowed_page {
+                let _ = self.tx.send(WebEvent::PageBlocked {
+                    tab_id: self.tab_id,
+                    url,
+                });
+                return 1;
+            }
+            if !allowed_page && (is_redirect != 0 || user_gesture == 0) {
                 let pop_decision = engine.check_network_decision(
                     &url,
                     &page_host,
@@ -937,22 +974,17 @@ wrap_request_handler! {
                 &page_host,
                 RequestKind::Document,
             ) && new_url != url
+                && cef_userfree_to_string(&req.method()).eq_ignore_ascii_case("GET")
             {
                 frame.load_url(Some(&CefString::from(new_url.as_str())));
                 return 1;
             }
 
-            // Pre-deliver document_start scriptlets + procedural cosmetics to the renderer
-            // process so `on_context_created` runs them synchronously before any page script.
+            // Put the document_start bundle where the page process reads it in
+            // `on_context_created`, before any page script.
             let target_url = strip_url_fragment(&url);
             let bundle = build_document_start_bundle(&engine, &url);
-            if let Some(mut msg) = process_message_create(Some(&CefString::from(SCRIPTLET_MSG_NAME))) {
-                if let Some(list) = msg.argument_list() {
-                    list.set_string(0, Some(&CefString::from(target_url)));
-                    list.set_string(1, Some(&CefString::from(bundle.as_str())));
-                }
-                frame.send_process_message(ProcessId::RENDERER, Some(&mut msg));
-            }
+            bundle_mailbox::put(target_url, &bundle);
             *self.doc_start_bundle_cache.lock() = Some((
                 target_url.to_owned(),
                 engine.source_key(),

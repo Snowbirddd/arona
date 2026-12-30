@@ -7,6 +7,8 @@ use super::*;
 const PROMPT_GUARD: Duration = Duration::from_millis(600);
 /// Allowed sites may open their app at most this often.
 const REOPEN_DELAY: Duration = Duration::from_secs(1);
+/// A host the user went back from is not asked about again in that tab for this long.
+const BLOCKED_PAGE_RETRY: Duration = Duration::from_secs(10);
 
 impl BrowserController {
     /// A page asked to open a desktop app: opens it when the site is allowed, asks otherwise.
@@ -84,6 +86,55 @@ impl BrowserController {
                 }
                 this.external_app_opened_at = Some(Instant::now());
                 arona_ui_kit::win_util::open_external_app(url);
+            });
+        })
+        .detach();
+    }
+
+    /// A page that a filter list blocks as a whole was stopped: asks whether to open it anyway.
+    pub(super) fn request_blocked_page(&mut self, tab_id: TabId, url: String, cx: &mut Context<Self>) {
+        let host = arona_core::url_util::extract_host(&url).unwrap_or_default();
+        let peek = self.peek_sessions.get(&tab_id);
+        let peek_window = peek.and_then(|p| p.window_handle);
+        if self.external_app_prompt
+            || self
+                .page_blocked_declined
+                .as_ref()
+                .is_some_and(|(t, h, at)| *t == tab_id && *h == host && at.elapsed() < BLOCKED_PAGE_RETRY)
+        {
+            return;
+        }
+        if peek.is_none() && !self.data.is_tab_visible(tab_id) && !self.is_pip_tab(tab_id) {
+            self.show_toast(format!("Blocked {host}, a filter list marks it as unsafe"), cx);
+            return;
+        }
+        let Some(window) = peek_window.or(self.main_window_handle) else {
+            return;
+        };
+        self.external_app_prompt = true;
+        cx.spawn(async move |this, cx| {
+            let shown_at = Instant::now();
+            let title = format!("Open {host} anyway?");
+            let detail = "One of your filter lists blocks this page. Such pages are often scams, malware or ads.";
+            let answers = ["Go back", "Open anyway"];
+            let reply = cx.update(|cx| {
+                window.update(cx, |_, window, cx| {
+                    window.prompt(gpui::PromptLevel::Warning, &title, Some(detail), &answers, cx)
+                })
+            });
+            // A closed dialog or window counts as going back.
+            let open = match reply {
+                Ok(rx) => rx.await.ok() == Some(1),
+                Err(_) => false,
+            } && shown_at.elapsed() > PROMPT_GUARD;
+            let _ = this.update(cx, |this, _| {
+                this.external_app_prompt = false;
+                if open {
+                    this.engine.allow_page(&url);
+                    this.engine.navigate(tab_id, &url);
+                } else {
+                    this.page_blocked_declined = Some((tab_id, host, Instant::now()));
+                }
             });
         })
         .detach();

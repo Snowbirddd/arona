@@ -61,10 +61,20 @@ fn is_youtube_host(url: &str) -> Option<url::Url> {
 }
 
 fn is_youtube_ad_json_url(url: &str) -> bool {
-    is_youtube_host(url).is_some_and(|parsed| {
-        let path = parsed.path();
-        path.ends_with("/youtubei/v1/player") || path.ends_with("/youtubei/v1/next")
-    })
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    let known = ["youtube.com", "youtube-nocookie.com", "youtubekids.com"]
+        .iter()
+        .any(|d| host == *d || host.strip_suffix(d).is_some_and(|h| h.ends_with('.')));
+    let path = parsed.path();
+    known
+        && (path == "/playlist"
+            || path.rsplit('/').next() == Some("reel_watch_sequence")
+            || ["player", "next", "get_watch", "navigation/resolve_url"]
+                .iter()
+                .any(|p| path.ends_with(&format!("/youtubei/v1/{p}"))))
 }
 
 pub(super) fn is_youtube_html_url(url: &str) -> bool {
@@ -591,27 +601,93 @@ impl HtmlPruner {
     }
 }
 
-/// Removes top-level YouTube ad payload keys from `youtubei/v1/{player,next}` JSON responses
-/// (mirroring uBlock Origin's `json-prune` before page scripts read them).
+fn strip_youtube_ad_keys(v: &mut serde_json::Value) -> bool {
+    let Some(obj) = v.as_object_mut() else {
+        return false;
+    };
+    let mut removed = false;
+    for key in YOUTUBE_AD_JSON_KEYS {
+        removed |= obj.remove(*key).is_some();
+    }
+    removed
+}
+
+/// Drops `adSlotRenderer` items from every `contents` array, at any depth.
+fn drop_youtube_ad_slots(v: &mut serde_json::Value) -> bool {
+    use serde_json::Value;
+    let mut removed = false;
+    match v {
+        Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                if let (true, Value::Array(items)) = (key == "contents", &mut *child) {
+                    let before = items.len();
+                    items.retain(|i| !i.as_object().is_some_and(|o| o.contains_key("adSlotRenderer")));
+                    removed |= items.len() != before;
+                }
+                removed |= drop_youtube_ad_slots(child);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                removed |= drop_youtube_ad_slots(child);
+            }
+        }
+        _ => {}
+    }
+    removed
+}
+
+fn prune_youtube_response(v: &mut serde_json::Value) -> bool {
+    use serde_json::Value;
+    let mut removed = strip_youtube_ad_keys(v);
+    for path in [
+        "/playerResponse",
+        "/endpoint/watchEndpoint/unserializedPrefetchData/playerResponse",
+    ] {
+        if let Some(p) = v.pointer_mut(path) {
+            removed |= strip_youtube_ad_keys(p);
+        }
+    }
+    // Shorts feed entries that are ads.
+    for path in ["/entries", "/reelWatchSequenceResponse/entries"] {
+        if let Some(Value::Array(items)) = v.pointer_mut(path) {
+            let before = items.len();
+            items.retain(|e| {
+                !e.pointer("/command/reelWatchEndpoint/adClientParams/isAd")
+                    .is_some_and(|ad| *ad != Value::Bool(false))
+            });
+            removed |= items.len() != before;
+        }
+    }
+    removed | drop_youtube_ad_slots(v)
+}
+
+/// Removes ad payloads from YouTube's `youtubei/v1` JSON responses (mirroring uBlock Origin's
+/// `json-prune` before page scripts read them). The rules are shape-based, not per endpoint.
 fn prune_youtube_ad_json(bytes: &[u8]) -> Vec<u8> {
-    // Most player/next responses carry no ads: skip the full parse and re-serialize.
-    let has_ad_key = std::str::from_utf8(bytes)
-        .is_ok_and(|text| YOUTUBE_AD_JSON_KEYS.iter().any(|k| text.contains(k)));
-    if !has_ad_key {
+    // Most responses carry no ads: skip the full parse and re-serialize.
+    let has_marker = std::str::from_utf8(bytes).is_ok_and(|text| {
+        YOUTUBE_AD_JSON_KEYS
+            .iter()
+            .chain(&["adSlotRenderer", "isAd"])
+            .any(|k| text.contains(k))
+    });
+    if !has_marker {
         return bytes.to_vec();
     }
     let Ok(mut val) = serde_json::from_slice::<serde_json::Value>(bytes) else {
         return bytes.to_vec();
     };
-    let Some(obj) = val.as_object_mut() else {
-        return bytes.to_vec();
-    };
-    let mut removed = false;
-    for key in YOUTUBE_AD_JSON_KEYS {
-        if obj.remove(*key).is_some() {
-            removed = true;
+    let removed = match &mut val {
+        serde_json::Value::Array(items) => {
+            let mut removed = false;
+            for item in items {
+                removed |= prune_youtube_response(item);
+            }
+            removed
         }
-    }
+        v => prune_youtube_response(v),
+    };
     if !removed {
         return bytes.to_vec();
     }
@@ -962,6 +1038,57 @@ mod tests {
         let clean = br#"{"videoDetails":{"videoId":"abc"}}"#;
         assert_eq!(prune_youtube_ad_json(clean), clean);
         assert_eq!(prune_youtube_ad_json(b"not-json"), b"not-json");
+    }
+
+    #[test]
+    fn youtube_ad_json_urls() {
+        for yes in [
+            "https://www.youtube.com/youtubei/v1/get_watch?prettyPrint=false",
+            "https://m.youtube.com/youtubei/v1/reel/reel_watch_sequence",
+            "https://www.youtube.com/youtubei/v1/navigation/resolve_url",
+            "https://www.youtube.com/youtubei/v1/next",
+            "https://music.youtube.com/playlist?list=PL1",
+            "https://www.youtube-nocookie.com/youtubei/v1/player",
+            "https://www.youtubekids.com/youtubei/v1/player",
+        ] {
+            assert!(is_youtube_ad_json_url(yes), "{yes}");
+        }
+        for no in [
+            "https://www.youtube.com/youtubei/v1/search",
+            "https://evilyoutube.com/youtubei/v1/player",
+            "https://example.com/youtubei/v1/player",
+            "https://www.youtube.com/playlist/extra",
+        ] {
+            assert!(!is_youtube_ad_json_url(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn youtube_ad_json_prunes_nested_and_array_shapes() {
+        let parse = |raw: &[u8]| serde_json::from_slice::<serde_json::Value>(&prune_youtube_ad_json(raw)).unwrap();
+        // Array top level, playerResponse and prefetched player response.
+        let v = parse(
+            br#"[{"playerResponse":{"adPlacements":[1],"keep":1}},{"endpoint":{"watchEndpoint":{"unserializedPrefetchData":{"playerResponse":{"playerAds":[1],"keep":2}}}}}]"#,
+        );
+        assert_eq!(v, serde_json::json!([{"playerResponse":{"keep":1}},{"endpoint":{"watchEndpoint":{"unserializedPrefetchData":{"playerResponse":{"keep":2}}}}}]));
+        // Shorts feed: only entries flagged as ads go.
+        let v = parse(
+            br#"{"entries":[{"command":{"reelWatchEndpoint":{"adClientParams":{"isAd":true}}}},{"command":{"reelWatchEndpoint":{"adClientParams":{"isAd":false}}}},{"command":{"reelWatchEndpoint":{"videoId":"a"}}}],"reelWatchSequenceResponse":{"entries":[{"command":{"reelWatchEndpoint":{"adClientParams":{"isAd":true}}}},{"id":1}]}}"#,
+        );
+        assert_eq!(v["entries"].as_array().unwrap().len(), 2);
+        assert_eq!(v["reelWatchSequenceResponse"]["entries"], serde_json::json!([{"id":1}]));
+        // Ad slots in nested `contents`.
+        let v = parse(br#"{"a":{"b":[{"contents":[{"adSlotRenderer":{}},{"videoRenderer":{}}]}]},"contents":[{"adSlotRenderer":{}}]}"#);
+        assert_eq!(v["a"]["b"][0]["contents"], serde_json::json!([{"videoRenderer":{}}]));
+        assert_eq!(v["contents"], serde_json::json!([]));
+        // Markers present but nothing to remove: the bytes stay as they are.
+        for same in [
+            &br#"{ "x": {"isAd": 1}, "entries": [{"command":{"reelWatchEndpoint":{"adClientParams":{"isAd":false}}}}] }"#[..],
+            br#"{ "adSlotRenderer": 1, "contents": [{"a":1}] }"#,
+            br#"{ "nested": {"adPlacements": []} }"#,
+        ] {
+            assert_eq!(prune_youtube_ad_json(same), same);
+        }
     }
 
     #[test]

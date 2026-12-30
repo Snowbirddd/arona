@@ -8,7 +8,7 @@ A fast, zero-AI, zero-telemetry, sidebar-first desktop browser for Windows. Writ
 [GPUI](https://www.gpui.rs/) for the interface and spring-physics animation, and
 [Chromium Embedded Framework (CEF)](https://bitbucket.org/chromiumembedded/cef) for web pages.
 
-> Active development (**v0.5.0**). Windows only.
+> Active development (**v0.5.1**). Windows only.
 >
 > **Download:** grab `AronaSetup.exe` from the [latest release](https://github.com/Snowbirddd/arona/releases/latest). Installed copies update themselves.
 
@@ -22,7 +22,8 @@ A fast, zero-AI, zero-telemetry, sidebar-first desktop browser for Windows. Writ
   (`Ctrl+O` to expand to a full tab), and Mini Window (`Ctrl+Alt+N`).
 - **Built-in ad blocker**: network, video-ad, and cosmetic filtering, per-site pause, preset/regional/custom
   filter-list subscriptions, a Live Rule Tester, Element Picker (persists picked rules to your list and displays
-  them right inside the Shield popover), and a request log. No extension needed.
+  them right inside the Shield popover), a request log, and a warning before pages that a filter list marks as
+  unsafe. No extension needed.
 - **Built-in site tweaks**: native control panels for **X** (hide ads/Grok/clutter + video & GIF downloader),
   **YouTube**, **Reddit**, and **Pixiv** (original-image & ugoira downloader with Shift+Click single-page mode,
   grid quick-download, auto-expand "See all", hover preview lightbox, artwork hotkeys, bookmark count badges,

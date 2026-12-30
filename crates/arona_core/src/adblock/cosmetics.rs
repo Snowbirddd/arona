@@ -18,6 +18,9 @@ fn is_url_allowlisted(url: &str, base: &CompiledBase, overlay: &CompiledOverlay)
             || host_matches_set(&norm, &base.allowlisted_hosts))
 }
 
+/// One script rule: `[selector text, action, action argument]`.
+type Rule = (String, &'static str, String);
+
 /// Returns `(cosmetic_css, scriptlet_js, generichide)` from Brave's `url_cosmetic_resources`
 /// across both `base` and `overlay`. `generichide` is `true` when generic cosmetic hiding
 /// should not run (disabled, non-web URL, allowlisted, or `$generichide`).
@@ -39,26 +42,23 @@ pub(crate) fn cosmetic_and_scriptlets_with_generichide(
     let any_generichide = base_res.generichide || overlay_res.generichide;
     let generichide = !overlay.cosmetic_filtering || any_generichide;
 
-    let css = if !overlay.cosmetic_filtering {
-        String::new()
-    } else {
-        let mut selectors: Vec<&str> = base_res
+    let mut css = String::new();
+    let mut rules: Vec<Rule> = Vec::new();
+    if overlay.cosmetic_filtering {
+        // Site rules only: the generic ones never reach the engine (see preprocess).
+        let all: Vec<&str> = base_res
             .hide_selectors
             .iter()
             .map(String::as_str)
-            .filter(|s| {
-                !overlay_res.exceptions.contains(*s)
-                    && is_plain_css_selector(s)
-                    && !is_slow_unindexed_selector(s)
-            })
-            .chain(
-                overlay_res
-                    .hide_selectors
-                    .iter()
-                    .map(String::as_str)
-                    .filter(|s| is_plain_css_selector(s)),
-            )
+            .filter(|s| !overlay_res.exceptions.contains(*s))
+            .chain(overlay_res.hide_selectors.iter().map(String::as_str))
             .collect();
+        let mut selectors: Vec<&str> = all
+            .iter()
+            .copied()
+            .filter(|s| is_plain_css_selector(s))
+            .collect();
+        rules.extend(all.iter().filter_map(|s| extended_rule(s)));
         // Attribute-based default selectors cannot be matched by `hidden_class_id_selectors`;
         // emit them at document_start (~180 B) unless `$generichide` or `#@#` exempts them.
         if !any_generichide && base.builtin {
@@ -73,8 +73,24 @@ pub(crate) fn cosmetic_and_scriptlets_with_generichide(
         }
         selectors.sort_unstable();
         selectors.dedup();
-        format_hiding_css(&selectors)
-    };
+        css = format_hiding_css(&selectors);
+        let (mut style_css, proc_rules) = procedural_rules(
+            base_res
+                .procedural_actions
+                .iter()
+                .chain(overlay_res.procedural_actions.iter())
+                .map(String::as_str),
+        );
+        rules.extend(proc_rules);
+        style_css.sort_unstable();
+        style_css.dedup();
+        for rule in style_css {
+            if !css.is_empty() {
+                css.push('\n');
+            }
+            css.push_str(&rule);
+        }
+    }
 
     let mut script = base_res.injected_script;
     if !overlay_res.injected_script.is_empty() {
@@ -84,18 +100,13 @@ pub(crate) fn cosmetic_and_scriptlets_with_generichide(
         script.push_str(&overlay_res.injected_script);
     }
 
-    if overlay.cosmetic_filtering
-        && (!base_res.procedural_actions.is_empty() || !overlay_res.procedural_actions.is_empty())
-    {
-        let mut combined_actions: HashSet<String> = base_res.procedural_actions;
-        combined_actions.extend(overlay_res.procedural_actions);
-        let proc_js = compile_procedural_cosmetics_js(&combined_actions);
-        if !proc_js.is_empty() {
-            if !script.is_empty() {
-                script.push('\n');
-            }
-            script.push_str(&proc_js);
+    rules.sort_unstable();
+    rules.dedup();
+    if !rules.is_empty() {
+        if !script.is_empty() {
+            script.push('\n');
         }
+        script.push_str(&compile_procedural_cosmetics_js(&rules));
     }
 
     (css, script, generichide)
@@ -190,47 +201,52 @@ pub(crate) fn generic_cosmetic_css_with_exceptions(
     format_hiding_css(&refs)
 }
 
+/// Operators the browser cannot run natively; the script runtime handles them.
+const EXTENDED: &[&str] = &[
+    ":-abp-",
+    ":has-text(",
+    ":upward(",
+    ":nth-ancestor(",
+    ":style(",
+    ":remove(",
+    ":remove-attr(",
+    ":remove-class(",
+    ":matches-attr(",
+    ":matches-css",
+    ":matches-path(",
+    ":matches-media(",
+    ":matches-prop(",
+    ":matches-property(",
+    ":min-text-length(",
+    ":xpath(",
+    ":contains(",
+    ":if(",
+    ":if-not(",
+    ":others(",
+    ":watch-attr(",
+    ":shadow(",
+];
+
+fn has_extended(s: &str) -> bool {
+    EXTENDED.iter().any(|tok| s.contains(tok))
+}
+
 /// Returns `true` if `sel` is a plain CSS selector suitable for a `<style>` sheet
 /// (rejecting uBO HTML filters `^...`, scriptlets `+js(...)`, procedural/extended
 /// pseudo-classes, and brace injection).
-fn is_plain_css_selector(sel: &str) -> bool {
+pub(super) fn is_plain_css_selector(sel: &str) -> bool {
     let s = sel.trim();
-    if s.is_empty()
-        || s.starts_with('^')
-        || s.starts_with("+js(")
-        || s.contains('{')
-        || s.contains('}')
-    {
-        return false;
-    }
-    const EXTENDED: &[&str] = &[
-        ":-abp-",
-        ":has-text(",
-        ":upward(",
-        ":style(",
-        ":remove(",
-        ":remove-attr(",
-        ":remove-class(",
-        ":matches-attr(",
-        ":matches-css",
-        ":matches-path(",
-        ":matches-media(",
-        ":matches-prop(",
-        ":min-text-length(",
-        ":xpath(",
-        ":contains(",
-        ":if(",
-        ":if-not(",
-        ":others(",
-        ":watch-attr(",
-        ":shadow(",
-    ];
-    !EXTENDED.iter().any(|tok| s.contains(tok))
+    !s.is_empty()
+        && !s.starts_with('^')
+        && !s.starts_with("+js(")
+        && !s.contains('{')
+        && !s.contains('}')
+        && !has_extended(s)
 }
 
-/// Rejects generic unindexed substring-attribute and `:has(...)` selectors that `adblock-rust`
-/// emits on every URL (causing heavy style recalc on animations/hover with near-zero hit rates).
-fn is_slow_unindexed_selector(sel: &str) -> bool {
+/// Rejects unindexed substring-attribute and `:has(...)` selectors. Only meant for rules
+/// that apply to every site; site rules keep them.
+pub(super) fn is_slow_unindexed_selector(sel: &str) -> bool {
     const SLOW: &[&str] = &[
         ":has(",
         "[class^=",
@@ -245,6 +261,103 @@ fn is_slow_unindexed_selector(sel: &str) -> bool {
         "[style*=",
     ];
     SLOW.iter().any(|tok| sel.contains(tok))
+}
+
+/// CSS from list rules must not load resources or break out of its rule.
+fn unsafe_style(decls: &str) -> bool {
+    let l = decls.to_ascii_lowercase();
+    l.contains('\\')
+        || ["url(", "image-set(", "@import", "expression(", "/*", "{", "}", "<"]
+            .iter()
+            .any(|t| l.contains(t))
+}
+
+/// `true` if a `:style(...)` inside the selector text carries unsafe declarations.
+fn style_tail_unsafe(text: &str) -> bool {
+    let l = text.to_ascii_lowercase();
+    l.find(":style(").is_some_and(|i| unsafe_style(&l[i..]))
+}
+
+/// A selector with extended operators, as a "hide" script rule (None if unusable or unsafe).
+fn extended_rule(sel: &str) -> Option<Rule> {
+    let s = sel.trim();
+    let usable = !s.is_empty() && !s.starts_with('^') && !s.starts_with("+js(");
+    (usable && has_extended(s) && !style_tail_unsafe(s)).then(|| (s.to_string(), "hide", String::new()))
+}
+
+/// `a:b;c:d` as `a:b!important;c:d!important`, or `None` if empty or it could unbalance the sheet.
+fn style_decls(arg: &str) -> Option<String> {
+    let balanced = |o: char, c: char| arg.matches(o).count() == arg.matches(c).count();
+    if !balanced('(', ')') || arg.matches('"').count() % 2 != 0 || arg.matches('\'').count() % 2 != 0
+    {
+        return None;
+    }
+    let decls: Vec<String> = arg
+        .split(';')
+        .filter_map(|d| {
+            let (k, v) = d.split_once(':')?;
+            let (k, mut v) = (k.trim(), v.trim());
+            if v.to_ascii_lowercase().ends_with("!important") {
+                v = v[..v.len() - 10].trim_end();
+            }
+            let ok = !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+            (ok && !v.is_empty()).then(|| format!("{k}:{v}!important"))
+        })
+        .collect();
+    (!decls.is_empty()).then(|| decls.join(";"))
+}
+
+/// Parses one `procedural_actions` JSON entry into (selector text, action, argument).
+/// The crate's `css-validation` feature is off, so the selector list is one css-selector.
+fn parse_procedural(raw: &str) -> Option<Rule> {
+    let v: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let mut sel = String::new();
+    for part in v.get("selector")?.as_array()? {
+        let arg = part.get("arg").and_then(|a| a.as_str()).unwrap_or("");
+        match part.get("type").and_then(|t| t.as_str()) {
+            None | Some("css-selector") => sel.push_str(arg),
+            Some(t) => sel.push_str(&format!(":{t}({arg})")),
+        }
+    }
+    let Some(action) = v.get("action").filter(|a| !a.is_null()) else {
+        return Some((sel, "hide", String::new()));
+    };
+    let kind = match action.get("type")?.as_str()? {
+        "remove" => "remove",
+        "style" => "style",
+        "remove-attr" => "remove-attr",
+        "remove-class" => "remove-class",
+        _ => return None,
+    };
+    let arg = action.get("arg").and_then(|a| a.as_str()).unwrap_or("");
+    Some((sel, kind, arg.to_string()))
+}
+
+/// Splits `procedural_actions` into CSS rules (plain selector + `:style()`) and script rules.
+fn procedural_rules<'a>(raws: impl Iterator<Item = &'a str>) -> (Vec<String>, Vec<Rule>) {
+    let (mut css, mut js) = (Vec::new(), Vec::new());
+    for raw in raws {
+        let Some((sel, action, arg)) = parse_procedural(raw) else {
+            continue;
+        };
+        let s = sel.trim();
+        if s.is_empty() || style_tail_unsafe(s) {
+            continue;
+        }
+        if action == "style" {
+            if unsafe_style(&arg) {
+                continue;
+            }
+            if is_plain_css_selector(s) {
+                if let Some(decls) = style_decls(&arg) {
+                    css.push(format!("{s}{{{decls}}}"));
+                }
+                continue;
+            }
+        }
+        js.push((s.to_string(), action, arg));
+    }
+    (css, js)
 }
 
 /// Formats element-hiding selectors as one rule per selector so Blink's `RuleSet` indexes
@@ -266,168 +379,86 @@ fn format_hiding_css(selectors: &[&str]) -> String {
     out
 }
 
-/// Compiles Brave / uBlock Origin JSON-encoded `procedural_actions` (`:has-text()`,
-/// `:upward()`, `:style()`, `:remove()`, `:remove-attr()`, `:remove-class()`,
-/// `:matches-attr()`, `:matches-path()`, `:min-text-length()`, `:xpath()`) into a
-/// compact, throttled MutationObserver runtime.
-fn compile_procedural_cosmetics_js(actions: &HashSet<String>) -> String {
-    let mut items: Vec<String> = actions
-        .iter()
-        .filter_map(|raw| {
-            serde_json::from_str::<serde::de::IgnoredAny>(raw).ok()?;
-            Some(raw.clone())
-        })
-        .collect();
-    if items.is_empty() {
-        return String::new();
+/// Bundles the rules (`[selector, action, arg]`) with the procedural runtime. The JSON is
+/// escaped so no rule text can end the script or the string it sits in.
+fn compile_procedural_cosmetics_js(rules: &[Rule]) -> String {
+    const RUNTIME: &str = include_str!("procedural.js");
+    let json = serde_json::to_string(rules)
+        .unwrap_or_else(|_| "[]".into())
+        .replace('<', "\\u003c")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+    format!("({RUNTIME})({json});")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proc(raw: &str) -> (Vec<String>, Vec<Rule>) {
+        procedural_rules(std::iter::once(raw))
     }
-    items.sort_unstable();
-    let json_array = format!("[{}]", items.join(","));
-    format!(
-        r#"(() => {{
-  'use strict';
-  const rules = {json_array};
-  if (!rules.length) return;
-  const reCache = new Map();
-  const toRe = (s) => {{
-    if (typeof s !== 'string') return null;
-    if (reCache.has(s)) return reCache.get(s);
-    let re = null;
-    if (s.startsWith('/') && s.lastIndexOf('/') > 0) {{
-      const i = s.lastIndexOf('/');
-      try {{ re = new RegExp(s.slice(1, i), s.slice(i + 1)); }} catch (_) {{}}
-    }}
-    reCache.set(s, re);
-    return re;
-  }};
-  const testRe = (re, hay) => {{
-    if (re.global || re.sticky) re.lastIndex = 0;
-    return re.test(hay);
-  }};
-  const matchStr = (hay, needle) => {{
-    const re = toRe(needle);
-    return re ? testRe(re, hay) : hay.includes(needle);
-  }};
-  const applyOp = (els, op) => {{
-    const t = op.type, a = op.arg || '';
-    if (t === 'css-selector') {{
-      const out = [];
-      for (const el of els) {{
-        try {{
-          if (el === document) out.push(...document.querySelectorAll(a));
-          else if (el.matches && el.matches(a)) out.push(el);
-          else if (el.querySelectorAll) out.push(...el.querySelectorAll(a));
-        }} catch (_) {{}}
-      }}
-      return out;
-    }}
-    if (t === 'has-text') {{
-      const re = toRe(a);
-      return re
-        ? els.filter((el) => testRe(re, el.textContent || ''))
-        : els.filter((el) => (el.textContent || '').includes(a));
-    }}
-    if (t === 'min-text-length') {{
-      const n = parseInt(a, 10) || 0;
-      return els.filter((el) => (el.textContent || '').trim().length >= n);
-    }}
-    if (t === 'matches-path') return matchStr(location.pathname + location.search, a) ? els : [];
-    if (t === 'matches-attr') {{
-      const eq = a.indexOf('=');
-      const name = eq >= 0 ? a.slice(0, eq).replace(/^"|"$/g, '') : a.replace(/^"|"$/g, '');
-      const val = eq >= 0 ? a.slice(eq + 1).replace(/^"|"$/g, '') : null;
-      const re = val === null ? null : toRe(val);
-      return els.filter((el) => el.hasAttribute && el.hasAttribute(name) && (val === null || (re ? testRe(re, el.getAttribute(name) || '') : (el.getAttribute(name) || '').includes(val))));
-    }}
-    if (t === 'upward') {{
-      const n = /^\d+$/.test(a) ? parseInt(a, 10) : 0;
-      const out = [];
-      for (let el of els) {{
-        if (n > 0) {{
-          for (let i = 0; i < n && el; i++) el = el.parentElement;
-          if (el) out.push(el);
-        }} else if (el.closest) {{
-          const c = el.closest(a);
-          if (c) out.push(c);
-        }}
-      }}
-      return out;
-    }}
-    if (t === 'xpath') {{
-      const out = [];
-      for (const el of els) {{
-        try {{
-          const snap = document.evaluate(a, el, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-          for (let i = 0; i < snap.snapshotLength; i++) {{
-            const node = snap.snapshotItem(i);
-            if (node && node.nodeType === 1) out.push(node);
-          }}
-        }} catch (_) {{}}
-      }}
-      return out;
-    }}
-    return els;
-  }};
-  const applyAction = (el, act) => {{
-    if (!act) {{ el.style.setProperty('display', 'none', 'important'); return; }}
-    if (act.type === 'remove') {{ el.remove(); return; }}
-    if (act.type === 'style' && act.arg) {{
-      for (const decl of act.arg.split(';')) {{
-        const i = decl.indexOf(':');
-        if (i > 0) el.style.setProperty(decl.slice(0, i).trim(), decl.slice(i + 1).replace(/!important/gi, '').trim(), 'important');
-      }}
-    }} else if (act.type === 'remove-attr' && act.arg) {{
-      el.removeAttribute(act.arg);
-    }} else if (act.type === 'remove-class' && act.arg) {{
-      el.classList.remove(act.arg);
-    }}
-  }};
-  let scheduled = false;
-  let pendingWhileHidden = false;
-  const run = () => {{
-    scheduled = false;
-    if (!document.documentElement) return;
-    for (const r of rules) {{
-      if (!r || !Array.isArray(r.selector)) continue;
-      try {{
-        let els = [document];
-        for (const op of r.selector) {{
-          els = applyOp(els, op);
-          if (!els.length) break;
-        }}
-        for (const el of els) {{
-          if (el && el !== document) applyAction(el, r.action);
-        }}
-      }} catch (_) {{}}
-    }}
-  }};
-  const rIC = window.requestIdleCallback
-    ? (fn) => window.requestIdleCallback(fn, {{ timeout: 300 }})
-    : (fn) => setTimeout(fn, 250);
-  const kick = () => {{
-    if (document.hidden) {{ pendingWhileHidden = true; return; }}
-    if (!scheduled) {{
-      scheduled = true;
-      rIC(() => {{
-        if (document.hidden) {{ scheduled = false; pendingWhileHidden = true; return; }}
-        run();
-      }});
-    }}
-  }};
-  const start = () => {{
-    run();
-    if (document.documentElement) {{
-      new MutationObserver(kick).observe(document.documentElement, {{ childList: true, subtree: true }});
-      document.addEventListener('visibilitychange', () => {{
-        if (!document.hidden && pendingWhileHidden) {{
-          pendingWhileHidden = false;
-          kick();
-        }}
-      }});
-    }}
-  }};
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, {{ once: true }});
-  else start();
-}})();"#
-    )
+
+    #[test]
+    fn extended_selector_goes_to_script_not_css() {
+        let s = "div.post:has-text(Sponsored)";
+        assert!(!is_plain_css_selector(s));
+        let r = extended_rule(s).unwrap();
+        assert_eq!((r.0.as_str(), r.1), (s, "hide"));
+        assert!(extended_rule("div.post").is_none());
+    }
+
+    #[test]
+    fn style_on_plain_selector_becomes_css() {
+        let raw = r#"{"selector":[{"type":"css-selector","arg":"div.ad"}],"action":{"type":"style","arg":"color: red; margin:0 !important"}}"#;
+        let (css, js) = proc(raw);
+        assert_eq!(css, vec!["div.ad{color:red!important;margin:0!important}"]);
+        assert!(js.is_empty());
+    }
+
+    #[test]
+    fn extended_style_goes_to_script() {
+        let raw = r#"{"selector":[{"type":"css-selector","arg":"div:has-text(x)"}],"action":{"type":"style","arg":"color:red"}}"#;
+        let (css, js) = proc(raw);
+        assert!(css.is_empty());
+        assert_eq!(js, vec![("div:has-text(x)".to_string(), "style", "color:red".to_string())]);
+    }
+
+    #[test]
+    fn unsafe_style_is_refused() {
+        for bad in ["background:url(x)", "a:b}x{c:d", "content:'\\41'", "a:IMAGE-SET(x)", "a:b/*", "a:<b"] {
+            let raw = serde_json::json!({
+                "selector": [{"type": "css-selector", "arg": "div.ad"}],
+                "action": {"type": "style", "arg": bad}
+            })
+            .to_string();
+            let (css, js) = proc(&raw);
+            assert!(css.is_empty() && js.is_empty(), "{bad}");
+            let raw = raw.replace("div.ad", "div:has-text(x)");
+            let (css, js) = proc(&raw);
+            assert!(css.is_empty() && js.is_empty(), "{bad}");
+        }
+        assert!(extended_rule("a:has-text(x):style(background:url(x))").is_none());
+    }
+
+    #[test]
+    fn slow_site_rule_is_kept_in_css() {
+        let s = r#"div[class^="ad-"]:has(a)"#;
+        assert!(is_plain_css_selector(s));
+        assert!(is_slow_unindexed_selector(s));
+        assert!(extended_rule(s).is_none());
+    }
+
+    #[test]
+    fn quotes_and_script_end_stay_safe() {
+        let rules = vec![(
+            "a:has-text(\"</script><!--\u{2028}\u{2029}\\\")".to_string(),
+            "hide",
+            String::new(),
+        )];
+        let js = compile_procedural_cosmetics_js(&rules);
+        assert!(!js.contains("</script") && !js.contains("<!--"));
+        assert!(!js.contains('\u{2028}') && !js.contains('\u{2029}'));
+        assert!(js.contains("\\u003c/script>"));
+    }
 }

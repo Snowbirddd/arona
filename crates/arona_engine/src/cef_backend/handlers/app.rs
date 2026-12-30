@@ -1,19 +1,18 @@
 //! CEF application lifecycle, command-line switches, V8 bridge, and document_start injection.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
-use std::sync::OnceLock;
 
 use arona_core::AdblockEngine;
 use arona_core::url_util::{extract_host, is_web_url};
 use cef::*;
-use parking_lot::Mutex;
 
 use super::super::accessibility::{self, Description};
+use super::super::bundle_mailbox;
 use super::super::{CEF_STARTUP_EXT_DIRS, cef_str_to_string, cef_userfree_to_string};
 
 pub(super) const BRIDGE_MSG_NAME: &str = "arona_bridge";
-pub(super) const SCRIPTLET_MSG_NAME: &str = "arona_scriptlets";
+/// Script address of the ad blocker bundle; its scripts drop stack lines with this text.
+pub(super) const BUNDLE_URL: &str = "arona://filters";
 
 const BASE_ENABLED_FEATURES: &str = "OverlayScrollbar,FluentOverlayScrollbar,\
     IntensiveWakeUpThrottling,\
@@ -29,13 +28,6 @@ const BASE_DISABLED_FEATURES: &str = "CalculateNativeWinOcclusion,AutofillServer
     InterestFeedV2,SafeBrowsing,Translate,LensStandalone,SpeechSynthesis,\
     CompressionDictionaryTransport,\
     Glic,AimEnabled,NetworkTimeServiceQuerying";
-
-static RENDERER_PENDING_SCRIPTLETS: OnceLock<Mutex<HashMap<i32, (String, String)>>> =
-    OnceLock::new();
-
-fn renderer_pending_scriptlets() -> &'static Mutex<HashMap<i32, (String, String)>> {
-    RENDERER_PENDING_SCRIPTLETS.get_or_init(|| Mutex::new(HashMap::new()))
-}
 
 pub(super) fn strip_url_fragment(url: &str) -> &str {
     url.split('#').next().unwrap_or(url)
@@ -364,15 +356,23 @@ pub(super) fn build_document_start_bundle(adblock: &AdblockEngine, url: &str) ->
         "(() => { if (window.__aronaScriptletsRan === document) return; \
          window.__aronaScriptletsRan = document;\n",
     );
+    // The page is still empty when this runs. `whenThere` waits for one element, not for the whole
+    // page, so ads are hidden before they are drawn.
+    bundle.push_str(
+        "const whenThere = (find, use) => { const now = find(); if (now) { use(now); return; } \
+         const o = new MutationObserver(() => { const el = find(); \
+         if (el) { o.disconnect(); use(el); } }); \
+         o.observe(document, { childList: true, subtree: true }); };\n",
+    );
     bundle.push_str(BLOCKED_ELEMENT_COLLAPSER_JS);
     bundle.push('\n');
 
     if let Some(csp) = adblock.csp_directives_for_url(trimmed, false) {
         let csp_json = serde_json::to_string(&csp).unwrap_or_else(|_| "\"\"".into());
         bundle.push_str(&format!(
-            "(() => {{ try {{ const m = document.createElement('meta'); \
+            "try {{ const m = document.createElement('meta'); \
              m.httpEquiv = 'Content-Security-Policy'; m.content = {csp_json}; \
-             (document.head || document.documentElement).prepend(m); }} catch (_) {{}} }})();\n"
+             whenThere(() => document.head, (head) => head.prepend(m)); }} catch (_) {{}}\n"
         ));
     }
     let (cosmetic_css, scriptlets, generichide) =
@@ -380,14 +380,11 @@ pub(super) fn build_document_start_bundle(adblock: &AdblockEngine, url: &str) ->
     if !cosmetic_css.is_empty() {
         let css_json = serde_json::to_string(&cosmetic_css).unwrap_or_else(|_| "\"\"".into());
         bundle.push_str(&format!(
-            "(() => {{ try {{ const apply = () => {{ \
+            "try {{ whenThere(() => document.head || document.documentElement, (parent) => {{ \
              let s = document.getElementById('__arona_cosmetic_css'); \
              if (!s) {{ s = document.createElement('style'); s.id = '__arona_cosmetic_css'; \
-             (document.head || document.documentElement).appendChild(s); }} \
-             s.textContent = {css_json}; }}; \
-             if (document.documentElement) apply(); \
-             else document.addEventListener('DOMContentLoaded', apply, {{ once: true }}); \
-             }} catch (_) {{}} }})();\n"
+             parent.appendChild(s); }} \
+             s.textContent = {css_json}; }}); }} catch (_) {{}}\n"
         ));
     }
     if !generichide {
@@ -444,45 +441,9 @@ wrap_render_process_handler! {
     struct AronaRenderProcessHandler;
 
     impl RenderProcessHandler {
-        fn on_browser_destroyed(&self, browser: Option<&mut Browser>) {
-            if let Some(browser) = browser {
-                renderer_pending_scriptlets()
-                    .lock()
-                    .remove(&browser.identifier());
-            }
-        }
-
-        fn on_process_message_received(
-            &self,
-            browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
-            _source_process: ProcessId,
-            message: Option<&mut ProcessMessage>,
-        ) -> i32 {
-            let Some(msg) = message else {
-                return 0;
-            };
-            if cef_userfree_to_string(&msg.name()) != SCRIPTLET_MSG_NAME {
-                return 0;
-            }
-            if let (Some(browser), Some(list)) = (browser, msg.argument_list()) {
-                let target_url = cef_userfree_to_string(&list.string(0));
-                let script = cef_userfree_to_string(&list.string(1));
-                let bid = browser.identifier();
-                if script.is_empty() || target_url.is_empty() {
-                    renderer_pending_scriptlets().lock().remove(&bid);
-                } else {
-                    renderer_pending_scriptlets()
-                        .lock()
-                        .insert(bid, (strip_url_fragment(&target_url).to_owned(), script));
-                }
-            }
-            1
-        }
-
         fn on_context_created(
             &self,
-            browser: Option<&mut Browser>,
+            _browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             context: Option<&mut V8Context>,
         ) {
@@ -531,31 +492,22 @@ wrap_render_process_handler! {
                 );
             }
 
-            // Zero-race document_start scriptlet + procedural cosmetic execution synchronously
-            // inside V8 context creation before any page <script> parses.
-            if let (Some(browser), Some(frame)) = (browser, frame)
-                && frame.is_main() != 0
-            {
-                let bid = browser.identifier();
-                let frame_url = cef_userfree_to_string(&frame.url());
-                let frame_url_no_frag = strip_url_fragment(&frame_url);
-                let pending = {
-                    let mut map = renderer_pending_scriptlets().lock();
-                    if map
-                        .get(&bid)
-                        .is_some_and(|(target_url, _)| target_url == frame_url_no_frag)
-                    {
-                        map.remove(&bid).map(|(_, s)| s)
-                    } else {
-                        None
-                    }
-                };
-                if let Some(script) = pending {
+            // Runs the ad blocker bundle (put in `bundle_mailbox` by the browser process) in every
+            // frame before any page script. Only in the page's own world: CEF also creates
+            // contexts for the isolated worlds of extensions. No lock is held here, because
+            // `v8_context()` may create that context and call this again.
+            if let Some(frame) = frame {
+                let url = cef_userfree_to_string(&frame.url());
+                if is_web_url(&url)
+                    && let Some(mut main) = frame.v8_context()
+                    && ctx.is_same(Some(&mut main)) != 0
+                    && let Some(script) = bundle_mailbox::get(strip_url_fragment(&url))
+                {
                     let mut retval: Option<V8Value> = None;
                     let mut exception: Option<V8Exception> = None;
                     let _ = ctx.eval(
                         Some(&CefString::from(script.as_str())),
-                        Some(&CefString::from(frame_url.as_str())),
+                        Some(&CefString::from(BUNDLE_URL)),
                         1,
                         Some(&mut retval),
                         Some(&mut exception),

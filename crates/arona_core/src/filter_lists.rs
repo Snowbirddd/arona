@@ -44,6 +44,11 @@ impl FilterSubscription {
         }
     }
 
+    /// Only uBlock Origin's own lists may use the state-writing (`trusted-*`) scriptlets.
+    pub fn is_trusted(&self) -> bool {
+        self.url.starts_with("https://ublockorigin.github.io/uAssets/")
+    }
+
     pub fn is_remote(&self) -> bool {
         let u = self.url.to_ascii_lowercase();
         u.starts_with("https://") || u.starts_with("http://")

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.1
+
+### Ad Blocking
+- **Closer to uBlock Origin:** About 97% of the rules in uBlock Origin's own filter lists now have an effect, up from about 60%.
+- **Blocks in time:** Blocking scripts now start before a page's own scripts, also on the first visit to a site and in embedded video players.
+- **More ads hidden:** Rules that find an ad by its text or by what is around it now work, for example "hide the box that says Sponsored". More than 30,000 hiding rules did nothing before.
+- **Warning before unsafe pages:** Arona asks before it opens a page that a filter list blocks as a whole, mostly scams and malware. "Go back" is the default. Before, a clicked link still opened such pages.
+- **YouTube:** Ads are also removed from the data for Shorts, playlists and YouTube's newer player.
+- **Fewer detours:** Links that lead through a tracking site go straight to their destination where uBlock Origin's lists know how.
+
+### Fixes
+- A page that started loading could take the keyboard from the Command Bar, which then closed, or bring Arona's window to the front.
+- The video keys (S, D, R, comma and period) only work while the mouse is over a video. Before, they also caught keys meant for the rest of the page.
+- On some sites, a quotation mark in one filter rule stopped all blocking scripts of that site.
+
 ## 0.5.0
 
 ### New Features

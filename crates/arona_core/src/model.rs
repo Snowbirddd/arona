@@ -3312,7 +3312,14 @@ impl BrowserData {
         let (block_popups, cosmetic) =
             (self.adblock_extra.block_popups, self.adblock_extra.cosmetic_filtering);
         move || {
-            let load = || -> Vec<String> { subs.iter().filter_map(|s| s.load_cached()).collect() };
+            let load_lists = |subs: &[crate::filter_lists::FilterSubscription]| -> Vec<crate::adblock::FilterList> {
+                subs.iter()
+                    .filter_map(|s| {
+                        Some(crate::adblock::FilterList { text: s.load_cached()?, trusted: s.is_trusted() })
+                    })
+                    .collect()
+            };
+            let load = || load_lists(&subs);
             let prints: Vec<String> = subs.iter().filter_map(|s| s.cache_fingerprint()).collect();
             let mut engine = if with_lists && !prints.is_empty() {
                 AdblockEngine::with_lists_cached_fp(enabled, &rules, &allowlist, &prints.join("
@@ -3326,9 +3333,7 @@ impl BrowserData {
             if !light_subs.is_empty() {
                 let prints: Vec<String> =
                     light_subs.iter().filter_map(|s| s.cache_fingerprint()).collect();
-                engine.load_light_lists(&prints.join("|"), || {
-                    light_subs.iter().filter_map(|s| s.load_cached()).collect()
-                });
+                engine.load_light_lists(&prints.join("|"), || load_lists(&light_subs));
             }
             engine
         }

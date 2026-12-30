@@ -9,11 +9,13 @@ use adblock::lists::{FilterSet, ParseOptions};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::preprocess::{ResponseHeaderRule, preprocess_filter_lines};
-use super::resources::attach_builtin_resources;
+use super::FilterList;
+use super::preprocess::{Preprocessed, ResponseHeaderRule, preprocess_filter_lines};
+use super::resources::{TRUSTED_PERMISSION, attach_builtin_resources};
+use super::rewrite::UrlRewriter;
 use crate::store::atomic_write_bytes;
 
-const BASE_CACHE_SCHEMA_VERSION: u32 = 1;
+const BASE_CACHE_SCHEMA_VERSION: u32 = 2;
 
 /// Default curated ad/tracker/popunder domain list (fed into Brave's `FilterSet` as `||domain^`).
 const DEFAULT_BLOCK_DOMAINS: &[&str] = &[
@@ -204,6 +206,12 @@ pub(crate) struct CompiledBase {
     pub(crate) popup_engine: BraveEngine,
     pub(crate) allowlisted_hosts: HashSet<String>,
     pub(crate) response_header_rules: Vec<ResponseHeaderRule>,
+    /// Address rewriting the library refuses (`urlskip`, `uritransform`, regex `removeparam`, ...).
+    pub(crate) rewriter: UrlRewriter,
+    /// Rules of `page_engine`, kept for the snapshot cache.
+    page_rules: Vec<String>,
+    /// Companion engine for whole-page rules (`$doc` / `$all`), see `AdblockEngine::is_blocked_page`.
+    pub(crate) page_engine: BraveEngine,
     /// Contains the built-in ad domains and selectors (`false` for the trackers-only engine).
     pub(crate) builtin: bool,
 }
@@ -216,6 +224,17 @@ struct BaseCacheMeta {
     popup_len: usize,
     allowlisted_hosts: Vec<String>,
     response_header_rules: Vec<ResponseHeaderRule>,
+    rewrite_rules: Vec<String>,
+    page_rules: Vec<String>,
+}
+
+/// Engine of `pattern$document,...` rules (small: ~6,000 rules).
+pub(super) fn build_page_engine(rules: &[String]) -> BraveEngine {
+    let mut set = FilterSet::new(false);
+    if !rules.is_empty() {
+        set.add_filter_list(rules.join("\n"), ParseOptions::default());
+    }
+    BraveEngine::new_with_filter_set(set)
 }
 
 impl CompiledBase {
@@ -225,17 +244,16 @@ impl CompiledBase {
         Arc::clone(DEFAULT_BASE.get_or_init(|| Arc::new(Self::build(&[], false))))
     }
 
-    pub(crate) fn build(filter_lists: &[String], debug_rules: bool) -> Self {
+    pub(crate) fn build(filter_lists: &[FilterList], debug_rules: bool) -> Self {
         Self::build_with(filter_lists, debug_rules, true)
     }
 
-    fn build_with(filter_lists: &[String], debug_rules: bool, builtin: bool) -> Self {
+    fn build_with(filter_lists: &[FilterList], debug_rules: bool, builtin: bool) -> Self {
         let mut filter_set = FilterSet::new(debug_rules);
         let mut popup_set = FilterSet::new(debug_rules);
-        let mut popup_rules: Vec<String> = Vec::new();
-        let mut allowlisted_hosts: HashSet<String> = HashSet::new();
-        let mut response_header_rules: Vec<ResponseHeaderRule> = Vec::new();
-        // Security invariant: subscribed lists NEVER receive TRUSTED_PERMISSION.
+        let mut pre = Preprocessed { subscribed: true, ..Default::default() };
+        // Security invariant: only a list flagged `trusted` (uBlock Origin's own, see
+        // `FilterSubscription::is_trusted`) receives TRUSTED_PERMISSION; all others never do.
         let opts = ParseOptions::default();
 
         // 1. Built-in curated ad/tracker/popunder domains + conservative cosmetic selectors
@@ -252,19 +270,31 @@ impl CompiledBase {
         }
 
         // 2. Subscribed filter lists (uBlock Origin, AdGuard, EasyList, EasyPrivacy, etc.)
-        for list_text in filter_lists {
-            let cleaned = preprocess_filter_lines(
-                list_text.lines(),
-                list_text.len(),
-                &mut popup_rules,
-                &mut allowlisted_hosts,
-                &mut response_header_rules,
-            );
-            filter_set.add_filter_list(cleaned, opts);
+        for list in filter_lists {
+            pre.trusted = list.trusted;
+            let cleaned = preprocess_filter_lines(list.text.lines(), list.text.len(), &mut pre);
+            let list_opts = if list.trusted {
+                ParseOptions { permissions: TRUSTED_PERMISSION, ..opts }
+            } else {
+                opts
+            };
+            filter_set.add_filter_list(cleaned, list_opts);
         }
 
-        if !popup_rules.is_empty() {
-            popup_set.add_filter_list(popup_rules.join("\n"), opts);
+        // Generic hiding rules that survived, minus the ones some list unhides everywhere.
+        let mut generic = std::mem::take(&mut pre.generic_hide);
+        if !pre.generic_unhide.is_empty() {
+            generic = generic
+                .lines()
+                .filter(|l| l.strip_prefix("##").is_none_or(|s| !pre.generic_unhide.contains(s)))
+                .flat_map(|l| [l, "\n"])
+                .collect();
+        }
+        if !generic.is_empty() {
+            filter_set.add_filter_list(generic, opts);
+        }
+        if !pre.popup_rules.is_empty() {
+            popup_set.add_filter_list(pre.popup_rules.join("\n"), opts);
         }
 
         let mut engine = BraveEngine::new_with_filter_set(filter_set);
@@ -274,8 +304,11 @@ impl CompiledBase {
         Self {
             engine,
             popup_engine,
-            allowlisted_hosts,
-            response_header_rules,
+            allowlisted_hosts: pre.allowlisted_hosts,
+            response_header_rules: pre.response_header_rules,
+            rewriter: UrlRewriter::new(pre.rewrite_rules),
+            page_engine: build_page_engine(&pre.page_rules),
+            page_rules: pre.page_rules,
             builtin,
         }
     }
@@ -286,7 +319,7 @@ impl CompiledBase {
     pub(crate) fn load_or_build_cached_fp(
         cache_dir: &Path,
         fingerprint: &str,
-        load: impl FnOnce() -> Vec<String>,
+        load: impl FnOnce() -> Vec<FilterList>,
     ) -> Arc<Self> {
         Self::load_or_build_named(cache_dir, "", true, fingerprint, load)
     }
@@ -296,7 +329,7 @@ impl CompiledBase {
     pub(crate) fn load_or_build_light(
         cache_dir: &Path,
         fingerprint: &str,
-        load: impl FnOnce() -> Vec<String>,
+        load: impl FnOnce() -> Vec<FilterList>,
     ) -> Arc<Self> {
         Self::load_or_build_named(cache_dir, "light-", false, fingerprint, load)
     }
@@ -306,7 +339,7 @@ impl CompiledBase {
         prefix: &str,
         builtin: bool,
         fingerprint: &str,
-        load: impl FnOnce() -> Vec<String>,
+        load: impl FnOnce() -> Vec<FilterList>,
     ) -> Arc<Self> {
         let mut hasher = Sha256::new();
         hasher.update(BASE_CACHE_SCHEMA_VERSION.to_le_bytes());
@@ -372,6 +405,9 @@ impl CompiledBase {
             popup_engine,
             allowlisted_hosts: meta.allowlisted_hosts.into_iter().collect(),
             response_header_rules: meta.response_header_rules,
+            page_engine: build_page_engine(&meta.page_rules),
+            page_rules: meta.page_rules,
+            rewriter: UrlRewriter::new(meta.rewrite_rules),
             builtin: true,
         })
     }
@@ -395,6 +431,8 @@ impl CompiledBase {
             popup_len: popup_bytes.len(),
             allowlisted_hosts: hosts,
             response_header_rules: compiled.response_header_rules.clone(),
+            rewrite_rules: compiled.rewriter.rules().to_vec(),
+            page_rules: compiled.page_rules.clone(),
         };
         let Ok(meta_bytes) = serde_json::to_vec(&meta) else {
             return;

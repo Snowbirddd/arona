@@ -1,11 +1,34 @@
-//! Filter list preprocessor: `!#if` conditionals, hosts lines, AdGuard scriptlets,
-//! `$popup` extraction, `$responseheader=` extraction, and host normalization.
+//! Filter list preprocessor: `!#if` conditionals, hosts lines, AdGuard cosmetics and scriptlets,
+//! `$popup` / `$responseheader=` / rewrite / whole-page extraction, `$denyallow=`, and host
+//! normalization.
 
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
+use super::cosmetics::{is_plain_css_selector, is_slow_unindexed_selector};
+use super::rewrite::{is_rewrite_rule, split_options};
 use crate::url_util::extract_host;
+
+/// What preprocessing pulls out of the lists next to the cleaned text.
+#[derive(Default)]
+pub(crate) struct Preprocessed {
+    pub popup_rules: Vec<String>,
+    pub allowlisted_hosts: HashSet<String>,
+    pub response_header_rules: Vec<ResponseHeaderRule>,
+    /// Raw rules for [`super::rewrite::UrlRewriter`].
+    pub rewrite_rules: Vec<String>,
+    /// `pattern$document,...` rules for the whole-page engine.
+    pub page_rules: Vec<String>,
+    /// Subscribed lists: drop generic hiding rules that are slow or not plain CSS, and keep the
+    /// rest in `generic_hide` (not in the cleaned text) so `generic_unhide` can filter them.
+    pub subscribed: bool,
+    /// The current list is trusted, or these are the user's own rules.
+    pub trusted: bool,
+    pub generic_hide: String,
+    /// Selectors of `#@#selector` rules without a site; the library refuses them.
+    pub generic_unhide: HashSet<String>,
+}
 
 /// Parsed `$responseheader=` rule or exception (`@@...$responseheader=...`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,21 +152,44 @@ struct CondFrame {
     current_active: bool,
 }
 
-/// Translates AdGuard `doms#%#//scriptlet('name', 'arg1', ...)` to uBlock `doms##+js(name, arg1, ...)`.
+/// Writes one scriptlet argument the way the library's `+js(...)` parser reads it back.
+fn push_scriptlet_arg(out: &mut String, a: &str) {
+    let plain = !a.is_empty()
+        && !a.contains(',')
+        && a.trim() == a
+        && !a.starts_with(['\'', '"', '`']);
+    if plain {
+        out.push_str(a);
+    } else if let Some(q) = ['\'', '"', '`'].into_iter().find(|q| !a.contains(*q)) {
+        out.push(q);
+        out.push_str(a);
+        out.push(q);
+    } else {
+        // ponytail: an argument holding all three quote characters loses leading/trailing spaces.
+        out.push_str(&a.replace(',', "\\,"));
+    }
+}
+
+/// Translates AdGuard `doms#%#//scriptlet('name', 'arg1', ...)` to uBlock `doms##+js(name, arg1, ...)`,
+/// and the exception form `#@%#//scriptlet(` to `#@#+js(`.
 pub(crate) fn translate_adguard_scriptlet(line: &str) -> Option<String> {
-    let (doms, rest) = line.split_once("#%#//scriptlet(")?;
+    let (doms, sep, rest) = if let Some((d, r)) = line.split_once("#%#//scriptlet(") {
+        (d, "##", r)
+    } else {
+        let (d, r) = line.split_once("#@%#//scriptlet(")?;
+        (d, "#@#", r)
+    };
     let inner = rest.strip_suffix(')')?.trim();
     let mut args: Vec<String> = Vec::new();
     let mut cur = String::new();
+    let mut quoted = false;
     let mut quote: Option<char> = None;
     let mut esc = false;
     for ch in inner.chars() {
         if esc {
             cur.push(ch);
             esc = false;
-            continue;
-        }
-        if let Some(q) = quote {
+        } else if let Some(q) = quote {
             if ch == '\\' {
                 esc = true;
             } else if ch == q {
@@ -153,20 +199,84 @@ pub(crate) fn translate_adguard_scriptlet(line: &str) -> Option<String> {
             }
         } else if ch == '\'' || ch == '"' {
             quote = Some(ch);
+            quoted = true;
         } else if ch == ',' {
-            args.push(cur.trim().to_owned());
+            args.push(if quoted { std::mem::take(&mut cur) } else { cur.trim().to_owned() });
             cur.clear();
-        } else {
+            quoted = false;
+        } else if !(quoted && ch.is_whitespace()) && !(cur.is_empty() && ch.is_whitespace()) {
             cur.push(ch);
         }
     }
-    if !cur.trim().is_empty() {
-        args.push(cur.trim().to_owned());
+    if quoted || !cur.trim().is_empty() {
+        args.push(if quoted { cur } else { cur.trim().to_owned() });
     }
-    if args.is_empty() {
+    let name = args.first_mut()?;
+    for p in ["ubo-", "abp-", "adg-"] {
+        if let Some(n) = name.strip_prefix(p) {
+            *name = n.to_owned();
+            break;
+        }
+    }
+    let mut out = format!("{doms}{sep}+js(");
+    for (i, a) in args.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        push_scriptlet_arg(&mut out, a);
+    }
+    out.push(')');
+    Some(out)
+}
+
+/// AdGuard CSS injection `sites#$#selector { css }` (and the `#@$#` exception, `#$?#`, `#@$?#`)
+/// to uBlock `sites##selector[:remove()|:style(css)]`. `None`: not translatable, drop the line.
+fn translate_adguard_css(doms: &str, sep: &str, body: &str) -> Option<String> {
+    let body = body.trim().strip_suffix('}')?;
+    let open = body.rfind('{')?;
+    let selector = body[..open].trim();
+    let decls = body[open + 1..].trim();
+    if selector.is_empty() || decls.is_empty() || selector.starts_with('@') {
         return None;
     }
-    Some(format!("{doms}##+js({})", args.join(", ")))
+    let (mut n, mut remove, mut hide) = (0, false, false);
+    for d in decls.split(';').map(str::trim).filter(|d| !d.is_empty()) {
+        n += 1;
+        let (k, v) = d.split_once(':').unwrap_or((d, ""));
+        let v = v.trim().trim_end_matches("!important").trim();
+        remove |= k.trim().eq_ignore_ascii_case("remove") && v == "true";
+        hide |= k.trim().eq_ignore_ascii_case("display") && v == "none";
+    }
+    Some(if remove {
+        format!("{doms}{sep}{selector}:remove()")
+    } else if hide && n == 1 {
+        format!("{doms}{sep}{selector}")
+    } else {
+        format!("{doms}{sep}{selector}:style({})", decls.trim_end_matches(';').trim_end())
+    })
+}
+
+/// Cosmetic separators that start at the first `#` of a line.
+const COSMETIC_SEPS: &[&str] = &[
+    "##", "#@#", "#?#", "#$#", "#$?#", "#@$#", "#@$?#", "#@?#", "#%#", "#@%#",
+];
+
+/// AdGuard-only cosmetics at the first `#` (index `h`) to uBlock syntax. `Some(None)`: drop the
+/// line, `None`: already uBlock syntax or not AdGuard.
+fn translate_adguard(line: &str, h: usize) -> Option<Option<String>> {
+    let (doms, tail) = line.split_at(h);
+    let css = |sep: &str, skip: usize| Some(translate_adguard_css(doms, sep, &tail[skip..]));
+    match tail.as_bytes().get(1)? {
+        b'$' if tail.starts_with("#$?#") => css("##", 4),
+        b'$' if tail.starts_with("#$#") => css("##", 3),
+        b'@' if tail.starts_with("#@$?#") => css("#@#", 5),
+        b'@' if tail.starts_with("#@$#") => css("#@#", 4),
+        b'@' if tail.starts_with("#@?#") => Some(Some(format!("{doms}#@#{}", &tail[4..]))),
+        b'?' if tail.starts_with("#?#") => Some(Some(format!("{doms}##{}", &tail[3..]))),
+        b'%' => translate_adguard_scriptlet(line).map(Some),
+        b'@' if tail.starts_with("#@%#") => translate_adguard_scriptlet(line).map(Some),
+        _ => None,
+    }
 }
 
 /// Attempts to recognize a `$responseheader=` network rule or exception.
@@ -252,15 +362,13 @@ fn try_parse_responseheader_rule(line: &str) -> Option<Option<ResponseHeaderRule
 
 /// Normalizes a filter list: evaluates `!#if` / `!#else` / `!#endif` conditionals,
 /// converts `0.0.0.0 host` / `127.0.0.1 host` hosts-file lines to `||host^`,
-/// translates AdGuard `#%#//scriptlet(...)` to uBlock `##+js(...)`, extracts `$popup`
-/// rules into `popup_rules`, extracts `$responseheader=` rules into `response_header_rules`,
+/// translates AdGuard cosmetics and scriptlets to uBlock syntax, expands `$denyallow=`,
+/// extracts `$popup`, `$responseheader=`, rewrite and whole-page rules into `pre`,
 /// and collects `@@||host^$document` allowlisted hosts.
 pub(crate) fn preprocess_filter_lines<'a>(
     lines: impl IntoIterator<Item = &'a str>,
     capacity_hint: usize,
-    popup_rules: &mut Vec<String>,
-    allowlisted_hosts: &mut HashSet<String>,
-    response_header_rules: &mut Vec<ResponseHeaderRule>,
+    pre: &mut Preprocessed,
 ) -> String {
     let mut out = String::with_capacity(capacity_hint);
     let mut cond_stack: Vec<CondFrame> = Vec::new();
@@ -316,8 +424,23 @@ pub(crate) fn preprocess_filter_lines<'a>(
         if line.starts_with('!') || line.starts_with('[') {
             continue;
         }
-        if let Some(translated) = translate_adguard_scriptlet(line) {
-            out.push_str(&translated);
+        // Cosmetic rules all have their separator at the first `#`.
+        if let Some(h) = line.find('#')
+            && COSMETIC_SEPS.iter().any(|s| line[h..].starts_with(s))
+        {
+            let translated;
+            let line = match translate_adguard(line, h) {
+                Some(Some(t)) => {
+                    translated = t;
+                    translated.as_str()
+                }
+                Some(None) => continue,
+                None => line,
+            };
+            if pre.subscribed && !cosmetic_kept(line, h, pre) {
+                continue;
+            }
+            out.push_str(line);
             out.push('\n');
             continue;
         }
@@ -334,7 +457,7 @@ pub(crate) fn preprocess_filter_lines<'a>(
                     .suffix(h.as_bytes())
                     .is_some_and(|s| s.as_bytes() == h.as_bytes());
                 if !h.is_empty() && !is_bare_public_suffix {
-                    allowlisted_hosts.insert(h);
+                    pre.allowlisted_hosts.insert(h);
                 }
             }
         }
@@ -356,42 +479,157 @@ pub(crate) fn preprocess_filter_lines<'a>(
         // Extract `$responseheader=` rules before passing lines to `adblock-rust` (which skips them).
         if let Some(parsed) = try_parse_responseheader_rule(line) {
             if let Some(rule) = parsed {
-                response_header_rules.push(rule);
+                pre.response_header_rules.push(rule);
             }
             continue;
         }
-        // Extract `$popup` rules into the companion popup engine
-        if !line.contains("##")
-            && !line.contains("#@#")
-            && let Some(dollar) = line.rfind('$')
-        {
-            let opts_str = &line[dollar + 1..];
-            let has_popup = (opts_str.contains("popup")
-                || opts_str.contains("popunder")
-                || opts_str.bytes().any(|b| b.is_ascii_uppercase()))
-                && opts_str.split(',').map(str::trim).any(|o| {
-                    o.eq_ignore_ascii_case("popup") || o.eq_ignore_ascii_case("popunder")
-                });
-            if has_popup {
-                let mut rule = String::with_capacity(line.len());
-                rule.push_str(&line[..dollar]);
-                let mut wrote_opt = false;
-                for opt in opts_str.split(',').map(str::trim) {
-                    if opt.eq_ignore_ascii_case("popup") || opt.eq_ignore_ascii_case("popunder") {
-                        continue;
-                    }
-                    rule.push(if wrote_opt { ',' } else { '$' });
-                    rule.push_str(opt);
-                    wrote_opt = true;
-                }
-                popup_rules.push(rule);
-                continue;
-            }
-        }
-        out.push_str(line);
-        out.push('\n');
+        network_rule(line, &mut out, pre);
     }
     out
+}
+
+/// Subscribed lists: whether a cosmetic line stays in the cleaned text. Generic hiding rules go
+/// to `pre.generic_hide` (when kept), `#@#selector` without a site to `pre.generic_unhide`.
+fn cosmetic_kept(line: &str, h: usize, pre: &mut Preprocessed) -> bool {
+    let (doms, tail) = line.split_at(h);
+    if !(doms.is_empty() || doms.split(',').all(|d| d.starts_with('~'))) {
+        return true;
+    }
+    if let Some(sel) = tail.strip_prefix("##")
+        && !sel.starts_with("+js(")
+    {
+        if !is_slow_unindexed_selector(sel) && is_plain_css_selector(sel) {
+            pre.generic_hide.push_str(line);
+            pre.generic_hide.push('\n');
+        }
+        return false;
+    }
+    if doms.is_empty()
+        && let Some(sel) = tail.strip_prefix("#@#")
+        && !sel.starts_with("+js(")
+    {
+        pre.generic_unhide.insert(sel.to_owned());
+        return false;
+    }
+    true
+}
+
+/// `line` without the options for which `drop(name)` is true (`$` removed when none are left).
+fn without_options(pat: &str, opts: &str, drop: impl Fn(&str) -> bool) -> String {
+    let mut s = String::with_capacity(pat.len() + opts.len() + 1);
+    s.push_str(pat);
+    let mut first = true;
+    for o in opts.split(',') {
+        if drop(o.split_once('=').map_or(o, |(n, _)| n)) {
+            continue;
+        }
+        s.push(if first { '$' } else { ',' });
+        s.push_str(o);
+        first = false;
+    }
+    s
+}
+
+/// `*$script,denyallow=a.com|b.com,domain=x.com` -> the rule without `denyallow` plus one
+/// exception per host with the other options. ponytail: the exception also frees those hosts
+/// from other rules on that site; upgrade by matching the hosts inside the rule if that matters.
+fn expand_denyallow(pat: &str, opts: &str) -> Option<Vec<String>> {
+    let hosts: Vec<String> = opts
+        .split(',')
+        .filter_map(|o| o.strip_prefix("denyallow="))
+        .flat_map(|v| v.split('|'))
+        .filter(|h| !h.is_empty() && !h.starts_with('~'))
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let base = without_options(pat, opts, |n| n == "denyallow");
+    // `*$denyallow=x` alone would block everything.
+    if hosts.is_empty() || base.len() == pat.len() {
+        return None;
+    }
+    let ex_opts = without_options("", opts, |n| matches!(n, "denyallow" | "important"));
+    let mut v = vec![base];
+    v.extend(hosts.iter().map(|h| format!("@@||{h}^{ex_opts}")));
+    Some(v)
+}
+
+/// Option names that keep a rule out of the whole-page engine.
+fn is_special_option(n: &str) -> bool {
+    matches!(
+        n,
+        "csp" | "removeparam" | "urlskip" | "uritransform" | "urltransform" | "to" | "replace"
+            | "permissions" | "header" | "generichide" | "ghide" | "elemhide" | "ehide"
+            | "specifichide" | "shide" | "inline-script" | "inline-font" | "redirect"
+            | "redirect-rule" | "rewrite" | "denyallow"
+    )
+}
+
+/// Network rule: `$denyallow=`, small option fixes, rewrite / `$popup` / whole-page extraction.
+fn network_rule(line: &str, out: &mut String, pre: &mut Preprocessed) {
+    let Some((pat, opts)) = split_options(line) else {
+        out.push_str(line);
+        out.push('\n');
+        return;
+    };
+    let (mut popup, mut page, mut special, mut denyallow, mut reason, mut csp, mut doc) =
+        (false, false, false, false, false, false, false);
+    for o in opts.split(',') {
+        let n = o.split_once('=').map_or(o, |(n, _)| n);
+        popup |= n.eq_ignore_ascii_case("popup") || n.eq_ignore_ascii_case("popunder");
+        match n {
+            "doc" | "document" => (doc, page) = (true, true),
+            "all" => page = true,
+            "denyallow" => denyallow = true,
+            "reason" => reason = true,
+            "csp" => csp = true,
+            _ => {}
+        }
+        special |= is_special_option(n);
+    }
+    let rebuilt = if denyallow && !pat.starts_with("@@") {
+        if let Some(lines) = expand_denyallow(pat, opts) {
+            for l in lines {
+                network_rule(&l, out, pre);
+            }
+        }
+        return;
+    } else if reason || (csp && doc) {
+        // `reason=` is only a label; the library refuses `csp` together with `doc`.
+        Some(without_options(pat, opts, |n| {
+            n == "reason" || (csp && matches!(n, "doc" | "document"))
+        }))
+    } else {
+        None
+    };
+    if let Some(l) = rebuilt {
+        return network_rule(&l, out, pre);
+    }
+    if is_rewrite_rule(pat, opts) {
+        // Sending the user to another address is for trusted lists only, as in uBlock Origin.
+        let moves = |o: &str| ["urlskip=", "uritransform=", "urltransform="].iter().any(|n| o.starts_with(n));
+        if pre.trusted || !opts.split(',').any(moves) {
+            pre.rewrite_rules.push(line.to_owned());
+        }
+        return;
+    }
+    let is_popup = |n: &str| n.eq_ignore_ascii_case("popup") || n.eq_ignore_ascii_case("popunder");
+    if page && !special {
+        let rest = without_options("", opts, |n| {
+            is_popup(n) || matches!(n, "doc" | "document" | "all")
+        });
+        pre.page_rules.push(if rest.is_empty() {
+            format!("{pat}$document")
+        } else {
+            format!("{pat}$document,{}", &rest[1..])
+        });
+    }
+    if popup {
+        // The popup engine only sees popups, and `doc` would keep the rule from matching them.
+        pre.popup_rules
+            .push(without_options(pat, opts, |n| is_popup(n) || matches!(n, "doc" | "document")));
+        return;
+    }
+    out.push_str(line);
+    out.push('\n');
 }
 
 fn is_separator(b: u8) -> bool {
@@ -450,7 +688,7 @@ fn glob_match_anywhere(pat: &[u8], text: &[u8]) -> bool {
     false
 }
 
-fn host_is_or_subdomain(host: &str, domain: &str) -> bool {
+pub(super) fn host_is_or_subdomain(host: &str, domain: &str) -> bool {
     host == domain
         || (host.len() > domain.len()
             && host.ends_with(domain)
@@ -650,15 +888,11 @@ use psl::Psl as _;
 
 #[cfg(test)]
 mod psl_allowlist_tests {
-    use std::collections::HashSet;
-
-    use super::preprocess_filter_lines;
+    use super::{Preprocessed, preprocess_filter_lines, translate_adguard_scriptlet};
 
     #[test]
     fn document_allowlist_rejects_bare_public_suffixes() {
-        let mut popups = Vec::new();
-        let mut allowlisted_hosts = HashSet::new();
-        let mut resp_headers = Vec::new();
+        let mut pre = Preprocessed::default();
         let _ = preprocess_filter_lines(
             [
                 "@@||co.uk^$document",
@@ -667,13 +901,97 @@ mod psl_allowlist_tests {
                 "@@||site.example^$document",
             ],
             128,
-            &mut popups,
-            &mut allowlisted_hosts,
-            &mut resp_headers,
+            &mut pre,
         );
+        let allowlisted_hosts = pre.allowlisted_hosts;
         assert!(!allowlisted_hosts.contains("co.uk"));
         assert!(!allowlisted_hosts.contains("github.io"));
         assert!(allowlisted_hosts.contains("example.co.uk"));
         assert!(allowlisted_hosts.contains("site.example"));
+    }
+    fn pre(lines: &[&str]) -> (String, Preprocessed) {
+        let mut pre = Preprocessed::default();
+        let out = preprocess_filter_lines(lines.iter().copied(), 256, &mut pre);
+        (out, pre)
+    }
+
+    #[test]
+    fn adguard_css_injection_translates() {
+        let (out, _) = pre(&[
+            "a.com#$#.x { display: none !important; }",
+            "a.com,b.com#$?#.y { remove: true; }",
+            "a.com#$#.z { height: 1px !important; width: 2px; }",
+            "a.com#$#@media print { .q { color: red } }",
+            "a.com#@$#.z { height: 1px }",
+            "a.com#@$?#.x { display: none }",
+            "#$#body { overflow: auto !important; }",
+            "a.com#?#.p:has-text(x)",
+            "a.com#@?#.p:has-text(x)",
+        ]);
+        assert_eq!(
+            out,
+            "a.com##.x\na.com,b.com##.y:remove()\na.com##.z:style(height: 1px !important; width: 2px)\n\
+             a.com#@#.z:style(height: 1px)\na.com#@#.x\n##body:style(overflow: auto !important)\n\
+             a.com##.p:has-text(x)\na.com#@#.p:has-text(x)\n"
+        );
+    }
+
+    #[test]
+    fn adguard_scriptlet_arguments_survive() {
+        let t = |l| translate_adguard_scriptlet(l).unwrap();
+        assert_eq!(
+            t("a.com#%#//scriptlet('ubo-set', 'x,y', \"it's\", '', ' sp ', 'plain')"),
+            "a.com##+js(set, 'x,y', it's, '', ' sp ', plain)"
+        );
+        assert_eq!(t("a.com#@%#//scriptlet('abp-foo', '')"), "a.com#@#+js(foo, '')");
+        assert_eq!(t("#%#//scriptlet('adg-x')"), "##+js(x)");
+    }
+
+    #[test]
+    fn denyallow_options_and_whole_page_rules() {
+        let (out, pre) = pre(&[
+            "*$script,3p,denyallow=a.com|b.com,important,domain=x.com",
+            "||s.example^$doc,reason=tracker",
+            "||c.example^$doc,csp=sandbox",
+            "||p.example^$popup,3p,denyallow=a.com",
+            "@@||s.example^$all,badfilter",
+            "||t.example^$doc,to=a.com",
+            "||u.example^$all,important",
+        ]);
+        assert!(out.starts_with(
+            "*$script,3p,important,domain=x.com\n@@||a.com^$script,3p,domain=x.com\n@@||b.com^$script,3p,domain=x.com\n"
+        ));
+        assert!(out.contains("||s.example^$doc\n"));
+        assert!(out.contains("||c.example^$csp=sandbox\n"));
+        assert_eq!(pre.popup_rules, ["||p.example^$3p", "@@||a.com^$3p"]);
+        assert_eq!(
+            pre.page_rules,
+            [
+                "||s.example^$document",
+                "@@||s.example^$document,badfilter",
+                "||u.example^$document,important",
+            ]
+        );
+    }
+
+    #[test]
+    fn subscribed_generic_hiding_filter() {
+        let mut pre = Preprocessed { subscribed: true, ..Default::default() };
+        let out = preprocess_filter_lines(
+            [
+                "##.ok",
+                "##div[class*=ad]",
+                "~a.com##.x:has-text(y)",
+                "##+js(set, a, 1)",
+                "a.com##div[class*=ad]",
+                "#@#.gone",
+                "a.com#@#.gone",
+            ],
+            64,
+            &mut pre,
+        );
+        assert_eq!(pre.generic_hide, "##.ok\n");
+        assert_eq!(out, "##+js(set, a, 1)\na.com##div[class*=ad]\na.com#@#.gone\n");
+        assert!(pre.generic_unhide.contains(".gone"));
     }
 }

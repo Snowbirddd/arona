@@ -1283,6 +1283,7 @@ impl BrowserController {
                 host,
                 user_gesture,
             } => self.request_external_app(tab_id, &url, host, user_gesture, cx),
+            WebEvent::PageBlocked { tab_id, url } => self.request_blocked_page(tab_id, url, cx),
             WebEvent::NewWindowRequested {
                 tab_id,
                 url,

@@ -801,13 +801,13 @@ pub(crate) fn video_redirect_resources() -> Vec<adblock::resources::Resource> {
     vec![
         mime_resource(
             "noop-1s.mp4",
-            &["noopmp4-1s", "noop-1s.mp4"],
+            &["noopmp4-1s"],
             MimeType::VideoMp4,
             NOOP_1S_MP4,
         ),
         mime_resource(
             "noop-0.1s.mp3",
-            &["noopmp3-0.1s", "noop-0.1s.mp3"],
+            &["noopmp3-0.1s"],
             MimeType::AudioMp3,
             NOOP_0_1S_MP3,
         ),
@@ -818,7 +818,6 @@ pub(crate) fn video_redirect_resources() -> Vec<adblock::resources::Resource> {
                 "noopvast-3.0",
                 "noopvast-4.0",
                 "noop-vast2.xml",
-                "noop-vast3.xml",
                 "noop-vast4.xml",
                 "noop.xml",
                 "noopxml",
@@ -828,19 +827,27 @@ pub(crate) fn video_redirect_resources() -> Vec<adblock::resources::Resource> {
         ),
         mime_resource(
             "noop-vmap1.0.xml",
-            &["noopvmap-1.0", "noop-vmap1.0.xml"],
+            &["noopvmap-1.0"],
             MimeType::TextXml,
             NOOP_VMAP1_0_XML,
         ),
         mime_resource(
             "google-ima.js",
-            &["google-ima3", "imasdk.googleapis.com/js/sdkloader/ima3.js"],
+            &[
+                "google-ima3",
+                "google-ima3.js",
+                "imasdk.googleapis.com/js/sdkloader/ima3.js",
+            ],
             MimeType::ApplicationJavascript,
             GOOGLE_IMA_JS,
         ),
         mime_resource(
             "googletagservices_gpt.js",
-            &["googletagservices.com/gpt.js", "gpt.js"],
+            &[
+                "googletagservices.com/gpt.js",
+                "googletagservices-gpt.js",
+                "gpt.js",
+            ],
             MimeType::ApplicationJavascript,
             GOOGLETAGSERVICES_GPT_JS,
         ),

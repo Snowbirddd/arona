@@ -341,6 +341,11 @@ pub enum WebEvent {
         host: String,
         user_gesture: bool,
     },
+    /// A navigation was cancelled because a filter list blocks the whole page (scams, malware).
+    PageBlocked {
+        tab_id: TabId,
+        url: String,
+    },
     PageContextMenuRequested(PageContextMenuInfo),
     PeekRequested {
         tab_id: TabId,
@@ -483,6 +488,8 @@ pub trait WebEngine {
 
     fn create_view(&self, parent: ParentWindowHandle, config: WebViewConfig) -> Result<(), String>;
     fn navigate(&self, tab_id: TabId, url: &str);
+    /// Lets a page through that a filter list blocks as a whole, until Arona closes.
+    fn allow_page(&self, _url: &str) {}
     fn go_back(&self, tab_id: TabId);
     fn go_forward(&self, tab_id: TabId);
     fn can_go_back(&self, _tab_id: TabId) -> bool {

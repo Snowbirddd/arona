@@ -518,6 +518,8 @@ pub struct BrowserController {
     external_app_prompt: bool,
     /// Tab whose last app link was declined: it may only ask again after a click.
     external_app_declined: Option<TabId>,
+    /// Tab, host and time of the last "Open anyway?" that was answered with "Go back".
+    page_blocked_declined: Option<(TabId, String, Instant)>,
     /// When a link last opened its app without asking.
     external_app_opened_at: Option<Instant>,
     global_hotkey: Option<arona_ui_kit::win_util::GlobalHotkey>,
@@ -787,6 +789,7 @@ impl BrowserController {
             pending_password_save: None,
             external_app_prompt: false,
             external_app_declined: None,
+            page_blocked_declined: None,
             external_app_opened_at: None,
             global_hotkey: None,
             find_bar_open: false,

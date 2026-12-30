@@ -5,9 +5,11 @@ use std::collections::{BTreeMap, HashSet};
 use adblock::Engine as BraveEngine;
 use adblock::lists::{FilterSet, ParseOptions};
 
-use super::preprocess::{ResponseHeaderRule, normalize_host, preprocess_filter_lines};
-use crate::site_controls::BlockLevel;
+use super::base::build_page_engine;
+use super::preprocess::{Preprocessed, ResponseHeaderRule, normalize_host, preprocess_filter_lines};
 use super::resources::{TRUSTED_PERMISSION, attach_builtin_resources};
+use super::rewrite::UrlRewriter;
+use crate::site_controls::BlockLevel;
 
 /// Lightweight user-controlled rule and toggle layer that compiles in <1 ms with zero disk I/O.
 pub(crate) struct CompiledOverlay {
@@ -18,6 +20,9 @@ pub(crate) struct CompiledOverlay {
     pub(crate) popup_engine: BraveEngine,
     pub(crate) allowlisted_hosts: HashSet<String>,
     pub(crate) response_header_rules: Vec<ResponseHeaderRule>,
+    /// The user's address rewriting and whole-page rules (see the same fields of `CompiledBase`).
+    pub(crate) rewriter: UrlRewriter,
+    pub(crate) page_engine: BraveEngine,
     pub(crate) level: BlockLevel,
     pub(crate) site_levels: BTreeMap<String, BlockLevel>,
 }
@@ -33,9 +38,7 @@ impl CompiledOverlay {
         // Keep debug info enabled for tiny user custom rules so Request Logger always identifies them.
         let mut filter_set = FilterSet::new(true);
         let mut popup_set = FilterSet::new(true);
-        let mut popup_rules: Vec<String> = Vec::new();
-        let mut allowlisted_hosts: HashSet<String> = HashSet::new();
-        let mut response_header_rules: Vec<ResponseHeaderRule> = Vec::new();
+        let mut pre = Preprocessed { trusted: true, ..Default::default() };
         let opts = ParseOptions::default();
 
         // User custom rules (granted TRUSTED_PERMISSION for state-writing scriptlets)
@@ -71,7 +74,7 @@ impl CompiledOverlay {
                 .collect();
             // Brave only reports an exception once a block rule matched, and `$popup` rules live
             // in the companion popup engine, so user `@@` rules must be added there too.
-            popup_rules.extend(
+            pre.popup_rules.extend(
                 normalized
                     .iter()
                     .filter(|r| r.starts_with("@@") && !r.contains('$'))
@@ -81,9 +84,7 @@ impl CompiledOverlay {
             let cleaned = preprocess_filter_lines(
                 normalized.iter().map(String::as_str),
                 custom_hint,
-                &mut popup_rules,
-                &mut allowlisted_hosts,
-                &mut response_header_rules,
+                &mut pre,
             );
             let user_opts = ParseOptions {
                 permissions: TRUSTED_PERMISSION,
@@ -98,7 +99,7 @@ impl CompiledOverlay {
             let norm = normalize_host(host);
             if !norm.is_empty() {
                 allow_rules.push(format!("@@||{norm}^$document"));
-                allowlisted_hosts.insert(norm);
+                pre.allowlisted_hosts.insert(norm);
             }
         }
         if !allow_rules.is_empty() {
@@ -106,8 +107,8 @@ impl CompiledOverlay {
             filter_set.add_filter_list(allow_text.clone(), opts);
             popup_set.add_filter_list(allow_text, opts);
         }
-        if !popup_rules.is_empty() {
-            popup_set.add_filter_list(popup_rules.join("\n"), opts);
+        if !pre.popup_rules.is_empty() {
+            popup_set.add_filter_list(pre.popup_rules.join("\n"), opts);
         }
 
         let mut engine = BraveEngine::new_with_filter_set(filter_set);
@@ -120,8 +121,10 @@ impl CompiledOverlay {
             cosmetic_filtering,
             engine,
             popup_engine,
-            allowlisted_hosts,
-            response_header_rules,
+            allowlisted_hosts: pre.allowlisted_hosts,
+            response_header_rules: pre.response_header_rules,
+            rewriter: UrlRewriter::new(pre.rewrite_rules),
+            page_engine: build_page_engine(&pre.page_rules),
             level: BlockLevel::default(),
             site_levels: BTreeMap::new(),
         }

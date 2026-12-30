@@ -13,7 +13,9 @@ use serde::Deserialize;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE};
-use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, IsWindowVisible,
+};
 
 use super::super::downloads::AronaDownloadHandler;
 use super::super::extensions::inject_matching_extension_scripts;
@@ -22,7 +24,8 @@ use super::super::{
     CefSharedState, PendingPageContextMenu, SendSync, SitePermissionRules, cef_str_to_string,
     cef_userfree_to_string, page_is_running,
 };
-use super::app::{BRIDGE_MSG_NAME, build_document_start_bundle, strip_url_fragment};
+use super::super::bundle_mailbox;
+use super::app::{BRIDGE_MSG_NAME, BUNDLE_URL, build_document_start_bundle, strip_url_fragment};
 use super::lifecycle::{AronaLifeSpanHandler, send_navigation_entries_snapshot};
 use super::network::AronaRequestHandler;
 use crate::{PageContextMenuInfo, ShortcutKey, WebEvent, WebRect};
@@ -589,17 +592,17 @@ wrap_load_handler! {
                 return;
             };
             if frame.is_main() == 0 {
-                // Embedded players need their own site's scriptlets and hiding rules too.
-                // ponytail: runs at load start, so a script inline in <head> can beat it;
-                // send the bundle to the renderer (as for main frames) if one does.
+                // Embedded players need their own site's scriptlets and hiding rules too. Fallback
+                // for `on_context_created`; the bundle runs only once per document.
                 let adblock = Arc::clone(&*self.shared.adblock.read());
                 if !adblock.is_host_allowlisted(&self.current_host.read()) {
                     let url = cef_userfree_to_string(&frame.url());
-                    let bundle = build_document_start_bundle(&adblock, &url);
+                    let bundle = bundle_mailbox::get(strip_url_fragment(&url))
+                        .unwrap_or_else(|| build_document_start_bundle(&adblock, &url));
                     if !bundle.is_empty() {
                         frame.execute_java_script(
                             Some(&CefString::from(bundle.as_str())),
-                            Some(&CefString::from(url.as_str())),
+                            Some(&CefString::from(BUNDLE_URL)),
                             0,
                         );
                     }
@@ -615,10 +618,8 @@ wrap_load_handler! {
                 url: url.clone(),
             });
 
-            // Fallback document_start injection (guarded by `window.__aronaScriptletsRan` and
-            // per-module guards so it is a no-op when `on_context_created` already ran in
-            // same-process navigations, while guaranteeing injection on cross-origin first loads
-            // where `on_before_browse`'s renderer IPC predates the new renderer process).
+            // Fallback for `on_context_created` (which runs the bundle before the page's scripts):
+            // the bundle guards itself with `window.__aronaScriptletsRan`, so this is a no-op then.
             let adblock = Arc::clone(&*self.shared.adblock.read());
             let target_url = strip_url_fragment(&url);
             let source_key = adblock.source_key();
@@ -638,7 +639,7 @@ wrap_load_handler! {
             if !bundle.is_empty() {
                 frame.execute_java_script(
                     Some(&CefString::from(bundle.as_str())),
-                    Some(&CefString::from(url.as_str())),
+                    Some(&CefString::from(BUNDLE_URL)),
                     0,
                 );
             }
@@ -942,6 +943,21 @@ wrap_focus_handler! {
     }
 
     impl FocusHandler {
+        /// Every page asks for the focus when it starts loading, and getting it also brings the window
+        /// around it to the front: a Command Bar that was just opening lost the focus and closed. So a
+        /// page only gets it by itself while it is on screen in the window that is in front.
+        fn on_set_focus(&self, browser: Option<&mut Browser>, source: FocusSource) -> i32 {
+            let in_front = browser.and_then(|b| b.host()).is_some_and(|host| {
+                let page = HWND(host.window_handle().0.cast());
+                // SAFETY: window queries only.
+                unsafe {
+                    IsWindowVisible(page).as_bool()
+                        && GetAncestor(page, GA_ROOT) == GetForegroundWindow()
+                }
+            });
+            (source == FocusSource::NAVIGATION && !in_front) as i32
+        }
+
         fn on_got_focus(&self, _browser: Option<&mut Browser>) {
             let _ = self.tx.send(WebEvent::ViewFocused {
                 tab_id: self.tab_id,

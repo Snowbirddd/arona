@@ -473,7 +473,7 @@ fn render_browser_pref_cards(
             ))
             .child(setting_row(
                 "Video speed & frame controls",
-                "Show speed (S/D/R), frame-step, and Save Frame controls on videos.",
+                "Point at a video for speed (S/D/R), frame-step, and Save Frame controls.",
                 crate::theme_util::switch("set-video-controls", video_controls_on, theme)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.controller

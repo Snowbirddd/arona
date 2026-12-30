@@ -13,6 +13,7 @@
 
 mod accessibility;
 mod black_tab;
+mod bundle_mailbox;
 mod downloads;
 mod extensions;
 mod handlers;
@@ -50,7 +51,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GW_CHILD, GetClientRect, GetParent, GetWindow, IsChild, IsIconic, IsWindowVisible, IsZoomed, SWP_NOMOVE, SWP_NOSIZE, PW_RENDERFULLCONTENT, SW_HIDE, SW_MAXIMIZE, SW_RESTORE,
     SW_SHOWNA, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOZORDER, SetParent,
     SetWindowPos, ShowWindow, ShowWindowAsync, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-    WS_TABSTOP, WS_VISIBLE,
+    WS_EX_NOACTIVATE, WS_TABSTOP, WS_VISIBLE,
 };
 
 use self::extensions::{
@@ -771,6 +772,9 @@ impl CefEngine {
         // Wait briefly if a just-exited instance's subprocesses are still releasing Chromium's lockfile.
         wait_for_cef_lock_release(user_data_dir);
 
+        // Page processes inherit it and find the browser's `bundle_mailbox` sections with it.
+        // SAFETY: set before CEF starts any thread that reads the environment.
+        unsafe { std::env::set_var("ARONA_BROWSER_PID", std::process::id().to_string()) };
         let ok = initialize(
             Some(args.as_main_args()),
             Some(&settings),
@@ -945,6 +949,8 @@ impl WebEngine for CefEngine {
         // tab opened in the background could not be paused.
         window_info.style =
             (WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | WS_TABSTOP).0;
+        // Without this, a new page brings the window around it to the front, see `on_set_focus`.
+        window_info.ex_style |= WS_EX_NOACTIVATE.0;
         window_info.runtime_style = RuntimeStyle::ALLOY;
 
         let browser_settings = BrowserSettings {
@@ -980,6 +986,10 @@ impl WebEngine for CefEngine {
             return Err("cef_browser_host_create_browser returned 0".to_owned());
         }
         Ok(())
+    }
+
+    fn allow_page(&self, url: &str) {
+        handlers::allow_page(url);
     }
 
     fn navigate(&self, tab_id: TabId, url: &str) {

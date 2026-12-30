@@ -375,6 +375,7 @@ const VIDEO_CONTROLS_JS: &str = r##"
   let speedBtn = null;
   let activeVideo = null;
   let hoveredVideo = null;
+  let mouse = null;
   let pillHovered = false;
   let lastCustomSpeed = 1.5;
   let flashUntil = 0;
@@ -649,24 +650,8 @@ const VIDEO_CONTROLS_JS: &str = r##"
     return null;
   };
 
-  const pickActiveVideo = () => {
-    if (hoveredVideo && isEligibleVideo(hoveredVideo)) return hoveredVideo;
-    let best = null;
-    let bestScore = -1;
-    for (const v of document.querySelectorAll('video')) {
-      if (!isEligibleVideo(v)) continue;
-      const r = v.getBoundingClientRect();
-      const playingBoost = (!v.paused && !v.ended) ? 1e12 : 0;
-      const score = playingBoost + r.width * r.height;
-      if (score > bestScore) {
-        bestScore = score;
-        best = v;
-      }
-    }
-    return best;
-  };
-
   window.addEventListener('mousemove', (e) => {
+    mouse = { x: e.clientX, y: e.clientY };
     if (window.__aronaPipVideo) {
       if (pill && pill.style.display !== 'none') syncVisibility();
       return;
@@ -690,7 +675,8 @@ const VIDEO_CONTROLS_JS: &str = r##"
     }
   }, { capture: true, passive: true });
 
-  document.addEventListener('mouseleave', () => {
+  document.addEventListener('mouseleave', (e) => {
+    if (e.target === document) mouse = null;
     hoveredVideo = null;
     pillHovered = false;
     syncVisibility();
@@ -727,7 +713,8 @@ const VIDEO_CONTROLS_JS: &str = r##"
     const isStepKey = key === ',' || key === '.';
     if (!isSpeedKey && !isStepKey) return;
     if (isStepKey && /(^|\.)youtube\.com$/i.test(location.hostname || '')) return;
-    const v = pickActiveVideo();
+    // Looked up now: `hoveredVideo` is also cleared when a player hides its controls under the mouse.
+    const v = mouse && findVideoAtPoint(document.elementFromPoint(mouse.x, mouse.y), mouse.x, mouse.y);
     if (!v) return;
     e.preventDefault();
     activeVideo = v;
